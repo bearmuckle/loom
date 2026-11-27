@@ -30,6 +30,7 @@ fn session_snapshot(
         created_at: timestamp,
         updated_at: timestamp,
         title_source: loom_core::SessionTitleSource::Manual,
+        backend: None,
     }
 }
 
