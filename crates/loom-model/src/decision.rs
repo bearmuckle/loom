@@ -11,7 +11,6 @@
 //! in this module approves, executes, or writes.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -100,55 +99,53 @@ pub struct DecisionCallUsage {
     pub usage: TokenUsage,
 }
 
-/// Where the decision client's caller reports the usage of each answered call.
+/// The name of the read-only tool that asks the decision model.
+pub const DECIDE_TOOL_NAME: &str = "decide";
+
+/// The usage an answered `decide` tool result carries, or `None` for any other
+/// result: another tool, a failed call, or an output that is not a decision
+/// document.
 ///
-/// The tool that owns the client records into this log and the run that pays for
-/// the call drains it, so Jev's tokens reach the run's usage without every tool
-/// result having to carry them. It is shared by clone, which is what lets the
-/// executor be cloned into a batch of concurrent read-only calls.
-#[derive(Clone, Debug, Default)]
-pub struct DecisionUsageLog {
-    calls: Arc<Mutex<Vec<DecisionCallUsage>>>,
+/// The run counts Jev's tokens from the completed result itself rather than
+/// from a side channel, so the count and the result are the same durable fact
+/// and a crash between the two cannot drop one of them.
+pub fn decision_result_usage(result: &crate::ToolResult) -> Option<DecisionCallUsage> {
+    if result.name != DECIDE_TOOL_NAME || !result.success {
+        return None;
+    }
+    let value = serde_json::from_str::<serde_json::Value>(&result.output).ok()?;
+    value.get("answers")?.as_object()?;
+    Some(DecisionCallUsage {
+        model: value
+            .get("model")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        usage: value
+            .get("usage")
+            .and_then(|usage| serde_json::from_value(usage.clone()).ok())
+            .unwrap_or_default(),
+    })
 }
 
-impl DecisionUsageLog {
-    pub fn new() -> Self {
-        Self::default()
+/// The content of a `decide` result as the chat model reads it: the answers
+/// only. The model name and token usage stay in the durable result for display
+/// and accounting, but they are not decision input and would cost context
+/// tokens on every later request. `None` means the content is not a decision
+/// document with those fields and is sent unchanged.
+pub fn decision_result_for_model(content: &str) -> Option<String> {
+    let serde_json::Value::Object(mut object) =
+        serde_json::from_str::<serde_json::Value>(content).ok()?
+    else {
+        return None;
+    };
+    object.get("answers")?.as_object()?;
+    let had_model = object.remove("model").is_some();
+    let had_usage = object.remove("usage").is_some();
+    if !had_model && !had_usage {
+        return None;
     }
-
-    /// Records one answered call.
-    ///
-    /// A failed call reports no usage and is not recorded; an answered call is
-    /// recorded even when it reported zero tokens, because it is still a call
-    /// that was made. A poisoned lock is recovered from, because losing a usage
-    /// record must never fail the work that asked for the decision.
-    pub fn record(&self, model: impl Into<String>, usage: TokenUsage) {
-        self.calls
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(DecisionCallUsage {
-                model: model.into(),
-                usage,
-            });
-    }
-
-    /// Takes every call recorded since the last drain, oldest first.
-    pub fn drain(&self) -> Vec<DecisionCallUsage> {
-        std::mem::take(
-            &mut *self
-                .calls
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()),
-        )
-    }
-
-    /// Whether the log currently holds a call the run has not counted yet.
-    pub fn is_empty(&self) -> bool {
-        self.calls
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_empty()
-    }
+    Some(serde_json::Value::Object(object).to_string())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -351,43 +348,50 @@ impl DecisionResponse {
 mod tests {
     use super::{
         DecisionAnswer, DecisionOption, DecisionQuestion, DecisionRequest, DecisionResponse,
-        DecisionUsageLog, MAX_DECISION_OPTIONS, MAX_DECISION_QUESTIONS,
+        MAX_DECISION_OPTIONS, MAX_DECISION_QUESTIONS, decision_result_for_model,
+        decision_result_usage,
     };
-    use crate::TokenUsage;
+    use crate::ToolResult;
+
+    fn decide_result(success: bool, output: &str) -> ToolResult {
+        ToolResult {
+            tool_call_id: Default::default(),
+            name: "decide".to_owned(),
+            success,
+            output: output.to_owned(),
+        }
+    }
 
     #[test]
-    fn the_usage_log_hands_each_call_to_the_run_once() {
-        let log = DecisionUsageLog::new();
-        assert!(log.is_empty());
+    fn an_answered_decide_result_carries_its_usage() {
+        let output = r#"{"answers":{"risk":{"choice":"low"}},"model":"jev-1.13","usage":{"input_tokens":12,"output_tokens":3,"cached_input_tokens":1}}"#;
+        let usage = decision_result_usage(&decide_result(true, output)).unwrap();
+        assert_eq!(usage.model, "jev-1.13");
+        assert_eq!(usage.usage.input_tokens, 12);
+        assert_eq!(usage.usage.output_tokens, 3);
+        assert_eq!(usage.usage.cached_input_tokens, 1);
 
-        log.record(
-            "jev-1.13",
-            TokenUsage {
-                input_tokens: 12,
-                output_tokens: 3,
-                cached_input_tokens: 1,
-            },
-        );
-        // The log is shared by clone, so a concurrent batch records into the
-        // same one the run drains.
-        let shared = log.clone();
-        shared.record(
-            "jev-1.13",
-            TokenUsage {
-                input_tokens: 5,
-                output_tokens: 1,
-                cached_input_tokens: 0,
-            },
-        );
-        assert!(!log.is_empty());
+        // A failed call, another tool, or a non-decision output is not counted.
+        assert!(decision_result_usage(&decide_result(false, output)).is_none());
+        assert!(decision_result_usage(&decide_result(true, "no answer")).is_none());
+        let mut other = decide_result(true, output);
+        other.name = "read_file".to_owned();
+        assert!(decision_result_usage(&other).is_none());
 
-        let calls = log.drain();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0].model, "jev-1.13");
-        assert_eq!(calls[0].usage.input_tokens, 12);
-        assert_eq!(calls[1].usage.output_tokens, 1);
-        assert!(log.is_empty(), "a drained call is not counted twice");
-        assert!(log.drain().is_empty());
+        // An answer without usage still counts as one call.
+        let bare = decision_result_usage(&decide_result(true, r#"{"answers":{}}"#)).unwrap();
+        assert_eq!(bare.model, "");
+        assert_eq!(bare.usage.input_tokens, 0);
+    }
+
+    #[test]
+    fn the_chat_model_reads_only_the_answers() {
+        let output = r#"{"answers":{"risk":{"choice":"low"}},"model":"jev-1.13","usage":{"input_tokens":12}}"#;
+        let stripped = decision_result_for_model(output).unwrap();
+        assert_eq!(stripped, r#"{"answers":{"risk":{"choice":"low"}}}"#);
+        assert!(decision_result_for_model(r#"{"answers":{}}"#).is_none());
+        assert!(decision_result_for_model("plain text").is_none());
+        assert!(decision_result_for_model(r#"{"model":"x"}"#).is_none());
     }
 
     fn question(id: &str) -> DecisionQuestion {

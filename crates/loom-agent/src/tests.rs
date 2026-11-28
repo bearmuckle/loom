@@ -1072,6 +1072,152 @@ fn a_decide_call_is_counted_in_its_own_bucket_and_published() {
         answer.content
     );
     assert!(answer.content.contains("jev-1.13"), "{}", answer.content);
+    // The chat model reads the answers only, never Jev's model or usage.
+    let (request, _) = runtime.model_request().unwrap();
+    let sent = request
+        .messages
+        .iter()
+        .find(|message| message.name.as_deref() == Some("decide"))
+        .expect("the decide result is in the request");
+    assert!(
+        sent.content.contains("\"choice\":\"low\""),
+        "{}",
+        sent.content
+    );
+    assert!(!sent.content.contains("jev-1.13"), "{}", sent.content);
+    assert!(!sent.content.contains("usage"), "{}", sent.content);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A decision provider that answers every question with its first option and
+/// reports fixed usage.
+struct BatchDecisionProvider;
+
+impl loom_model::DecisionProvider for BatchDecisionProvider {
+    fn descriptor(&self) -> loom_model::DecisionDescriptor {
+        loom_model::DecisionDescriptor {
+            provider: loom_model::ProviderId::new("fixture"),
+            model: ModelId::new("fixture/decision"),
+        }
+    }
+
+    fn decide(
+        &self,
+        request: &loom_model::DecisionRequest,
+        _cancel: &CancellationToken,
+    ) -> Result<loom_model::DecisionResponse> {
+        let answers = request
+            .questions
+            .iter()
+            .map(|question| {
+                (
+                    question.id.clone(),
+                    loom_model::DecisionAnswer {
+                        choice: question.options[0].label.clone(),
+                        confidence: 0.9,
+                        probabilities: Default::default(),
+                    },
+                )
+            })
+            .collect();
+        Ok(loom_model::DecisionResponse {
+            answers,
+            model: "jev-1.13".to_owned(),
+            usage: loom_model::TokenUsage {
+                input_tokens: 10,
+                output_tokens: 2,
+                cached_input_tokens: 1,
+            },
+        })
+    }
+}
+
+fn decide_call() -> ToolCall {
+    ToolCall {
+        id: loom_core::ToolCallId::new(),
+        name: "decide".to_owned(),
+        arguments: serde_json::json!({
+            "state": "the suite passes",
+            "questions": [{"id": "risk", "options": [{"label": "low"}, {"label": "high"}]}]
+        }),
+    }
+}
+
+fn decide_runtime(root: &Path, calls: usize) -> AgentRuntime {
+    let tools = ToolExecutor::new(root)
+        .unwrap()
+        .with_decision_provider(Arc::new(BatchDecisionProvider));
+    let mut first = (0..calls)
+        .map(|_| ModelStreamEvent::ToolCallDelta {
+            call: decide_call(),
+        })
+        .collect::<Vec<_>>();
+    first.push(ModelStreamEvent::Completed {
+        reason: loom_model::FinishReason::ToolCall,
+    });
+    let provider = DeterministicProvider {
+        descriptor: loom_providers::deterministic_descriptor(),
+        steps: vec![
+            first,
+            vec![
+                ModelStreamEvent::TextDelta {
+                    text: "done".to_owned(),
+                },
+                ModelStreamEvent::Completed {
+                    reason: loom_model::FinishReason::Stop,
+                },
+            ],
+        ],
+        cursor: 0,
+    };
+    let task = AgentTask::new("ask Jev", ModelId::new("deterministic/demo")).unwrap();
+    AgentRuntime::new(AgentSessionId::new(), task, Box::new(provider), tools)
+}
+
+#[test]
+fn several_decide_calls_in_one_batch_are_each_counted_once() {
+    let root = workspace();
+    let mut runtime = decide_runtime(&root, 3);
+
+    let events = runtime.start().unwrap();
+
+    assert_eq!(runtime.snapshot().state, AgentRunState::Completed);
+    let usage = runtime.usage();
+    assert_eq!(usage.decider.calls, 3);
+    assert_eq!(usage.decider.input_tokens, 30);
+    assert_eq!(usage.decider.output_tokens, 6);
+    assert_eq!(usage.decider.cached_input_tokens, 3);
+    // Each completion publishes the usage it added, so the counts rise in
+    // step with the durable results instead of after the whole batch.
+    let published = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::RunUsageUpdated { usage, .. } => Some(usage.decider.calls),
+            _ => None,
+        })
+        .filter(|calls| *calls > 0)
+        .collect::<Vec<_>>();
+    assert_eq!(published, vec![1, 2, 3]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn decide_calls_past_the_run_budget_are_refused_without_asking_jev() {
+    let root = workspace();
+    let over = usize::try_from(MAX_DECIDE_CALLS_PER_RUN).unwrap() + 2;
+    let mut runtime = decide_runtime(&root, over);
+
+    runtime.start().unwrap();
+
+    assert_eq!(runtime.usage().decider.calls, MAX_DECIDE_CALLS_PER_RUN);
+    let refused = runtime
+        .messages()
+        .iter()
+        .filter(|message| {
+            message.name.as_deref() == Some("decide") && message.content.contains("decide budget")
+        })
+        .count();
+    assert_eq!(refused, 2);
     fs::remove_dir_all(root).unwrap();
 }
 

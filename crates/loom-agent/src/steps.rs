@@ -422,9 +422,28 @@ impl AgentRuntime {
         self.flush_prefix(events);
         let tools = self.tools.clone();
         let cancel = self.control.stream_token();
+        // A decide call past the run's decision budget is answered with a
+        // refusal instead of being sent, counting the batch's earlier decides.
+        let mut scheduled_decides = 0u64;
+        let refusals = calls
+            .iter()
+            .map(|call| {
+                let refusal = self.decide_budget_refusal(call, scheduled_decides);
+                if refusal.is_none() && call.name == loom_model::DECIDE_TOOL_NAME {
+                    scheduled_decides += 1;
+                }
+                refusal
+            })
+            .collect::<Vec<_>>();
         // Read-only calls overlap on a bounded, shared pool instead of a fresh
         // thread per call, so a large batch cannot exhaust OS threads.
-        let jobs = calls
+        let runnable = calls
+            .iter()
+            .zip(&refusals)
+            .filter(|(_, refusal)| refusal.is_none())
+            .map(|(call, _)| call.clone())
+            .collect::<Vec<_>>();
+        let jobs = runnable
             .iter()
             .cloned()
             .map(|call| {
@@ -433,26 +452,27 @@ impl AgentRuntime {
                 move || tools.execute_with_cancel(&call, &cancel)
             })
             .collect::<Vec<_>>();
-        let results = self
+        let mut executed = self
             .read_pool
             .execute_batch(jobs)
             .into_iter()
             .enumerate()
             .map(|(index, outcome)| {
                 outcome.unwrap_or_else(|_| ToolResult {
-                    tool_call_id: calls[index].id,
-                    name: calls[index].name.clone(),
+                    tool_call_id: runnable[index].id,
+                    name: runnable[index].name.clone(),
                     success: false,
                     output: "tool execution failed".to_owned(),
                 })
-            })
+            });
+        let results = refusals
+            .into_iter()
+            .filter_map(|refusal| refusal.or_else(|| executed.next()))
             .collect::<Vec<_>>();
         for result in &results {
             self.record_tool_result(result, events);
             self.flush_prefix(events);
         }
-        self.count_decider_usage(events);
-        self.flush_prefix(events);
     }
 
     fn record_tool_result(&mut self, result: &ToolResult, events: &mut Vec<AgentEvent>) {
@@ -473,14 +493,8 @@ impl AgentRuntime {
             AgentActivityStatus::Failed
         };
         events.push(self.complete_tool_activity(result, status));
-        self.push_message(ModelMessage {
-            role: MessageRole::Tool,
-            content: result.output.clone(),
-            name: Some(result.name.clone()),
-            tool_call_id: Some(result.tool_call_id),
-            tool_calls: Vec::new(),
-            reasoning_content: None,
-        });
+        self.push_tool_message(result);
+        self.count_decider_usage(result, events);
     }
 
     /// Applies one streamed model event to the run.
@@ -1257,7 +1271,18 @@ impl AgentRuntime {
         let source = self.messages.get(initial_count..).unwrap_or_default();
         // Repair legacy transcripts before budgeting, so repair cannot reinsert
         // an oversized output after the assembler has removed it.
-        let conversation = repair_tool_transcript(source.to_vec(), source);
+        let mut conversation = repair_tool_transcript(source.to_vec(), source);
+        // The chat model reads only Jev's answers: the model name and token
+        // usage a `decide` result keeps for display and accounting are not
+        // decision input and would cost context tokens on every request.
+        for message in &mut conversation {
+            if message.role == MessageRole::Tool
+                && message.name.as_deref() == Some(loom_model::DECIDE_TOOL_NAME)
+                && let Some(content) = loom_model::decision_result_for_model(&message.content)
+            {
+                message.content = content;
+            }
+        }
         let checkpoint = match self.context_checkpoint.as_ref() {
             Some(summary)
                 if summary.projection_version == CONTEXT_PROJECTION_VERSION
