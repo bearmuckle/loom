@@ -2567,7 +2567,7 @@ pub(crate) fn jev_badge(id: (&'static str, u64)) -> gpui_kit::AnyElement {
         .id(id)
         .test_support()
         .role(Role::Label)
-        .aria_value("Jev")
+        .aria_label("Jev decision model")
         .flex_shrink_0()
         .rounded_full()
         .bg(rgb(0x1d4ed8))
