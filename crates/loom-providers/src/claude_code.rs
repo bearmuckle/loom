@@ -256,11 +256,13 @@ impl ClaudeCodeProvider {
     ///
     /// The directory the shell was in when the last parked call asked comes
     /// first, so an approved command runs where it was asked and not in the
-    /// workspace root; a directory that is gone falls back to the workspace.
+    /// workspace root; a directory that is gone, or that lies outside the
+    /// workspace, falls back to the workspace, so a `cd /etc` can never make
+    /// another directory the CLI's project root.
     fn spawn_cwd(&self, workspace: &Path) -> PathBuf {
         self.shell_cwd
             .as_deref()
-            .filter(|dir| dir.is_dir())
+            .filter(|dir| dir.starts_with(workspace) && dir.is_dir())
             .map_or_else(|| workspace.to_path_buf(), Path::to_path_buf)
     }
 

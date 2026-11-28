@@ -597,6 +597,24 @@ fn a_parked_call_without_a_recorded_directory_falls_back_to_the_workspace() {
     );
 }
 
+#[test]
+fn a_directory_outside_the_workspace_is_not_started_in() {
+    let workspace = std::env::temp_dir().join(format!("loom-cwd-{}", std::process::id()));
+    let inside = workspace.join("repo");
+    std::fs::create_dir_all(&inside).unwrap();
+    let mut provider = ClaudeCodeProvider::new(descriptor("sonnet"), "claude");
+    // An existing directory outside the workspace falls back to the workspace.
+    provider.shell_cwd = Some(std::env::temp_dir());
+    assert_eq!(provider.spawn_cwd(&workspace), workspace);
+    // A sibling whose name only shares the prefix is outside too.
+    provider.shell_cwd = Some(PathBuf::from(format!("{}-other", workspace.display())));
+    assert_eq!(provider.spawn_cwd(&workspace), workspace);
+    // A directory inside the workspace is kept.
+    provider.shell_cwd = Some(inside.clone());
+    assert_eq!(provider.spawn_cwd(&workspace), inside);
+    std::fs::remove_dir_all(&workspace).unwrap();
+}
+
 /// A stand-in `claude` that plays one scripted turn. One test, because a script
 /// written moments ago must not race another thread's `fork`.
 #[cfg(unix)]
