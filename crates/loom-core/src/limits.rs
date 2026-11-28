@@ -42,9 +42,22 @@ pub struct DeciderUsage {
     pub output_tokens: u64,
     #[serde(default)]
     pub cached_input_tokens: u64,
+    /// Set when the payload carried no `decider` bucket at all, which is what
+    /// a server older than Jev accounting sends. The counts are then unknown
+    /// rather than zero. Never serialized.
+    #[serde(skip)]
+    pub unreported: bool,
 }
 
 impl DeciderUsage {
+    /// The bucket a usage snapshot decodes to when its payload has no
+    /// `decider` field.
+    pub fn unreported() -> Self {
+        Self {
+            unreported: true,
+            ..Self::default()
+        }
+    }
     /// Adds one answered call. The model is overwritten rather than appended to,
     /// because a run pins one decider and a replaced version is the newer fact.
     pub fn add_call(
@@ -95,8 +108,9 @@ pub struct UsageSnapshot {
     pub tool_calls: u64,
     pub cost_micros: u64,
     pub elapsed_ms: u64,
-    /// Jev's own tokens, counted apart from the chat model's.
-    #[serde(default)]
+    /// Jev's own tokens, counted apart from the chat model's. A payload
+    /// without the field decodes as [`DeciderUsage::unreported`].
+    #[serde(default = "DeciderUsage::unreported")]
     pub decider: DeciderUsage,
 }
 
@@ -227,6 +241,24 @@ mod tests {
     }
 
     #[test]
+    fn a_usage_payload_without_a_decider_bucket_is_unreported() {
+        let old: UsageSnapshot = serde_json::from_str(
+            r#"{"input_tokens":1,"output_tokens":2,"cached_input_tokens":0,"tool_calls":0,"cost_micros":0,"elapsed_ms":0}"#,
+        )
+        .unwrap();
+        assert!(old.decider.unreported);
+
+        let new: UsageSnapshot = serde_json::from_str(
+            r#"{"input_tokens":1,"output_tokens":2,"cached_input_tokens":0,"tool_calls":0,"cost_micros":0,"elapsed_ms":0,"decider":{"calls":0}}"#,
+        )
+        .unwrap();
+        assert!(!new.decider.unreported);
+        assert!(!UsageSnapshot::default().decider.unreported);
+        let encoded = serde_json::to_value(DeciderUsage::unreported()).unwrap();
+        assert!(encoded.get("unreported").is_none());
+    }
+
+    #[test]
     fn decider_usage_is_counted_apart_from_the_chat_model() {
         let mut usage = UsageSnapshot::default();
         assert!(usage.decider.is_empty());
@@ -267,6 +299,7 @@ mod tests {
             input_tokens: 30,
             output_tokens: 6,
             cached_input_tokens: 0,
+            unreported: false,
         });
         // A session total that sums several runs may carry no model name, which
         // must not clear the one a run named.

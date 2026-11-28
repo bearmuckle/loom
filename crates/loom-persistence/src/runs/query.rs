@@ -222,6 +222,7 @@ impl FilePersistence {
                     counters.9,
                     "decider cached input token total",
                 )?,
+                ..Default::default()
             },
         })
     }
@@ -565,6 +566,7 @@ impl FilePersistence {
                         decider_cached_input_tokens,
                         "decider cached input tokens",
                     )?,
+                    ..Default::default()
                 },
             };
             summaries.insert(
