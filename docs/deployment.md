@@ -280,6 +280,45 @@ appear in the query string. Both clients press the same device flow, which needs
 a secure connection (`wss://`, or `ws://` on loopback) because the device code
 and the resulting identity travel over it.
 
+### Session links
+
+Both clients can open one session directly, so a link can point at a
+conversation instead of at whatever the client would otherwise land on. The
+session id is the one `loom-cli ls --workspace <workspace-id>` prints for the
+session.
+
+- Browser: `https://<host>/?remote=wss://worker.example/ws&session=<session-id>`
+- Desktop flag: `loom-ui --remote wss://worker.example/ws --session <session-id>`
+- Desktop link: `loom://session/<session-id>`, optionally naming the worker as
+  `loom://session/<session-id>?remote=<worker-url>`
+
+The browser client opens the named session once the workspace has loaded. The
+desktop client accepts either form: the link arrives as the argument its
+launcher entry passes, and maps to the same `--session` and `--remote` fields.
+A `remote` value that contains characters the query string reserves, such as
+`#` or `&`, has to be percent-encoded.
+
+`packaging/loom.desktop` ships `MimeType=x-scheme-handler/loom;` and
+`Exec=loom-ui %u` for the scheme, and the desktop file both the AppImage and the
+`.deb` install is the one `xdg-mime` reads. Register the handler once per user:
+
+```sh
+xdg-mime default loom-ui.desktop x-scheme-handler/loom
+xdg-mime query default x-scheme-handler/loom   # reports loom-ui.desktop
+```
+
+An id the worker does not list - one that was archived, deleted, or belongs to
+another worker - is reported by name while the client keeps the view it would
+have opened anyway. A link never opens an empty workspace.
+
+**A session link carries no token.** Do not add one to either form: these links
+are pasted into chats, issues, and tickets, where a token would leak, and the
+desktop link refuses a `token` parameter outright. The token belongs where it
+already is: the browser client keeps the token it was given in its own storage
+and otherwise connects unsigned, `loom-ui` reads `LOOM_TOKEN` or its credential
+store, and an operator can enter the token in Settings when it is not stored
+anywhere yet.
+
 Egress required for sign-in, from the backend itself:
 
 - `github.com` — the device authorization (`/login/device/code`) and token

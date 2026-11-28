@@ -15,7 +15,7 @@ use std::{
     sync::Arc,
 };
 
-use loom_core::{ErrorCode, LoomError, WorkspaceId};
+use loom_core::{AgentSessionId, ErrorCode, LoomError, WorkspaceId};
 use loom_model::{CredentialRef, GITHUB_COPILOT_DEFAULT_MODEL, ModelId};
 use sha2::{Digest, Sha256};
 
@@ -168,6 +168,9 @@ pub struct UiOptions {
     pub model: ModelId,
     pub remote: Option<String>,
     pub token: Option<String>,
+    /// `--session <id>` or a `loom://session/<id>` argument: the session to
+    /// open once the workspace has loaded.
+    pub session: Option<AgentSessionId>,
     /// Delete the local worker's database when the setup installs it.
     pub reset_state: bool,
     /// `--server-binary` or `LOOM_SERVER_BINARY`: the `loom-server` executable
@@ -204,13 +207,15 @@ fn version_label(version: &str, revision: &str) -> String {
 /// The usage text printed by `--help`.
 fn usage_text() -> String {
     "Usage: loom-ui [--project PATH] [--task DESCRIPTION] [--model ID] [--remote URL] \
-     [--ca PATH] [--allow-insecure-remote] [--server-binary PATH] [--reset-state]\n\
+     [--session ID] [--ca PATH] [--allow-insecure-remote] [--server-binary PATH] \
+     [--reset-state] [loom://session/ID]\n\
      \n\
      Options:\n\
      \x20 --project PATH        open this directory as the workspace\n\
      \x20 --task DESCRIPTION    initial task description\n\
      \x20 --model ID            model id to use\n\
      \x20 --remote URL          connect to this worker instead of the setup screen\n\
+     \x20 --session ID          open this session once the workspace has loaded\n\
      \x20 --ca PATH             PEM file of additional trusted CAs for wss:// workers\n\
      \x20 --allow-insecure-remote\n\
      \x20                       allow plaintext ws:// to a non-loopback worker\n\
@@ -222,8 +227,31 @@ fn usage_text() -> String {
      LOOM_TLS_CA names the same PEM file as --ca when the flag is not given, and\n\
      LOOM_SERVER_BINARY names the same executable as --server-binary. Without\n\
      --remote the client connects to the worker it set up last time, or shows the\n\
-     setup screen to install a worker on this machine or reach an existing one."
+     setup screen to install a worker on this machine or reach an existing one.\n\
+     A loom://session/<id> argument is the same as --session <id>, and its\n\
+     ?remote=<url> the same as --remote <url>. Links never carry a token; the\n\
+     token comes from LOOM_TOKEN or the client's credential store."
         .to_owned()
+}
+
+/// Whether an argument is a `loom://` link rather than a flag or a value.
+///
+/// Any `loom://` argument is parsed as a link so a malformed one is refused
+/// with the link's own error instead of "unknown argument".
+fn looks_like_session_link(argument: &str) -> bool {
+    argument
+        .get(.."loom://".len())
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("loom://"))
+}
+
+/// Parses the id `--session` names.
+fn parse_session_id(value: &str) -> Result<AgentSessionId, LoomError> {
+    let value = value.trim();
+    value.parse::<AgentSessionId>().map_err(|_| {
+        LoomError::invalid_request(format!(
+            "'{value}' is not a session id; take it from a session link or loom-cli"
+        ))
+    })
 }
 
 impl UiOptions {
@@ -240,6 +268,7 @@ impl UiOptions {
             .unwrap_or_else(|_| ModelId::new(GITHUB_COPILOT_DEFAULT_MODEL));
         let mut remote = env::var("LOOM_REMOTE_URL").ok();
         let token = env::var("LOOM_TOKEN").ok();
+        let mut session = None;
         let mut reset_state = false;
         let mut ca = env::var_os("LOOM_TLS_CA").map(PathBuf::from);
         let mut allow_insecure_remote = false;
@@ -248,6 +277,17 @@ impl UiOptions {
             .map(PathBuf::from);
         let mut args = args.into_iter().skip(1);
         while let Some(argument) = args.next() {
+            // A link handler hands the URL over as an argument, so it is
+            // accepted wherever a flag is and fills the fields behind
+            // `--session` and `--remote`.
+            if looks_like_session_link(&argument) {
+                let link = loom_core::SessionLink::parse(&argument)?;
+                session = Some(link.session);
+                if link.remote.is_some() {
+                    remote = link.remote;
+                }
+                continue;
+            }
             match argument.as_str() {
                 "--project" => {
                     let value = args
@@ -310,6 +350,12 @@ impl UiOptions {
                     }
                     remote = Some(value);
                 }
+                "--session" => {
+                    let value = args.next().ok_or_else(|| {
+                        LoomError::invalid_request("--session requires a session id")
+                    })?;
+                    session = Some(parse_session_id(&value)?);
+                }
                 "--ca" => {
                     let value = args.next().ok_or_else(|| {
                         LoomError::invalid_request("--ca requires a PEM file path")
@@ -348,6 +394,7 @@ impl UiOptions {
             model,
             remote,
             token,
+            session,
             reset_state,
             server_binary,
             ca,
@@ -478,6 +525,69 @@ mod tests {
         assert_eq!(options.ca.as_deref(), Some(Path::new("/tmp/loom-ca.pem")));
         assert!(options.allow_insecure_remote);
         assert!(options.reset_state);
+        assert_eq!(options.session, None);
+    }
+
+    #[test]
+    fn ui_options_open_the_session_a_flag_names() {
+        let session = AgentSessionId::new();
+        let options = UiOptions::parse([
+            "loom-ui".to_owned(),
+            "--remote".to_owned(),
+            "ws://127.0.0.1:8080/ws".to_owned(),
+            "--session".to_owned(),
+            session.to_string(),
+        ])
+        .unwrap()
+        .expect("a session and a worker describe a runnable client");
+        assert_eq!(options.session, Some(session));
+        assert_eq!(options.remote.as_deref(), Some("ws://127.0.0.1:8080/ws"));
+    }
+
+    #[test]
+    fn ui_options_open_the_session_a_link_names() {
+        let session = AgentSessionId::new();
+        // The handler passes the whole URL as one argument, so `--remote` is
+        // read from it exactly as if it had been given as a flag.
+        let options = UiOptions::parse([
+            "loom-ui".to_owned(),
+            format!("loom://session/{session}?remote=ws%3A%2F%2F127.0.0.1%3A8791%2Fws"),
+        ])
+        .unwrap()
+        .expect("a link describes a runnable client");
+        assert_eq!(options.session, Some(session));
+        assert_eq!(options.remote.as_deref(), Some("ws://127.0.0.1:8791/ws"));
+
+        // A link without a worker keeps the worker the client was started for.
+        let options = UiOptions::parse([
+            "loom-ui".to_owned(),
+            "--remote".to_owned(),
+            "wss://loom.example/ws".to_owned(),
+            format!("loom://session/{session}"),
+        ])
+        .unwrap()
+        .expect("a link describes a runnable client");
+        assert_eq!(options.session, Some(session));
+        assert_eq!(options.remote.as_deref(), Some("wss://loom.example/ws"));
+    }
+
+    #[test]
+    fn ui_options_refuse_a_session_a_link_cannot_carry() {
+        let session = AgentSessionId::new();
+        for arguments in [
+            vec!["--session".to_owned()],
+            vec!["--session".to_owned(), "not-a-session".to_owned()],
+            vec!["--session".to_owned(), "  ".to_owned()],
+            vec![format!("loom://session/{session}?token=secret")],
+            vec!["loom://session/not-a-session".to_owned()],
+            vec!["loom://project/".to_owned() + &session.to_string()],
+        ] {
+            let result = UiOptions::parse(
+                std::iter::once("loom-ui".to_owned()).chain(arguments.iter().cloned()),
+            );
+            assert!(result.is_err(), "accepted arguments: {arguments:?}");
+            assert_eq!(result.unwrap_err().code, ErrorCode::InvalidRequest);
+        }
     }
 
     #[test]
@@ -545,6 +655,8 @@ mod tests {
         }
         assert!(!build_version_label().is_empty());
         assert!(usage_text().contains("--remote URL"));
+        assert!(usage_text().contains("--session ID"));
+        assert!(usage_text().contains("loom://session/<id>"));
         assert!(usage_text().contains("--ca PATH"));
         assert!(usage_text().contains("--allow-insecure-remote"));
         assert_eq!(version_label("v0.8.1", "a1b2c3d"), "v0.8.1 · a1b2c3d");

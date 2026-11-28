@@ -202,11 +202,16 @@ impl LoomView {
         }
         view.remote_options = remote_options;
         view.github_sign_in_available = offers_sign_in;
+        // The link is honoured once: a reconnect returns to the session that was
+        // open rather than pulling the workspace back to the linked one.
         view.startup = Some(crate::worker_setup::StartupConnection {
             url: url.to_owned(),
             token: token.to_owned(),
             local: local_worker,
-            options: options.clone(),
+            options: UiOptions {
+                session: None,
+                ..options.clone()
+            },
         });
         Ok(view)
     }
@@ -425,7 +430,11 @@ impl LoomView {
                                         url: url.clone(),
                                         token: connect_token.clone(),
                                         local,
-                                        options: options.clone(),
+                                        // Honoured once; see `bootstrap`.
+                                        options: UiOptions {
+                                            session: None,
+                                            ..options.clone()
+                                        },
                                     });
                                 std::mem::swap(view, initialized);
                             }
@@ -496,28 +505,40 @@ impl LoomView {
         let sessions = list_workspace_sessions(&connection, workspace_id)?;
         info!("loaded {} session(s)", sessions.len());
         let had_sessions = !sessions.is_empty();
-        let (session, new_session) = match sessions.into_iter().next() {
+        // `--session` or a `loom://` link names one session, and it wins over
+        // the session the client would have resumed. An id this worker does not
+        // list (unknown, archived, or another worker's) is reported and the
+        // usual session opens instead of an empty workspace.
+        let requested_session = options.session.map(|session| session.to_string());
+        let (linked, session_notice) = linked_session(&sessions, requested_session.as_deref());
+        let (session, new_session) = match linked {
             Some(session) => {
-                info!("resuming session {}", session.id);
+                info!("opening the linked session {}", session.id);
                 (session, false)
             }
-            None => {
-                if workspace_root.as_os_str().is_empty() {
-                    (empty_session_snapshot(workspace_id), false)
-                } else {
-                    info!("creating a session for the requested workspace");
-                    (
-                        create_session_in_workspace(
-                            &connection,
-                            workspace_id,
-                            session_name_for_path(&workspace_root)
-                                .as_deref()
-                                .unwrap_or("New session"),
-                        )?,
-                        true,
-                    )
+            None => match sessions.into_iter().next() {
+                Some(session) => {
+                    info!("resuming session {}", session.id);
+                    (session, false)
                 }
-            }
+                None => {
+                    if workspace_root.as_os_str().is_empty() {
+                        (empty_session_snapshot(workspace_id), false)
+                    } else {
+                        info!("creating a session for the requested workspace");
+                        (
+                            create_session_in_workspace(
+                                &connection,
+                                workspace_id,
+                                session_name_for_path(&workspace_root)
+                                    .as_deref()
+                                    .unwrap_or("New session"),
+                            )?,
+                            true,
+                        )
+                    }
+                }
+            },
         };
         let has_session = had_sessions || new_session;
         if new_session && !workspace_root.as_os_str().is_empty() {
@@ -774,6 +795,9 @@ impl LoomView {
             browser_starting: false,
             browser_connection_lost: None,
         };
+        // The link's notice belongs on the workspace it fell back to, not on
+        // the setup or startup screen that comes before it.
+        view.status_banner = session_notice.map(SystemNote::status);
         if discover_models {
             view.refresh_models();
         }
@@ -1187,6 +1211,7 @@ impl LoomView {
             replaying_events: false,
             browser_workspace: options.workspace().map(str::to_owned),
             browser_model: options.model().cloned(),
+            browser_session: options.session().map(str::to_owned),
             browser_window_initialized: true,
             visibility_subscription: None,
             browser_resume_in_flight: false,
@@ -1438,6 +1463,11 @@ impl LoomView {
             browser_workspace: None,
             #[cfg(target_family = "wasm")]
             browser_model: None,
+            // A page that waits for a sign-in carries no link: the workspace
+            // loads after the sign-in and the reload picks its landing session
+            // the way it always does.
+            #[cfg(target_family = "wasm")]
+            browser_session: None,
             #[cfg(target_family = "wasm")]
             browser_window_initialized: false,
             #[cfg(target_family = "wasm")]
@@ -1600,13 +1630,25 @@ impl LoomView {
         // loading these before the first frame keeps a sub-agent session from
         // painting as a project of its own and then moving under its project.
         let projects = load_project_snapshots(&connection, &sessions).await;
+        // A link names one session and wins over the landing choice, including
+        // a delegated sub-agent's transcript. An id the worker does not list
+        // (unknown, archived, or another worker's) leaves the landing session
+        // in place and is reported instead of opening an empty workspace.
+        let (linked, session_notice) = linked_session(&sessions, options.session());
         // The most recently active session is often a delegated sub-agent, so
         // the client opens the project that owns it rather than its transcript.
-        let session = landing_session(&sessions, &projects)
+        let session = linked
+            .or_else(|| landing_session(&sessions, &projects))
             .unwrap_or_else(|| empty_session_snapshot(workspace_id));
         let project_snapshot = projects
             .iter()
-            .find(|project| project.root_session_id == session.id)
+            .find(|project| {
+                project.root_session_id == session.id
+                    || project
+                        .agents
+                        .iter()
+                        .any(|agent| agent.session_id == session.id)
+            })
             .cloned();
         // The header and the landing project's row show the session's sources,
         // so they are read with the rest of the startup state instead of
@@ -1647,7 +1689,7 @@ impl LoomView {
         } else {
             BTreeSet::new()
         };
-        let view = Self {
+        let mut view = Self {
             connected: true,
             unsigned_nodes,
             awaiting_sign_in_nodes: BTreeSet::new(),
@@ -1832,6 +1874,7 @@ impl LoomView {
             replaying_events: false,
             browser_workspace: options.workspace().map(str::to_owned),
             browser_model: options.model().cloned(),
+            browser_session: options.session().map(str::to_owned),
             browser_window_initialized: false,
             visibility_subscription: None,
             browser_resume_in_flight: false,
@@ -1839,6 +1882,9 @@ impl LoomView {
             browser_starting: false,
             browser_connection_lost: None,
         };
+        // The link's notice belongs on the workspace it fell back to, not on the
+        // startup screen that comes before it.
+        view.status_banner = session_notice.map(SystemNote::status);
         cleanup_guard.disarm();
         Ok(view)
     }
@@ -2385,6 +2431,7 @@ impl LoomView {
             token.clone(),
             self.browser_workspace.clone(),
             self.browser_model.clone(),
+            self.browser_session.clone(),
         );
         let focus_handle = self.composer_focus_handle.clone();
         let view = cx.entity();
@@ -2402,6 +2449,10 @@ impl LoomView {
                         let active_session = initialized.active_session.clone();
                         initialized.covering_surface = None;
                         initialized.browser_window_initialized = false;
+                        // The page's link is honoured once: a later connect from
+                        // Settings must not pull another worker to the session
+                        // this one named.
+                        initialized.browser_session = None;
                         // Keep the startup screen until the landing project's
                         // conversation is applied, so the workspace is revealed
                         // in one paint instead of growing row by row.

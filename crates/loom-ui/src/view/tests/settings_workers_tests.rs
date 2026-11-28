@@ -351,6 +351,7 @@ fn first_run_setup_prioritizes_connect_and_exposes_copy_and_errors_to_accessibil
             model: ModelId::new("deterministic/demo"),
             remote: None,
             token: None,
+            session: None,
             reset_state: false,
             server_binary: None,
             ca: None,

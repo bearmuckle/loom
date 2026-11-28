@@ -6,6 +6,8 @@
 
 use super::*;
 #[cfg(not(target_family = "wasm"))]
+use gpui_kit::TestAppContext;
+#[cfg(not(target_family = "wasm"))]
 use gpui_kit::size;
 use loom_core::{
     AgentSessionId, AgentSessionSnapshot, AgentSessionState, EventSequence, ProjectAgentRecord,
@@ -38,6 +40,7 @@ fn a_native_client_without_a_worker_starts_on_the_setup_screen(cx: &mut gpui_kit
         model: ModelId::new("deterministic/demo"),
         remote: None,
         token: None,
+        session: None,
         reset_state: false,
         server_binary: None,
         ca: None,
@@ -71,6 +74,7 @@ fn a_setup_screen_keeps_the_reason_the_last_worker_failed(cx: &mut gpui_kit::Tes
         model: ModelId::new("deterministic/demo"),
         remote: None,
         token: None,
+        session: None,
         reset_state: false,
         server_binary: None,
         ca: None,
@@ -212,6 +216,146 @@ fn a_sub_agent_without_its_root_lands_as_itself() {
         Some(agent)
     );
     assert!(landing_session(&[], &projects).is_none());
+}
+
+/// A link names one session, so it opens that session even when it is a
+/// delegated sub-agent rather than the project the client would land on.
+#[test]
+fn a_linked_session_opens_instead_of_the_landing_one() {
+    let root = AgentSessionId::new();
+    let agent = AgentSessionId::new();
+    let sessions = vec![
+        session(root, "Checkout flow", 40),
+        session(agent, "Researcher", 30),
+    ];
+
+    let (linked, notice) = linked_session(&sessions, Some(&agent.to_string()));
+
+    assert_eq!(linked.map(|session| session.id), Some(agent));
+    assert!(
+        notice.is_none(),
+        "a session the worker lists needs no notice"
+    );
+}
+
+/// An id the worker does not list is either unknown, archived (the list omits
+/// archived sessions), or another worker's. The client says which id it tried
+/// and keeps the view it would have opened anyway.
+#[test]
+fn an_unknown_or_archived_linked_session_is_reported() {
+    let root = AgentSessionId::new();
+    let archived = AgentSessionId::new();
+    let sessions = vec![session(root, "Checkout flow", 40)];
+
+    for requested in [archived.to_string(), "not-a-session".to_owned()] {
+        let (linked, notice) = linked_session(&sessions, Some(&requested));
+        assert!(
+            linked.is_none(),
+            "{requested} is not a session of this worker"
+        );
+        let notice = notice.expect("a missing session is reported");
+        assert!(
+            notice.contains(&requested),
+            "the notice names the id the link asked for: {notice}"
+        );
+        assert!(
+            notice.contains("archived"),
+            "the notice says an archived session reads the same as an unknown one: {notice}"
+        );
+    }
+}
+
+/// A client started without a link leaves the landing choice alone.
+#[test]
+fn a_client_without_a_link_keeps_its_landing_session() {
+    let sessions = vec![session(AgentSessionId::new(), "Only", 40)];
+    assert_eq!(linked_session(&sessions, None), (None, None));
+}
+
+/// A desktop client started with `--session` opens that session, and an id the
+/// worker does not list is reported while the usual session opens instead.
+#[cfg(not(target_family = "wasm"))]
+#[gpui_kit::test]
+fn a_desktop_client_opens_the_session_its_flag_names(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let backend = crate::local_backend::OwnedBackend::new();
+    let connection = ClientConnection::InProcess(Box::new(backend.connect()));
+    let negotiation = crate::connection::negotiate(&connection).unwrap();
+    let workspace = crate::connection::create_workspace(&connection, "Links").unwrap();
+    let first =
+        crate::connection::create_session_in_workspace(&connection, workspace.id, "First").unwrap();
+    let second =
+        crate::connection::create_session_in_workspace(&connection, workspace.id, "Second")
+            .unwrap();
+
+    let open = |cx: &mut TestAppContext, requested: Option<AgentSessionId>| {
+        let connection = ClientConnection::InProcess(Box::new(backend.connect()));
+        crate::connection::negotiate(&connection).unwrap();
+        cx.new(|cx| {
+            let options = UiOptions {
+                project: None,
+                task: String::new(),
+                model: ModelId::new("deterministic/demo"),
+                remote: None,
+                token: None,
+                session: requested,
+                reset_state: false,
+                server_binary: None,
+                ca: None,
+                allow_insecure_remote: false,
+            };
+            let mut view = LoomView::initialize_from_connection(
+                &options,
+                connection,
+                PathBuf::new(),
+                false,
+                None,
+                cx.focus_handle(),
+                false,
+                Some(negotiation.protocol_version),
+                None,
+                true,
+            )
+            .unwrap();
+            // The delayed worker-status poll is not part of this test.
+            view.worker_nodes.clear();
+            view
+        })
+    };
+
+    let linked = open(cx, Some(second.id));
+    cx.run_until_parked();
+    linked.read_with(cx, |view, _| {
+        assert_eq!(
+            view.active_session.id, second.id,
+            "--session did not open the session it named"
+        );
+        assert!(
+            view.status_banner.is_none(),
+            "a session the worker lists needs no notice: {:?}",
+            view.status_banner.as_ref().map(|note| note.text.clone())
+        );
+    });
+
+    let missing = AgentSessionId::new();
+    let unlisted = open(cx, Some(missing));
+    cx.run_until_parked();
+    unlisted.read_with(cx, |view, _| {
+        assert!(
+            view.active_session.id == first.id || view.active_session.id == second.id,
+            "a missing linked session must still open a real one, opened {}",
+            view.active_session.id
+        );
+        let notice = view
+            .status_banner
+            .as_ref()
+            .map(|note| note.text.clone())
+            .expect("a linked session that is not listed is reported");
+        assert!(
+            notice.contains(&missing.to_string()),
+            "the notice names the id the link asked for: {notice}"
+        );
+    });
 }
 
 /// The startup screen never reads as a failure: no reconnect action, no raw

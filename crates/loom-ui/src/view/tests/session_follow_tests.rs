@@ -156,6 +156,7 @@ fn an_idle_viewer_sees_a_run_another_person_started(cx: &mut TestAppContext) {
             model: ModelId::new("deterministic/demo"),
             remote: None,
             token: None,
+            session: None,
             reset_state: false,
             server_binary: None,
             ca: None,

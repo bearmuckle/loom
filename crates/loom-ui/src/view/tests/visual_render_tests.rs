@@ -545,6 +545,7 @@ fn first_run_worker_setup_paints_cleanly_at_1280x800() {
         model: ModelId::new("deterministic/demo"),
         remote: None,
         token: None,
+        session: None,
         reset_state: false,
         server_binary: None,
         ca: None,

@@ -295,6 +295,7 @@ fn the_setup_screen_offers_a_local_install_and_a_worker_url(cx: &mut TestAppCont
                     model: ModelId::new("deterministic/demo"),
                     remote: None,
                     token: None,
+                    session: None,
                     reset_state: false,
                     server_binary: None,
                     ca: None,
