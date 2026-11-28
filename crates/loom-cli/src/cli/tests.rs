@@ -6155,6 +6155,44 @@ fn status_without_read_usage_reports_the_session_with_jev_unknown() {
     }
 }
 
+/// A server older than Jev accounting sends usage without a `decider` bucket;
+/// `status` reports every `jev_*` field as null (unknown), never 0.
+#[test]
+fn status_reports_unknown_jev_usage_against_an_older_server() {
+    let fixture = fixture();
+    let session_text = fixture.session.id.to_string();
+    let mut client =
+        Wrapped::new(InProcessClient::new(&fixture.backend)).after(|request, response| {
+            if matches!(request, ClientRequest::Usage(_))
+                && let Ok(loom_protocol::ServerResponse::Usage(
+                    loom_protocol::UsageResponse::SessionUsage { usage, .. },
+                )) = &mut response.result
+            {
+                // Re-decode the usage as an older server would have sent it.
+                let mut value = serde_json::to_value(&*usage).unwrap();
+                value.as_object_mut().unwrap().remove("decider");
+                *usage = serde_json::from_value(value).unwrap();
+            }
+        });
+
+    let envelope = json_envelope(&run(
+        &mut client,
+        &["status", "--session", &session_text, "--json"],
+    ));
+    for field in [
+        "jev_calls",
+        "jev_tokens",
+        "jev_input_tokens",
+        "jev_output_tokens",
+        "jev_cached_input_tokens",
+        "jev_model",
+    ] {
+        assert_eq!(envelope["data"][field], serde_json::Value::Null, "{field}");
+    }
+    let text = run(&mut client, &["status", "--session", &session_text]);
+    assert!(!text.stdout.contains("jev"), "{}", text.stdout);
+}
+
 /// A usage read the worker refuses is treated as unknown, not as a failure.
 #[test]
 fn status_survives_a_refused_usage_read() {

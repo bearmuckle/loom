@@ -381,6 +381,7 @@ fn session_and_workspace_settings_are_bounded_indexed_and_atomic() {
                 input_tokens: 9,
                 output_tokens: 4,
                 cached_input_tokens: 1,
+                ..Default::default()
             },
             ..UsageSnapshot::default()
         },

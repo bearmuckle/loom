@@ -720,9 +720,13 @@ async fn session_jev_usage<C: Client>(
         }))
         .await
     {
-        Ok((_, ServerResponse::Usage(UsageResponse::SessionUsage { usage, .. }))) => {
+        Ok((_, ServerResponse::Usage(UsageResponse::SessionUsage { usage, .. })))
+            if !usage.decider.unreported =>
+        {
             Some(JevUsage::from_usage(&usage))
         }
+        // A server older than Jev accounting answers without the bucket, so
+        // its counts are unknown, not zero.
         Ok(_) | Err(_) => None,
     }
 }
