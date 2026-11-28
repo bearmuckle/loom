@@ -277,7 +277,9 @@ pub(crate) fn used_capabilities(verb: &Verb) -> CapabilitySet {
         Verb::Liveness { .. } => capabilities.push(Capability::ReadAgentSession),
         Verb::Status { tree, .. } => {
             // The usage read is what reports how many decide calls the session
-            // made and what Jev's own tokens were.
+            // made and what Jev's own tokens were. It is optional: the worker
+            // grants the intersection, and `status` skips the read when
+            // `ReadUsage` was not granted.
             capabilities.extend([Capability::ReadAgentSession, Capability::ReadUsage]);
             // The tree is projected from the project snapshot, so it also
             // negotiates that read; a plain `status` never asks for it.

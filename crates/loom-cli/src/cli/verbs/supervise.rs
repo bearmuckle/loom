@@ -20,8 +20,9 @@ use std::{
 };
 
 use loom_core::{
-    AgentSessionId, AgentSessionState, ErrorCode, GitFileStatusKind, ProjectSnapshot, RequestId,
-    RunControlAction, RunId, RunRevision, SessionRepository, Timestamp, ToolCallId, UsageSnapshot,
+    AgentSessionId, AgentSessionState, Capability, ErrorCode, GitFileStatusKind, ProjectSnapshot,
+    RequestId, RunControlAction, RunId, RunRevision, SessionRepository, Timestamp, ToolCallId,
+    UsageSnapshot,
 };
 use loom_protocol::{
     ActivityDetail, AgentActivityData, AgentActivityStatus, AgentRunSnapshot,
@@ -539,9 +540,14 @@ pub(super) async fn status<C: Client>(
     out: &mut dyn Write,
 ) -> Result<Outcome, Failure> {
     let mut caller = Caller::new(client);
-    handshake(&mut caller, &invocation.verb).await?;
+    let negotiated = handshake(&mut caller, &invocation.verb).await?;
     let (_, projection) = session_projection(&mut caller, session_id).await?;
-    let jev = session_jev_usage(&mut caller, session_id).await?;
+    // The usage read is optional: an older worker or a token without
+    // `ReadUsage` still gets the rest of the status, and Jev is then unknown.
+    let jev = match negotiated.capabilities.contains(Capability::ReadUsage) {
+        true => session_jev_usage(&mut caller, session_id).await,
+        false => None,
+    };
     let run = projection.active_run.as_ref().map(|active| &active.run);
     let running = projection.active_run.as_ref().and_then(running_tool);
     let declaration = declaration(run.map(|run| run.state));
@@ -605,7 +611,7 @@ pub(super) async fn status<C: Client>(
                 if let Some(project) = &project {
                     emit_project(out, project)?;
                 }
-                if let Some(jev) = &jev {
+                if let Some(jev) = jev.as_ref().filter(|jev| jev.calls > 0) {
                     emit(out, &format!("{}\n", jev.line()))?;
                 }
             }
@@ -626,14 +632,18 @@ pub(super) async fn status<C: Client>(
             .as_ref()
             .and_then(|active| active.pending_approval.as_ref().map(|call| call.id.to_string())),
         "running_tool": running.as_ref().map(RunningTool::value),
-        "jev_calls": jev.as_ref().map_or(0, |jev| jev.calls),
-        "jev_tokens": jev.as_ref().map_or(0, JevUsage::total_tokens),
+        // Every `jev_*` field is null when the usage could not be read, so 0
+        // always means "no decide call" and never "unknown".
+        "jev_calls": jev.as_ref().map(|jev| jev.calls),
+        "jev_tokens": jev.as_ref().map(JevUsage::total_tokens),
+        "jev_input_tokens": jev.as_ref().map(|jev| jev.input_tokens),
+        "jev_output_tokens": jev.as_ref().map(|jev| jev.output_tokens),
+        "jev_cached_input_tokens": jev.as_ref().map(|jev| jev.cached_input_tokens),
+        "jev_model": jev
+            .as_ref()
+            .map(|jev| jev.model.trim())
+            .filter(|model| !model.is_empty()),
     });
-    if let Some(jev) = &jev {
-        data["jev_input_tokens"] = json!(jev.input_tokens);
-        data["jev_output_tokens"] = json!(jev.output_tokens);
-        data["jev_model"] = json!(jev.model);
-    }
     if let Some(project) = &project {
         data["project"] = project_value(project);
     }
@@ -649,25 +659,24 @@ struct JevUsage {
     calls: u64,
     input_tokens: u64,
     output_tokens: u64,
+    cached_input_tokens: u64,
     /// The decision model the runs reported, empty when the session total has no
     /// single one.
     model: String,
 }
 
 impl JevUsage {
-    /// The figures of a session usage snapshot, or `None` when the session made
-    /// no counted decide call.
-    fn from_usage(usage: &UsageSnapshot) -> Option<Self> {
+    /// The figures of a session usage snapshot; zero calls when the session
+    /// made no counted decide call.
+    fn from_usage(usage: &UsageSnapshot) -> Self {
         let decider = &usage.decider;
-        if decider.is_empty() {
-            return None;
-        }
-        Some(Self {
+        Self {
             calls: decider.calls,
             input_tokens: decider.input_tokens,
             output_tokens: decider.output_tokens,
+            cached_input_tokens: decider.cached_input_tokens,
             model: decider.model.clone(),
-        })
+        }
     }
 
     fn total_tokens(&self) -> u64 {
@@ -698,20 +707,23 @@ impl JevUsage {
 /// The usage request is a separate read from the session projection: the
 /// projection carries the run, and the usage bucket is what says how much of the
 /// work was advisory decision calls.
+///
+/// A refused, failed, or unexpected answer is `None` (unknown) rather than a
+/// failure, so `status` keeps working against a worker that cannot report it.
 async fn session_jev_usage<C: Client>(
     caller: &mut Caller<'_, C>,
     session_id: AgentSessionId,
-) -> Result<Option<JevUsage>, Failure> {
-    let (request_id, response) = caller
+) -> Option<JevUsage> {
+    match caller
         .call(ClientRequest::Usage(UsageRequest::GetSessionUsage {
             session_id,
         }))
-        .await?;
-    match response {
-        ServerResponse::Usage(UsageResponse::SessionUsage { usage, .. }) => {
-            Ok(JevUsage::from_usage(&usage))
+        .await
+    {
+        Ok((_, ServerResponse::Usage(UsageResponse::SessionUsage { usage, .. }))) => {
+            Some(JevUsage::from_usage(&usage))
         }
-        _ => Err(Failure::unexpected(request_id, "session usage")),
+        Ok(_) | Err(_) => None,
     }
 }
 
@@ -1364,20 +1376,21 @@ mod tests {
     fn jev_usage_reports_the_decide_count_and_tokens_a_supervisor_needs() {
         let mut usage = UsageSnapshot::default();
         assert_eq!(
-            JevUsage::from_usage(&usage).as_ref().map(JevUsage::line),
-            None,
-            "a session that made no decide call reports no Jev line"
+            JevUsage::from_usage(&usage).calls,
+            0,
+            "a session that made no decide call reports zero, not unknown"
         );
 
         usage.add_decider("jev-1.13", 12, 3, 0);
-        let jev = JevUsage::from_usage(&usage).expect("a counted decide call");
+        let jev = JevUsage::from_usage(&usage);
         assert_eq!(jev.calls, 1);
         assert_eq!(jev.total_tokens(), 15);
         assert_eq!(jev.line(), "jev 1 call 12 in / 3 out jev-1.13");
 
-        usage.add_decider("jev-1.13", 5, 2, 0);
-        let jev = JevUsage::from_usage(&usage).expect("two counted decide calls");
+        usage.add_decider("jev-1.13", 5, 2, 4);
+        let jev = JevUsage::from_usage(&usage);
         assert_eq!(jev.calls, 2);
+        assert_eq!(jev.cached_input_tokens, 4);
         assert_eq!(jev.total_tokens(), 22);
         assert_eq!(jev.line(), "jev 2 calls 17 in / 5 out jev-1.13");
 
@@ -1386,7 +1399,7 @@ mod tests {
         session.decider.calls = 3;
         session.decider.input_tokens = 9;
         session.decider.output_tokens = 4;
-        let jev = JevUsage::from_usage(&session).expect("a counted decide call");
+        let jev = JevUsage::from_usage(&session);
         assert_eq!(jev.line(), "jev 3 calls 9 in / 4 out");
     }
 
