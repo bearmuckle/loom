@@ -4,6 +4,7 @@ mod collaboration;
 mod command_env;
 mod context;
 mod credential;
+mod deep_link;
 mod duration;
 mod error;
 mod filesystem;
@@ -41,6 +42,7 @@ pub use context::{
     ContextSummary,
 };
 pub use credential::{ProviderCredentialMetadata, RunCredentialPin, SessionCredentialSelection};
+pub use deep_link::{SessionLink, session_parameter};
 pub use duration::{parse_force_discard, parse_retention_window};
 pub use error::{ErrorCode, LoomError, Result};
 pub use filesystem::{

@@ -851,6 +851,10 @@ pub(crate) struct LoomView {
     browser_workspace: Option<String>,
     #[cfg(target_family = "wasm")]
     browser_model: Option<ModelId>,
+    /// The session a page's `?session=` link named, kept across the bootstrap
+    /// that replaces the disconnected view with the connected one.
+    #[cfg(target_family = "wasm")]
+    browser_session: Option<String>,
     #[cfg(target_family = "wasm")]
     browser_window_initialized: bool,
     /// Keeps the page-visibility observer alive; a set value also marks the
@@ -1939,6 +1943,38 @@ pub(crate) fn landing_session(
             .unwrap_or(most_recent)
             .clone(),
     )
+}
+
+/// The session a `?session=` or `loom://session/<id>` link names.
+///
+/// `requested` is the link's value as written, not a parsed id: a page can name
+/// something that is not a session id at all, and an archived session is not in
+/// `sessions` either, so both read the same here. The first value is the session
+/// to open; when it is absent the caller opens its usual landing session and
+/// shows the notice it comes back with instead of an empty workspace.
+pub(crate) fn linked_session(
+    sessions: &[AgentSessionSnapshot],
+    requested: Option<&str>,
+) -> (Option<AgentSessionSnapshot>, Option<String>) {
+    let Some(requested) = requested else {
+        return (None, None);
+    };
+    let found = requested
+        .trim()
+        .parse::<AgentSessionId>()
+        .ok()
+        .and_then(|id| sessions.iter().find(|session| session.id == id).cloned());
+    match found {
+        Some(session) => (Some(session), None),
+        None => (
+            None,
+            Some(format!(
+                "The linked session '{requested}' is not available in this workspace; it may be \
+                 archived, deleted, or on another worker. The client opened the workspace's usual \
+                 session instead."
+            )),
+        ),
+    }
 }
 
 fn project_child_control_actions(

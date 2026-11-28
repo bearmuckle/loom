@@ -249,6 +249,7 @@ fn touch_tap_on_first_run_setup_url_and_token_padding_focuses_inputs(cx: &mut Te
             model: ModelId::new("deterministic/demo"),
             remote: None,
             token: None,
+            session: None,
             reset_state: false,
             server_binary: None,
             ca: None,

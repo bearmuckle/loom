@@ -26,12 +26,15 @@ const SAVED_DEFAULT_MODEL_KEY: &str = "loom.default_model";
 ///
 /// Example: `index.html?remote=ws://127.0.0.1:8791/ws`. The token is optional:
 /// with none the page connects unsigned and offers a GitHub sign-in, and with
-/// one it is an operator connection.
+/// one it is an operator connection. `?session=<id>` names one session to open
+/// once the workspace has loaded, so a link can point at a conversation; the
+/// token never belongs in such a link, because links are shared.
 pub(crate) struct BrowserOptions {
     remote: String,
     token: String,
     workspace: Option<String>,
     model: Option<ModelId>,
+    session: Option<String>,
     demo: bool,
 }
 
@@ -42,6 +45,7 @@ impl BrowserOptions {
             token: String::new(),
             workspace: None,
             model: None,
+            session: None,
             demo: false,
         }
     }
@@ -51,12 +55,14 @@ impl BrowserOptions {
         token: String,
         workspace: Option<String>,
         model: Option<ModelId>,
+        session: Option<String>,
     ) -> Self {
         Self {
             remote,
             token,
             workspace,
             model,
+            session,
             demo: false,
         }
     }
@@ -70,12 +76,17 @@ impl BrowserOptions {
         let demo = params.get("demo").is_some_and(|value| {
             value.is_empty() || matches!(value.as_str(), "1" | "true" | "yes")
         });
+        // The session the page names, read without the `UrlSearchParams` above
+        // so the same parser the desktop link handler uses decides what a
+        // session link is.
+        let session = loom_core::session_parameter(&search);
         if demo {
             return Ok(Self {
                 remote: String::new(),
                 token: String::new(),
                 workspace: None,
                 model: Some(ModelId::new("deterministic/demo")),
+                session: None,
                 demo: true,
             });
         }
@@ -105,6 +116,7 @@ impl BrowserOptions {
             },
             workspace: None,
             model: saved_model,
+            session,
             demo: false,
         })
     }
@@ -123,6 +135,11 @@ impl BrowserOptions {
 
     pub(crate) fn model(&self) -> Option<&ModelId> {
         self.model.as_ref()
+    }
+
+    /// The session the page's `?session=` link named, as written.
+    pub(crate) fn session(&self) -> Option<&str> {
+        self.session.as_deref()
     }
 
     pub(crate) fn demo(&self) -> bool {

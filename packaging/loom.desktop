@@ -10,9 +10,15 @@ Type=Application
 Name=Loom
 GenericName=Coding Agent Workspace
 Comment=Remote-first coding-agent workspace and orchestration client
-Exec=loom-ui
+# `%u` receives a `loom://session/<id>` link when this entry handles the
+# scheme, which is what maps a link to `--session`; `MimeType` is what lets
+# `xdg-mime default loom-ui.desktop x-scheme-handler/loom` find it. The link
+# carries no token: the client takes the worker token from LOOM_TOKEN or its
+# credential store.
+Exec=loom-ui %u
 Icon=loom-ui
 Terminal=false
 Categories=Development;IDE;
+MimeType=x-scheme-handler/loom;
 StartupWMClass=loom-ui
 StartupNotify=true
