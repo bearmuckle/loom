@@ -4647,6 +4647,17 @@ pub fn tool_guidance(definitions: &[ToolDefinition]) -> Option<String> {
             "Call ask_user when you need information only the user can provide instead of guessing; pass `options` when the answer is a choice among a few answers, so the user can pick one instead of typing.".to_owned(),
         );
     }
+    if present(ToolKind::Decide) {
+        // The tool is advertised only when the workspace switch is on and a
+        // decider key resolves, and its own description is deliberately
+        // discouraging, so without this line the model sees an optional tool
+        // with no moment to use it and calls it rarely and arbitrarily. This
+        // names when the question is worth asking; the advisory-only contract
+        // stays in the description and is restated here.
+        guidance.push(
+            "Call decide when a closed choice between a few concrete options could settle the next step and a calibrated second opinion would help, such as which of several fixes or approaches to take, whether a result meets a done-check, or how to classify or triage a finding, and judge the answer yourself. It is advisory only: it never approves, executes, or writes anything, and it must not be used to decide a tool approval or to claim success.".to_owned(),
+        );
+    }
     if present(ToolKind::ClaimGoalReached) {
         guidance.push(
             "The session has a goal, so the run does not finish on a plain reply: keep working until you can call claim_goal_reached with the evidence that shows the goal is reached, and use ask_user when you instead need the user.".to_owned(),
@@ -6469,6 +6480,10 @@ mod tests {
         assert!(guidance.contains("Explore the workspace"));
         assert!(!guidance.contains("run_command"));
         assert!(!guidance.contains("approval"));
+        // The decide tool is advertised only when the workspace switch is on and
+        // a decider key resolves, so a run that cannot call it is not told about
+        // it.
+        assert!(!guidance.contains("decide"), "{guidance}");
 
         let with_command = tool_definitions()
             .into_iter()
@@ -6499,6 +6514,45 @@ mod tests {
             .collect::<Vec<_>>();
         let guidance = tool_guidance(&without_fetch).expect("file guidance");
         assert!(!guidance.contains("git credentials"), "{guidance}");
+    }
+
+    /// The decide tool's own description is deliberately discouraging, so a run
+    /// that can call it is told when the closed question is worth asking while
+    /// keeping the advisory-only limit intact.
+    #[test]
+    fn decide_guidance_names_when_to_ask_without_weakening_the_limit() {
+        let with_decide = tool_definitions()
+            .into_iter()
+            .filter(|definition| matches!(definition.name.as_str(), "read_file" | "decide"))
+            .collect::<Vec<_>>();
+        let guidance = tool_guidance(&with_decide).expect("decide guidance");
+        assert!(guidance.contains("Call decide when"), "{guidance}");
+        // When to call it: a closed choice between concrete options that a
+        // calibrated second opinion can settle.
+        assert!(guidance.contains("closed choice"), "{guidance}");
+        assert!(guidance.contains("fixes or approaches"), "{guidance}");
+        assert!(guidance.contains("done-check"), "{guidance}");
+        assert!(guidance.contains("classify or triage"), "{guidance}");
+        // The advisory-only contract is repeated and never relaxed.
+        assert!(
+            guidance.contains("advisory only: it never approves, executes, or writes"),
+            "{guidance}"
+        );
+        assert!(
+            guidance.contains("must not be used to decide a tool approval"),
+            "{guidance}"
+        );
+
+        let definition = tool_definitions()
+            .into_iter()
+            .find(|definition| definition.name == "decide")
+            .expect("the decide tool is defined");
+        assert!(definition.description.contains("advisory only"));
+        assert!(
+            definition
+                .description
+                .contains("cannot approve, execute, or write")
+        );
     }
 
     #[test]
