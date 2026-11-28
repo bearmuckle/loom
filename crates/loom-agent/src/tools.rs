@@ -27,7 +27,10 @@ impl AgentRuntime {
         // is reported as running instead of queued.
         self.flush_prefix(events);
         let cancel = self.control.stream_token();
-        let result = self.tools.execute_with_cancel(call, &cancel);
+        let result = match self.decide_budget_refusal(call, 0) {
+            Some(refusal) => refusal,
+            None => self.tools.execute_with_cancel(call, &cancel),
+        };
         if !result.output.is_empty() {
             events.push(AgentEvent::ToolOutputChunk {
                 run_id: self.run.id,
@@ -47,6 +50,18 @@ impl AgentRuntime {
                 AgentActivityStatus::Failed
             },
         ));
+        self.push_tool_message(&result);
+        self.count_decider_usage(&result, events);
+        self.flush_prefix(events);
+        result
+    }
+
+    /// Records a tool result in the transcript.
+    ///
+    /// The stored transcript keeps a `decide` result whole, so Jev's model and
+    /// tokens stay visible after a reload; `model_request` strips them before
+    /// the chat model reads the result.
+    pub(crate) fn push_tool_message(&mut self, result: &ToolResult) {
         self.push_message(ModelMessage {
             role: MessageRole::Tool,
             content: result.output.clone(),
@@ -55,29 +70,53 @@ impl AgentRuntime {
             tool_calls: Vec::new(),
             reasoning_content: None,
         });
-        self.count_decider_usage(events);
-        self.flush_prefix(events);
-        result
     }
 
-    /// Counts the usage Jev reported for the decide calls the tools just made.
+    /// A failed result for a `decide` call that would exceed the run's decision
+    /// budget, or `None` when the call may run. `scheduled` counts the decide
+    /// calls of the same batch already allowed ahead of this one.
     ///
+    /// Jev is advisory and billed apart from the chat model, so the session
+    /// limits do not measure it; this cap is what bounds its spend per run.
+    pub(crate) fn decide_budget_refusal(
+        &self,
+        call: &ToolCall,
+        scheduled: u64,
+    ) -> Option<ToolResult> {
+        if call.name != loom_model::DECIDE_TOOL_NAME {
+            return None;
+        }
+        let used = self.usage.decider.calls.saturating_add(scheduled);
+        (used >= MAX_DECIDE_CALLS_PER_RUN).then(|| ToolResult {
+            tool_call_id: call.id,
+            name: call.name.clone(),
+            success: false,
+            output: format!(
+                "the decide budget of {MAX_DECIDE_CALLS_PER_RUN} calls per run is used up; decide without Jev"
+            ),
+        })
+    }
+
+    /// Counts the usage Jev reported for one completed `decide` result.
+    ///
+    /// The usage is read from the result itself, which is the same durable
+    /// `ToolCallCompleted` fact, so the count and the result cannot diverge.
     /// Jev is not the chat model, so its tokens go into their own bucket and the
-    /// run publishes a fresh usage snapshot: a reader sees the chat model's
-    /// totals and Jev's on separate lines instead of one mixed figure.
-    pub(crate) fn count_decider_usage(&mut self, events: &mut Vec<AgentEvent>) {
-        let calls = self.tools.decision_usage().drain();
-        if calls.is_empty() {
+    /// run publishes a fresh usage snapshot right after the completion.
+    pub(crate) fn count_decider_usage(
+        &mut self,
+        result: &ToolResult,
+        events: &mut Vec<AgentEvent>,
+    ) {
+        let Some(call) = loom_model::decision_result_usage(result) else {
             return;
-        }
-        for call in calls {
-            self.usage.add_decider(
-                &call.model,
-                call.usage.input_tokens,
-                call.usage.output_tokens,
-                call.usage.cached_input_tokens,
-            );
-        }
+        };
+        self.usage.add_decider(
+            &call.model,
+            call.usage.input_tokens,
+            call.usage.output_tokens,
+            call.usage.cached_input_tokens,
+        );
         events.push(AgentEvent::RunUsageUpdated {
             run_id: self.run.id,
             usage: self.usage.clone(),

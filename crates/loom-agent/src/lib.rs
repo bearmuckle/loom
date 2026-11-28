@@ -61,6 +61,11 @@ const MAX_GOAL_CONTINUATIONS: u32 = 3;
 /// Longest goal claim summary accepted from the model, in bytes. It is a short
 /// statement of evidence, not a second transcript.
 const MAX_GOAL_CLAIM_BYTES: usize = 4096;
+/// How many `decide` calls one run may send to Jev. Jev's tokens are counted
+/// apart from the chat model's and the session limits do not measure them, so
+/// this fixed cap is what bounds a run's decision spend. Further calls are
+/// answered with a failed result telling the model to decide without Jev.
+pub const MAX_DECIDE_CALLS_PER_RUN: u64 = 50;
 /// Name of the hidden user turn that tells a goal-driven run to keep working.
 /// A transcript renders it as scaffolding rather than as a user message.
 const GOAL_CONTINUATION_MESSAGE: &str = "loom_goal_continuation";

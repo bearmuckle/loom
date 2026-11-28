@@ -30,10 +30,10 @@ pub use config::{
     deterministic_descriptor, github_copilot_descriptor,
 };
 pub use decision::{
-    DecisionAnswer, DecisionCallUsage, DecisionDescriptor, DecisionOption, DecisionProvider,
-    DecisionQuestion, DecisionRequest, DecisionResponse, DecisionUsageLog, MAX_DECISION_OPTIONS,
+    DECIDE_TOOL_NAME, DecisionAnswer, DecisionCallUsage, DecisionDescriptor, DecisionOption,
+    DecisionProvider, DecisionQuestion, DecisionRequest, DecisionResponse, MAX_DECISION_OPTIONS,
     MAX_DECISION_QUESTION_ID_BYTES, MAX_DECISION_QUESTIONS, MAX_DECISION_STATE_BYTES,
-    MIN_DECISION_OPTIONS,
+    MIN_DECISION_OPTIONS, decision_result_for_model, decision_result_usage,
 };
 pub use events::{
     MAX_AGENT_RUN_MESSAGE_CONTENT_RANGE_BYTES, MAX_AGENT_RUN_MESSAGE_PAGE_SIZE,
