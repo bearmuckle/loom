@@ -104,6 +104,12 @@ CREATE TABLE IF NOT EXISTS run_summaries (
     tool_calls INTEGER NOT NULL CHECK(tool_calls >= 0),
     cost_micros INTEGER NOT NULL CHECK(cost_micros >= 0),
     elapsed_ms INTEGER NOT NULL CHECK(elapsed_ms >= 0),
+    decider_calls INTEGER NOT NULL DEFAULT 0 CHECK(decider_calls >= 0),
+    decider_input_tokens INTEGER NOT NULL DEFAULT 0 CHECK(decider_input_tokens >= 0),
+    decider_output_tokens INTEGER NOT NULL DEFAULT 0 CHECK(decider_output_tokens >= 0),
+    decider_cached_input_tokens INTEGER NOT NULL DEFAULT 0
+        CHECK(decider_cached_input_tokens >= 0),
+    decider_model TEXT NOT NULL DEFAULT '' CHECK(length(CAST(decider_model AS BLOB)) <= 4096),
     UNIQUE(run_id, session_id)
 ) WITHOUT ROWID, STRICT;
 CREATE INDEX IF NOT EXISTS runs_by_session_activity
@@ -1234,10 +1240,19 @@ fn migrate_schema_transaction(connection: &Connection, from_version: u32) -> Res
                         .split_once("CREATE INDEX IF NOT EXISTS runs_by_session_activity")
                         .expect("baseline contains run summary indexes")
                         .0;
+                    // The columns are named instead of copied with `SELECT *`:
+                    // the replacement table carries every column the baseline
+                    // has now, and a v7 table predates the ones added after it,
+                    // which take their defaults.
+                    const V8_COLUMNS: &str = "run_id, session_id, attempt_id, control_revision, \
+                        state, started_at, updated_at, completed_at, task, model, summary, \
+                        input_tokens, output_tokens, cached_input_tokens, tool_calls, \
+                        cost_micros, elapsed_ms";
                     transaction
                         .execute_batch(&format!(
                             "CREATE TABLE run_summaries_v8 ({definition}\n\
-                             INSERT INTO run_summaries_v8 SELECT * FROM run_summaries;\n\
+                             INSERT INTO run_summaries_v8 ({V8_COLUMNS}) \
+                             SELECT {V8_COLUMNS} FROM run_summaries;\n\
                              DROP TABLE run_summaries;\n\
                              ALTER TABLE run_summaries_v8 RENAME TO run_summaries;"
                         ))
@@ -1456,6 +1471,51 @@ fn migrate_schema_transaction(connection: &Connection, from_version: u32) -> Res
             // limits, so a client shows none until the next report.
             21 => {
                 version = 22;
+            }
+            // v23 records the token usage Jev reported for a run's decide calls
+            // in its own bucket, so a session's chat tokens and Jev tokens stay
+            // separately readable. A database from an older revision has made no
+            // counted decide call, so the zero default is the true value.
+            22 => {
+                let run_summaries = migration_table_exists(&transaction, "run_summaries")?;
+                for (column, definition) in [
+                    (
+                        "decider_calls",
+                        "INTEGER NOT NULL DEFAULT 0 CHECK(decider_calls >= 0)",
+                    ),
+                    (
+                        "decider_input_tokens",
+                        "INTEGER NOT NULL DEFAULT 0 CHECK(decider_input_tokens >= 0)",
+                    ),
+                    (
+                        "decider_output_tokens",
+                        "INTEGER NOT NULL DEFAULT 0 CHECK(decider_output_tokens >= 0)",
+                    ),
+                    (
+                        "decider_cached_input_tokens",
+                        "INTEGER NOT NULL DEFAULT 0 CHECK(decider_cached_input_tokens >= 0)",
+                    ),
+                    (
+                        "decider_model",
+                        "TEXT NOT NULL DEFAULT '' CHECK(length(CAST(decider_model AS BLOB)) <= 4096)",
+                    ),
+                ] {
+                    if run_summaries
+                        && !migration_column_exists(&transaction, "run_summaries", column)?
+                    {
+                        transaction
+                            .execute_batch(&format!(
+                                "ALTER TABLE run_summaries ADD COLUMN {column} {definition};"
+                            ))
+                            .map_err(|error| {
+                                persistence_error(
+                                    format!("could not migrate persistence schema to v23: {error}"),
+                                    true,
+                                )
+                            })?;
+                    }
+                }
+                version = 23;
             }
             other => return Err(unsupported_database_error(other)),
         }

@@ -19,6 +19,74 @@ impl SessionLimits {
     }
 }
 
+/// The token usage of the read-only decision model (Jev).
+///
+/// Jev is not the chat model: its tokens are billed and counted apart, so a
+/// person can see what the advisory calls cost without having to subtract them
+/// from the conversation's own totals. The bucket is empty until a `decide`
+/// call is answered.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DeciderUsage {
+    /// The decision model the service reported serving, as it named it. It may
+    /// be a version instead of the alias that was asked for, so it is recorded
+    /// from the answer rather than from configuration.
+    #[serde(default)]
+    pub model: String,
+    /// How many `decide` calls were answered and counted. A call that failed
+    /// leaves the bucket untouched, because it reported no usage.
+    #[serde(default)]
+    pub calls: u64,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub cached_input_tokens: u64,
+}
+
+impl DeciderUsage {
+    /// Adds one answered call. The model is overwritten rather than appended to,
+    /// because a run pins one decider and a replaced version is the newer fact.
+    pub fn add_call(
+        &mut self,
+        model: &str,
+        input_tokens: u64,
+        output_tokens: u64,
+        cached_input_tokens: u64,
+    ) {
+        if !model.trim().is_empty() {
+            self.model = model.to_owned();
+        }
+        self.calls = self.calls.saturating_add(1);
+        self.input_tokens = self.input_tokens.saturating_add(input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(output_tokens);
+        self.cached_input_tokens = self.cached_input_tokens.saturating_add(cached_input_tokens);
+    }
+
+    /// Adds another bucket's totals, keeping the newest non-empty model name.
+    pub fn absorb(&mut self, other: &Self) {
+        if !other.model.trim().is_empty() {
+            self.model = other.model.clone();
+        }
+        self.calls = self.calls.saturating_add(other.calls);
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        self.cached_input_tokens = self
+            .cached_input_tokens
+            .saturating_add(other.cached_input_tokens);
+    }
+
+    /// Whether anything was counted, which is what decides if the bucket is
+    /// shown at all.
+    pub fn is_empty(&self) -> bool {
+        self.calls == 0
+    }
+
+    pub fn total_tokens(&self) -> u64 {
+        self.input_tokens.saturating_add(self.output_tokens)
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct UsageSnapshot {
     pub input_tokens: u64,
@@ -27,6 +95,9 @@ pub struct UsageSnapshot {
     pub tool_calls: u64,
     pub cost_micros: u64,
     pub elapsed_ms: u64,
+    /// Jev's own tokens, counted apart from the chat model's.
+    #[serde(default)]
+    pub decider: DeciderUsage,
 }
 
 impl UsageSnapshot {
@@ -34,6 +105,19 @@ impl UsageSnapshot {
         self.input_tokens = self.input_tokens.saturating_add(input_tokens);
         self.output_tokens = self.output_tokens.saturating_add(output_tokens);
         self.cached_input_tokens = self.cached_input_tokens.saturating_add(cached_input_tokens);
+    }
+
+    /// Counts one answered `decide` call in its own bucket, so the chat model's
+    /// totals and the session limits keep measuring the chat model.
+    pub fn add_decider(
+        &mut self,
+        model: &str,
+        input_tokens: u64,
+        output_tokens: u64,
+        cached_input_tokens: u64,
+    ) {
+        self.decider
+            .add_call(model, input_tokens, output_tokens, cached_input_tokens);
     }
 
     pub fn add_tool_call(&mut self) {
@@ -140,6 +224,63 @@ mod tests {
         assert_eq!(usage.cost_micros, u64::MAX);
         assert_eq!(usage.total_tokens(), u64::MAX);
         assert_eq!(usage.cached_input_tokens, 2);
+    }
+
+    #[test]
+    fn decider_usage_is_counted_apart_from_the_chat_model() {
+        let mut usage = UsageSnapshot::default();
+        assert!(usage.decider.is_empty());
+        usage.add_decider("jev-1.13", 12, 3, 1);
+        usage.add_decider("jev-1.14", 20, 4, 0);
+
+        // The chat model's totals, and therefore the session limits that read
+        // them, are untouched by a decision call.
+        assert_eq!(usage.input_tokens, 0);
+        assert_eq!(usage.output_tokens, 0);
+        assert_eq!(usage.total_tokens(), 0);
+
+        assert_eq!(usage.decider.calls, 2);
+        assert_eq!(usage.decider.model, "jev-1.14");
+        assert_eq!(usage.decider.input_tokens, 32);
+        assert_eq!(usage.decider.output_tokens, 7);
+        assert_eq!(usage.decider.cached_input_tokens, 1);
+        assert_eq!(usage.decider.total_tokens(), 39);
+    }
+
+    #[test]
+    fn a_blank_model_name_never_clears_the_recorded_one() {
+        let mut decider = DeciderUsage::default();
+        decider.add_call("jev-1.13", 1, 1, 0);
+        decider.add_call("   ", 2, 2, 0);
+
+        assert_eq!(decider.model, "jev-1.13");
+        assert_eq!(decider.calls, 2);
+        assert_eq!(decider.total_tokens(), 6);
+    }
+
+    #[test]
+    fn a_session_bucket_sums_the_runs_and_keeps_a_named_model() {
+        let mut session = DeciderUsage::default();
+        session.absorb(&DeciderUsage {
+            model: "jev-1.13".to_owned(),
+            calls: 2,
+            input_tokens: 30,
+            output_tokens: 6,
+            cached_input_tokens: 0,
+        });
+        // A session total that sums several runs may carry no model name, which
+        // must not clear the one a run named.
+        session.absorb(&DeciderUsage {
+            calls: 1,
+            input_tokens: 5,
+            output_tokens: 1,
+            ..Default::default()
+        });
+
+        assert_eq!(session.model, "jev-1.13");
+        assert_eq!(session.calls, 3);
+        assert_eq!(session.input_tokens, 35);
+        assert_eq!(session.total_tokens(), 42);
     }
 
     #[test]

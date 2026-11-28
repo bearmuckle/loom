@@ -454,6 +454,56 @@ fn tool_group_labels_describe_repeated_calls() {
 }
 
 #[test]
+fn a_decide_call_reads_as_jev_with_its_question_answer_and_confidence() {
+    let arguments = json!({
+        "state": "the diff touches two test files",
+        "questions": [{
+            "id": "risk",
+            "instructions": "Pick the risk level the state supports.",
+            "options": [{"label": "low"}, {"label": "high"}]
+        }]
+    });
+    // The row names the model and quotes what it was asked, so a decide call is
+    // never read as ordinary tool work.
+    assert_eq!(
+        tool_title("decide", &arguments),
+        "Ask Jev \"Pick the risk level the state supports.\""
+    );
+    assert_eq!(tool_usage_label("decide"), "Jev");
+    assert_eq!(tool_group_label("decide", 2), "Asked Jev 2 times");
+
+    // The expanded block carries the state and the options the answer chose
+    // between, because the answer is only readable next to them.
+    let mut decide = call("decide");
+    decide.arguments = arguments;
+    let detail = tool_detail(&decide).expect("a decide call explains itself");
+    assert!(
+        detail.contains("State: the diff touches two test files"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("Pick the risk level the state supports.: low | high"),
+        "{detail}"
+    );
+
+    let output = json!({
+        "answers": {"risk": {"choice": "low", "confidence": 0.91}},
+        "model": "jev-1.13",
+        "usage": {"input_tokens": 12, "output_tokens": 3, "cached_input_tokens": 0}
+    })
+    .to_string();
+    let summary = humanize_tool_output("decide", &output);
+    assert_eq!(summary, "risk: low (0.91)\nJev jev-1.13 · 12 in / 3 out");
+
+    // A result that is not a decision document keeps its own text, so a failed
+    // call still says why it failed.
+    assert_eq!(
+        humanize_tool_output("decide", "Jev is unavailable"),
+        "Jev is unavailable"
+    );
+}
+
+#[test]
 fn the_goal_claim_tool_reads_as_a_goal() {
     let arguments = json!({"summary": "The suite passes."});
     assert_eq!(

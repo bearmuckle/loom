@@ -20,7 +20,7 @@ use loom_core::{
 pub use loom_model::ToolResult;
 use loom_model::{
     CancellationToken, DecisionOption, DecisionProvider, DecisionQuestion, DecisionRequest,
-    ToolCall, ToolDefinition,
+    DecisionUsageLog, ToolCall, ToolDefinition,
 };
 use loom_sessionfs::{Workspace, WorkspaceEdit};
 use loom_vcs::{
@@ -560,6 +560,9 @@ pub struct ToolExecutor {
     /// the run has no decision model configured, and the `decide` tool is then
     /// not advertised at all.
     decision_provider: Option<Arc<dyn DecisionProvider>>,
+    /// Usage the decision model reported, which the run that owns this executor
+    /// drains and counts in its own bucket.
+    decision_usage: DecisionUsageLog,
     github_token: Option<String>,
     github_write_enabled: bool,
     /// Whether the connected account holds the repository-scoped credential a
@@ -595,6 +598,7 @@ impl ToolExecutor {
             workspace,
             web_search_provider: None,
             decision_provider: None,
+            decision_usage: DecisionUsageLog::new(),
             github_token: None,
             github_write_enabled: false,
             github_repository_access: None,
@@ -654,6 +658,15 @@ impl ToolExecutor {
     pub fn with_decision_provider(mut self, provider: Arc<dyn DecisionProvider>) -> Self {
         self.decision_provider = Some(provider);
         self
+    }
+
+    /// The usage log every answered `decide` call is recorded in.
+    ///
+    /// The run drains it after a tool call has executed and counts what it finds
+    /// in its own bucket, so Jev's tokens are reported without the tool result
+    /// having to carry them.
+    pub fn decision_usage(&self) -> &DecisionUsageLog {
+        &self.decision_usage
     }
 
     pub fn with_github_token(mut self, token: Option<String>) -> Self {
@@ -1406,10 +1419,25 @@ impl ToolExecutor {
             Ok(response) => response,
             Err(error) => return ToolResult::failure(call, error.message),
         };
+        // The run that owns this executor counts the answer's usage itself, so a
+        // Jev call is visible in the run's usage even though the tools do not
+        // report usage of their own.
+        self.decision_usage
+            .record(response.model.clone(), response.usage.clone());
         let Ok(answers) = serde_json::to_value(&response.answers) else {
             return ToolResult::failure(call, "the decision answers could not be encoded");
         };
-        ToolResult::success(call, serde_json::json!({ "answers": answers }).to_string())
+        // The model and usage are part of the durable result, so the transcript
+        // still says which Jev answered and what the call cost after a reload.
+        ToolResult::success(
+            call,
+            serde_json::json!({
+                "answers": answers,
+                "model": response.model,
+                "usage": response.usage,
+            })
+            .to_string(),
+        )
     }
 
     fn execute_command(
@@ -6229,7 +6257,11 @@ mod tests {
             Ok(loom_model::DecisionResponse {
                 answers,
                 model: "fixture/decision".to_owned(),
-                usage: Default::default(),
+                usage: loom_model::TokenUsage {
+                    input_tokens: 12,
+                    output_tokens: 3,
+                    cached_input_tokens: 1,
+                },
             })
         }
     }
@@ -6368,6 +6400,46 @@ mod tests {
         assert_eq!(output["answers"]["risk"]["confidence"], 1.0);
         assert_eq!(output["answers"]["risk"]["probabilities"]["low"], 1.0);
         assert_eq!(output["answers"]["risk"]["probabilities"]["high"], 0.0);
+        // The model and the tokens it reported are part of the durable result,
+        // so the transcript can still say what the call cost after a reload.
+        assert_eq!(output["model"], "fixture/decision");
+        assert_eq!(output["usage"]["input_tokens"], 12);
+        assert_eq!(output["usage"]["output_tokens"], 3);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The run that pays for a decision call needs the usage the service
+    /// reported, and Jev is not the chat model, so the executor hands each
+    /// answered call to its own usage log.
+    #[test]
+    fn an_answered_decision_call_records_its_usage_for_the_run() {
+        let root = workspace();
+        let executor = ToolExecutor::new(&root)
+            .unwrap()
+            .with_decision_provider(Arc::new(FakeDecisionProvider::new(None)));
+        assert!(executor.decision_usage().is_empty());
+
+        executor.execute(&call("decide", decision_arguments()));
+
+        let calls = executor.decision_usage().drain();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].model, "fixture/decision");
+        assert_eq!(calls[0].usage.input_tokens, 12);
+        assert_eq!(calls[0].usage.output_tokens, 3);
+        assert_eq!(calls[0].usage.cached_input_tokens, 1);
+        assert!(
+            executor.decision_usage().is_empty(),
+            "a counted call is not reported twice"
+        );
+
+        // A failed call reports no usage, so it must not add a counted call the
+        // run would then show as a Jev call it never got an answer from.
+        let failing = ToolExecutor::new(&root)
+            .unwrap()
+            .with_decision_provider(Arc::new(FakeDecisionProvider::new(Some("no answer"))));
+        let result = failing.execute(&call("decide", decision_arguments()));
+        assert!(!result.success);
+        assert!(failing.decision_usage().drain().is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 

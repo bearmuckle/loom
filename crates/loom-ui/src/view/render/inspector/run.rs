@@ -449,15 +449,72 @@ fn usage_caption(state: &UsageState, usage: &UsageSnapshot) -> Option<String> {
             format_tokens(usage.cached_input_tokens)
         ));
     }
+    if let Some(jev) = jev_usage_caption(&usage.decider) {
+        parts.push(jev);
+    }
     if let Some(provider) = state.provider() {
         parts.push(format!("{} requests", provider.requests));
     }
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+/// Jev's own tokens, which are counted apart from the chat model's so a person
+/// can see what the advisory calls cost. The model is named when the bucket
+/// carries one: a session total sums several runs, so it may not.
+fn jev_usage_caption(decider: &loom_core::DeciderUsage) -> Option<String> {
+    if decider.is_empty() {
+        return None;
+    }
+    let model = decider.model.trim();
+    let label = if model.is_empty() {
+        "Jev".to_owned()
+    } else {
+        format!("Jev {model}")
+    };
+    Some(format!(
+        "{label} {} in / {} out · {} call{}",
+        format_tokens(decider.input_tokens),
+        format_tokens(decider.output_tokens),
+        decider.calls,
+        if decider.calls == 1 { "" } else { "s" }
+    ))
+}
+
 #[cfg(test)]
 mod limit_tests {
     use super::*;
+
+    #[test]
+    fn the_usage_caption_reports_jev_tokens_apart_from_the_chat_model() {
+        let state = UsageState::default();
+        let mut usage = UsageSnapshot {
+            input_tokens: 1_200,
+            output_tokens: 400,
+            ..UsageSnapshot::default()
+        };
+        assert_eq!(usage_caption(&state, &usage), None);
+
+        usage.decider = loom_core::DeciderUsage {
+            model: "jev-1.13".to_owned(),
+            calls: 2,
+            input_tokens: 300,
+            output_tokens: 40,
+            cached_input_tokens: 0,
+        };
+        assert_eq!(
+            usage_caption(&state, &usage),
+            Some("Jev jev-1.13 300 in / 40 out · 2 calls".to_owned()),
+            "the chat totals keep their own line and Jev gets its own"
+        );
+
+        // A session total sums several runs, so it may name no single model.
+        usage.decider.model = String::new();
+        usage.decider.calls = 1;
+        assert_eq!(
+            usage_caption(&state, &usage),
+            Some("Jev 300 in / 40 out · 1 call".to_owned())
+        );
+    }
 
     #[test]
     fn limit_windows_read_as_names_shares_and_reset_times() {

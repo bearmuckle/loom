@@ -1866,6 +1866,7 @@ pub(crate) fn tool_group_label(name: &str, count: usize) -> String {
         "propose_plan" => format!("Proposed {count} plans"),
         "claim_goal_reached" => format!("Claimed the goal {count} times"),
         "ask_user" => format!("Asked the user {count} times"),
+        "decide" => format!("Asked Jev {count} times"),
         "delegate_project_task" => format!("Delegated {count} sub-agents"),
         "delegate_project_code_task" => format!("Delegated {count} code sub-agents"),
         "wait_for_project_children" => format!("Waited on sub-agents {count} times"),
@@ -1911,6 +1912,7 @@ pub(crate) fn tool_usage_label(name: &str) -> &str {
         "propose_plan" => "Plan",
         "claim_goal_reached" => "Goal",
         "ask_user" => "Ask",
+        "decide" => "Jev",
         "delegate_project_task" => "Delegate",
         "delegate_project_code_task" => "Delegate code",
         "wait_for_project_children" => "Wait",
@@ -2209,6 +2211,7 @@ pub(crate) fn tool_detail(call: &loom_model::ToolCall) -> Option<String> {
         "ask_user" => string_argument(&call.arguments, "prompt")
             .map(|prompt| bounded_to(prompt.trim(), 600))
             .filter(|prompt| !prompt.is_empty()),
+        "decide" => decide_display_detail(&call.arguments),
         "claim_goal_reached" => string_argument(&call.arguments, "summary")
             .map(|summary| bounded_to(summary.trim(), 600))
             .filter(|summary| !summary.is_empty()),
@@ -2344,6 +2347,108 @@ impl LoomView {
     }
 }
 
+/// The question a `decide` call asked, as the expanded block reads it.
+///
+/// The state the answer was grounded in and every question with its offered
+/// options are shown, because the answer is only readable next to the options it
+/// chose between. A malformed call with neither has no detail to show.
+fn decide_display_detail(arguments: &serde_json::Value) -> Option<String> {
+    let state = string_argument(arguments, "state")
+        .map(|state| state.trim().to_owned())
+        .filter(|state| !state.is_empty());
+    let questions = arguments
+        .get("questions")
+        .and_then(serde_json::Value::as_array)
+        .map(|questions| {
+            questions
+                .iter()
+                .filter_map(|question| {
+                    let label = string_argument(question, "instructions")
+                        .or_else(|| string_argument(question, "id"))?;
+                    let options = question
+                        .get("options")
+                        .and_then(serde_json::Value::as_array)
+                        .map(|options| {
+                            options
+                                .iter()
+                                .filter_map(|option| string_argument(option, "label"))
+                                .collect::<Vec<_>>()
+                                .join(" | ")
+                        })
+                        .unwrap_or_default();
+                    Some(if options.is_empty() {
+                        label
+                    } else {
+                        format!("{label}: {options}")
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if state.is_none() && questions.is_empty() {
+        return None;
+    }
+    let mut detail = String::new();
+    if let Some(state) = state {
+        detail.push_str(&format!("State: {state}"));
+    }
+    for question in questions {
+        if !detail.is_empty() {
+            detail.push('\n');
+        }
+        detail.push_str(&question);
+    }
+    Some(bounded_to(&detail, 600))
+}
+
+/// Rewrites a `decide` result into the answer it carries: the chosen option with
+/// Jev's confidence, and the model and tokens the call cost. A failed call or a
+/// result that is not a decision document keeps its raw output.
+fn decide_display_output(value: &serde_json::Value, raw: &str) -> String {
+    let Some(answers) = value.get("answers").and_then(serde_json::Value::as_object) else {
+        return raw.to_owned();
+    };
+    if answers.is_empty() {
+        return raw.to_owned();
+    }
+    let mut lines = answers
+        .iter()
+        .map(|(question, answer)| {
+            let choice = string_field(answer, "choice").unwrap_or_else(|| "-".to_owned());
+            match answer.get("confidence").and_then(serde_json::Value::as_f64) {
+                Some(confidence) => format!("{question}: {choice} ({confidence:.2})"),
+                None => format!("{question}: {choice}"),
+            }
+        })
+        .collect::<Vec<_>>();
+    let model = string_field(value, "model").filter(|model| !model.trim().is_empty());
+    let usage = value.get("usage");
+    let tokens = usage.map(|usage| {
+        let count = |field: &str| {
+            usage
+                .get(field)
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        };
+        format!(
+            "{} in / {} out",
+            count("input_tokens"),
+            count("output_tokens")
+        )
+    });
+    let mut facts = Vec::new();
+    if let Some(model) = model {
+        facts.push(format!("Jev {model}"));
+    }
+    if let Some(tokens) = tokens {
+        facts.push(tokens);
+    }
+    if !facts.is_empty() {
+        lines.push(facts.join(" · "));
+    }
+    lines.join("\n")
+}
+
 /// Rewrites a project-agent tool's JSON result into a short human-readable
 /// summary. Other tools keep their raw output.
 pub(crate) fn humanize_tool_output(name: &str, output: &str) -> String {
@@ -2351,6 +2456,7 @@ pub(crate) fn humanize_tool_output(name: &str, output: &str) -> String {
         return output.to_owned();
     };
     match name {
+        "decide" => decide_display_output(&value, output),
         "delegate_project_task" | "delegate_project_code_task" => {
             let child =
                 string_field(&value, "child_name").unwrap_or_else(|| "sub-agent".to_owned());
@@ -2449,6 +2555,27 @@ pub(crate) fn tool_shows_output(part: &ToolPart) -> bool {
 /// no disclosure control.
 pub(crate) fn tool_has_body(part: &ToolPart) -> bool {
     tool_display_detail(part).is_some() || tool_shows_output(part)
+}
+
+/// The small badge that marks a `decide` call as Jev in the transcript.
+///
+/// The component library's badge overlays a dot, a count, or an icon on its
+/// child, and what a decide row needs is the model's name as a word, so this is
+/// a plain rounded label.
+pub(crate) fn jev_badge(id: (&'static str, u64)) -> gpui_kit::AnyElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Label)
+        .aria_value("Jev")
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(rgb(0x1d4ed8))
+        .px_1()
+        .text_xs()
+        .text_color(rgb(0xffffff))
+        .child("Jev")
+        .into_any()
 }
 
 /// A long command is cut to keep the tool row on one line.
@@ -2583,6 +2710,19 @@ pub(crate) fn tool_title(name: &str, arguments: &serde_json::Value) -> String {
         "propose_plan" => "Propose a plan".to_owned(),
         "claim_goal_reached" => "Claim goal reached".to_owned(),
         "ask_user" => "Ask the user".to_owned(),
+        // A decide call is Jev, the read-only decision model, so the row names it
+        // and quotes what it was asked rather than showing a bare tool name.
+        "decide" => match arguments
+            .get("questions")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|questions| questions.first())
+            .and_then(|question| {
+                string_argument(question, "instructions")
+                    .or_else(|| string_argument(question, "id"))
+            }) {
+            Some(question) => format!("Ask Jev \"{}\"", compact_activity_text(&question, 40)),
+            None => "Ask Jev".to_owned(),
+        },
         "delegate_project_task" | "delegate_project_code_task" => {
             let code = name == "delegate_project_code_task";
             match string_argument(arguments, "child_name") {

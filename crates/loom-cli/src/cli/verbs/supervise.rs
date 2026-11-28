@@ -21,14 +21,14 @@ use std::{
 
 use loom_core::{
     AgentSessionId, AgentSessionState, ErrorCode, GitFileStatusKind, ProjectSnapshot, RequestId,
-    RunControlAction, RunId, RunRevision, SessionRepository, Timestamp, ToolCallId,
+    RunControlAction, RunId, RunRevision, SessionRepository, Timestamp, ToolCallId, UsageSnapshot,
 };
 use loom_protocol::{
     ActivityDetail, AgentActivityData, AgentActivityStatus, AgentRunSnapshot,
     AgentRunSnapshotProjection, AgentSessionSnapshotProjection, ClientRequest,
     CollaborationRequest, CollaborationResponse, ProjectRequest, ProjectResponse,
     RepositoryRequest, RepositoryResponse, RunActionOutcome, ServerResponse, SessionRequest,
-    SessionResponse, TaskRequest, TaskResponse,
+    SessionResponse, TaskRequest, TaskResponse, UsageRequest, UsageResponse,
 };
 use serde_json::{Value, json};
 
@@ -541,6 +541,7 @@ pub(super) async fn status<C: Client>(
     let mut caller = Caller::new(client);
     handshake(&mut caller, &invocation.verb).await?;
     let (_, projection) = session_projection(&mut caller, session_id).await?;
+    let jev = session_jev_usage(&mut caller, session_id).await?;
     let run = projection.active_run.as_ref().map(|active| &active.run);
     let running = projection.active_run.as_ref().and_then(running_tool);
     let declaration = declaration(run.map(|run| run.state));
@@ -604,6 +605,9 @@ pub(super) async fn status<C: Client>(
                 if let Some(project) = &project {
                     emit_project(out, project)?;
                 }
+                if let Some(jev) = &jev {
+                    emit(out, &format!("{}\n", jev.line()))?;
+                }
             }
         }
     }
@@ -622,11 +626,93 @@ pub(super) async fn status<C: Client>(
             .as_ref()
             .and_then(|active| active.pending_approval.as_ref().map(|call| call.id.to_string())),
         "running_tool": running.as_ref().map(RunningTool::value),
+        "jev_calls": jev.as_ref().map_or(0, |jev| jev.calls),
+        "jev_tokens": jev.as_ref().map_or(0, JevUsage::total_tokens),
     });
+    if let Some(jev) = &jev {
+        data["jev_input_tokens"] = json!(jev.input_tokens);
+        data["jev_output_tokens"] = json!(jev.output_tokens);
+        data["jev_model"] = json!(jev.model);
+    }
     if let Some(project) = &project {
         data["project"] = project_value(project);
     }
     Ok(Outcome::new(data, caller.primary))
+}
+
+/// The Jev usage one session recorded, as `status` reports it.
+///
+/// A supervising bot needs to say how much of a session's work was advisory
+/// decision calls, and the decision model's tokens are not the chat model's, so
+/// they are read from the usage request's own bucket instead of being inferred.
+struct JevUsage {
+    calls: u64,
+    input_tokens: u64,
+    output_tokens: u64,
+    /// The decision model the runs reported, empty when the session total has no
+    /// single one.
+    model: String,
+}
+
+impl JevUsage {
+    /// The figures of a session usage snapshot, or `None` when the session made
+    /// no counted decide call.
+    fn from_usage(usage: &UsageSnapshot) -> Option<Self> {
+        let decider = &usage.decider;
+        if decider.is_empty() {
+            return None;
+        }
+        Some(Self {
+            calls: decider.calls,
+            input_tokens: decider.input_tokens,
+            output_tokens: decider.output_tokens,
+            model: decider.model.clone(),
+        })
+    }
+
+    fn total_tokens(&self) -> u64 {
+        self.input_tokens.saturating_add(self.output_tokens)
+    }
+
+    /// The one line a supervisor reads: the call count, the tokens Jev reported,
+    /// and the model when the session named one.
+    fn line(&self) -> String {
+        let mut line = format!(
+            "jev {} call{} {} in / {} out",
+            self.calls,
+            if self.calls == 1 { "" } else { "s" },
+            self.input_tokens,
+            self.output_tokens
+        );
+        if !self.model.trim().is_empty() {
+            line.push(' ');
+            line.push_str(self.model.trim());
+        }
+        line
+    }
+}
+
+/// Reads the session's Jev usage, which `status` reports so a supervisor can say
+/// how many decide calls a session made and what they cost.
+///
+/// The usage request is a separate read from the session projection: the
+/// projection carries the run, and the usage bucket is what says how much of the
+/// work was advisory decision calls.
+async fn session_jev_usage<C: Client>(
+    caller: &mut Caller<'_, C>,
+    session_id: AgentSessionId,
+) -> Result<Option<JevUsage>, Failure> {
+    let (request_id, response) = caller
+        .call(ClientRequest::Usage(UsageRequest::GetSessionUsage {
+            session_id,
+        }))
+        .await?;
+    match response {
+        ServerResponse::Usage(UsageResponse::SessionUsage { usage, .. }) => {
+            Ok(JevUsage::from_usage(&usage))
+        }
+        _ => Err(Failure::unexpected(request_id, "session usage")),
+    }
 }
 
 /// The tool call a run is executing right now.
@@ -1266,13 +1352,43 @@ pub(super) async fn session_projection<C: Client>(
 
 #[cfg(test)]
 mod tests {
-    use loom_core::{AgentSessionState, DelegatedTaskStatus, ProjectWorktreeStatus};
+    use loom_core::{AgentSessionState, DelegatedTaskStatus, ProjectWorktreeStatus, UsageSnapshot};
     use loom_protocol::AgentRunState;
 
     use crate::cli::exit;
     use crate::cli::text::{task_status_name, worktree_status_name};
 
-    use super::{agent_verdict, project_verdict, wait_exit_code};
+    use super::{JevUsage, agent_verdict, project_verdict, wait_exit_code};
+
+    #[test]
+    fn jev_usage_reports_the_decide_count_and_tokens_a_supervisor_needs() {
+        let mut usage = UsageSnapshot::default();
+        assert_eq!(
+            JevUsage::from_usage(&usage).as_ref().map(JevUsage::line),
+            None,
+            "a session that made no decide call reports no Jev line"
+        );
+
+        usage.add_decider("jev-1.13", 12, 3, 0);
+        let jev = JevUsage::from_usage(&usage).expect("a counted decide call");
+        assert_eq!(jev.calls, 1);
+        assert_eq!(jev.total_tokens(), 15);
+        assert_eq!(jev.line(), "jev 1 call 12 in / 3 out jev-1.13");
+
+        usage.add_decider("jev-1.13", 5, 2, 0);
+        let jev = JevUsage::from_usage(&usage).expect("two counted decide calls");
+        assert_eq!(jev.calls, 2);
+        assert_eq!(jev.total_tokens(), 22);
+        assert_eq!(jev.line(), "jev 2 calls 17 in / 5 out jev-1.13");
+
+        // A session total that sums several runs names no single model.
+        let mut session = UsageSnapshot::default();
+        session.decider.calls = 3;
+        session.decider.input_tokens = 9;
+        session.decider.output_tokens = 4;
+        let jev = JevUsage::from_usage(&session).expect("a counted decide call");
+        assert_eq!(jev.line(), "jev 3 calls 9 in / 4 out");
+    }
 
     #[test]
     fn a_terminal_wait_is_success_and_a_blocked_wait_is_blocked() {

@@ -1381,6 +1381,80 @@ fn repeated_tool_calls_collapse_into_a_group(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_decide_call_is_badged_as_jev_and_shows_its_answer_when_expanded(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        view.sessions = vec![view.active_session.clone()];
+        // High discloses the activity without a click, so the row the badge sits
+        // on is rendered by the frame under test.
+        view.output_detail = OutputDetail::High;
+        view.timeline = vec![TimelineItem::Assistant(AssistantTurn {
+            parts: vec![AssistantPart::Tool(Box::new(ToolPart {
+                id: ToolCallId::new(),
+                name: "decide".to_owned(),
+                title: "Ask Jev \"Pick the risk level the state supports.\"".to_owned(),
+                status: ToolPartStatus::Completed,
+                detail: Some(
+                    "State: the diff touches two test files\n\
+                     Pick the risk level the state supports.: low | high"
+                        .to_owned(),
+                ),
+                output: Some("risk: low (0.91)\nJev jev-1.13 · 12 in / 3 out".to_owned()),
+                elapsed_ms: Some(3),
+                approval_pending: false,
+                policy: None,
+            }))],
+            streaming: false,
+        })];
+        view
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // The row says Jev, so a decide call is distinguishable from ordinary
+        // tool work.
+        assert!(window.try_find(("jev-badge", 0u64)).is_some());
+        let row = window.find(("tool-header", 0u64));
+        let label = row.label().unwrap_or_default().to_owned();
+        assert!(label.contains("Ask Jev"), "row was {label:?}");
+        // The expanded block shows the answer Jev gave, with what it cost.
+        assert!(window.try_find(("copy-tool-output", 0u64)).is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_ordinary_tool_row_carries_no_jev_badge(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        view.sessions = vec![view.active_session.clone()];
+        view.output_detail = OutputDetail::High;
+        view.timeline = vec![TimelineItem::Assistant(AssistantTurn {
+            parts: vec![AssistantPart::Tool(Box::new(ToolPart {
+                id: ToolCallId::new(),
+                name: "read_file".to_owned(),
+                title: "Read src/lib.rs".to_owned(),
+                status: ToolPartStatus::Completed,
+                detail: Some("src/lib.rs".to_owned()),
+                output: None,
+                elapsed_ms: Some(2),
+                approval_pending: false,
+                policy: None,
+            }))],
+            streaming: false,
+        })];
+        view
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(("tool-header", 0u64)).is_some());
+        assert!(window.try_find(("jev-badge", 0u64)).is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn tool_usage_summary_lines_collapse_by_default(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let tool = |name: &str, title: &str| {
@@ -4409,6 +4483,13 @@ fn inspector_renders_the_consolidated_run_tab(cx: &mut TestAppContext) {
             tool_calls: 3,
             cost_micros: 12_500,
             elapsed_ms: 65_000,
+            decider: loom_core::DeciderUsage {
+                model: "jev-1.13".to_owned(),
+                calls: 2,
+                input_tokens: 300,
+                output_tokens: 40,
+                cached_input_tokens: 0,
+            },
         });
         view.review.usage.session_provider = Some(ProviderUsageSummary {
             requests: 2,
@@ -4484,6 +4565,7 @@ fn run_tab_figures_fit_a_phone_pane(cx: &mut TestAppContext) {
             tool_calls: 1_200,
             cost_micros: 12_500_000,
             elapsed_ms: 3_725_000,
+            ..UsageSnapshot::default()
         });
         view.review.usage.limits = Some(loom_model::UsageLimits {
             status: "allowed_warning".to_owned(),
@@ -4635,6 +4717,7 @@ fn run_usage_events_update_inspector_usage(cx: &mut TestAppContext) {
                 tool_calls: 2,
                 cost_micros: 5_000,
                 elapsed_ms: 1_000,
+                ..UsageSnapshot::default()
             },
         });
         let run = view.review.usage.run.as_ref().unwrap();

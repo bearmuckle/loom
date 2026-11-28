@@ -11,6 +11,7 @@
 //! in this module approves, executes, or writes.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -88,6 +89,66 @@ pub struct DecisionResponse {
     pub model: String,
     #[serde(default)]
     pub usage: TokenUsage,
+}
+
+/// The usage one answered decision call reported.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DecisionCallUsage {
+    /// The model the service reported serving, which may name a version instead
+    /// of the requested alias.
+    pub model: String,
+    pub usage: TokenUsage,
+}
+
+/// Where the decision client's caller reports the usage of each answered call.
+///
+/// The tool that owns the client records into this log and the run that pays for
+/// the call drains it, so Jev's tokens reach the run's usage without every tool
+/// result having to carry them. It is shared by clone, which is what lets the
+/// executor be cloned into a batch of concurrent read-only calls.
+#[derive(Clone, Debug, Default)]
+pub struct DecisionUsageLog {
+    calls: Arc<Mutex<Vec<DecisionCallUsage>>>,
+}
+
+impl DecisionUsageLog {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records one answered call.
+    ///
+    /// A failed call reports no usage and is not recorded; an answered call is
+    /// recorded even when it reported zero tokens, because it is still a call
+    /// that was made. A poisoned lock is recovered from, because losing a usage
+    /// record must never fail the work that asked for the decision.
+    pub fn record(&self, model: impl Into<String>, usage: TokenUsage) {
+        self.calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(DecisionCallUsage {
+                model: model.into(),
+                usage,
+            });
+    }
+
+    /// Takes every call recorded since the last drain, oldest first.
+    pub fn drain(&self) -> Vec<DecisionCallUsage> {
+        std::mem::take(
+            &mut *self
+                .calls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
+    }
+
+    /// Whether the log currently holds a call the run has not counted yet.
+    pub fn is_empty(&self) -> bool {
+        self.calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -290,8 +351,44 @@ impl DecisionResponse {
 mod tests {
     use super::{
         DecisionAnswer, DecisionOption, DecisionQuestion, DecisionRequest, DecisionResponse,
-        MAX_DECISION_OPTIONS, MAX_DECISION_QUESTIONS,
+        DecisionUsageLog, MAX_DECISION_OPTIONS, MAX_DECISION_QUESTIONS,
     };
+    use crate::TokenUsage;
+
+    #[test]
+    fn the_usage_log_hands_each_call_to_the_run_once() {
+        let log = DecisionUsageLog::new();
+        assert!(log.is_empty());
+
+        log.record(
+            "jev-1.13",
+            TokenUsage {
+                input_tokens: 12,
+                output_tokens: 3,
+                cached_input_tokens: 1,
+            },
+        );
+        // The log is shared by clone, so a concurrent batch records into the
+        // same one the run drains.
+        let shared = log.clone();
+        shared.record(
+            "jev-1.13",
+            TokenUsage {
+                input_tokens: 5,
+                output_tokens: 1,
+                cached_input_tokens: 0,
+            },
+        );
+        assert!(!log.is_empty());
+
+        let calls = log.drain();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].model, "jev-1.13");
+        assert_eq!(calls[0].usage.input_tokens, 12);
+        assert_eq!(calls[1].usage.output_tokens, 1);
+        assert!(log.is_empty(), "a drained call is not counted twice");
+        assert!(log.drain().is_empty());
+    }
 
     fn question(id: &str) -> DecisionQuestion {
         DecisionQuestion {

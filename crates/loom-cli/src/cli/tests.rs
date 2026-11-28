@@ -1798,13 +1798,18 @@ fn each_verb_negotiates_only_the_capabilities_its_requests_need() {
         ),
         (
             vec!["status", "--session", &session],
-            vec![Capability::JsonProtocol, Capability::ReadAgentSession],
+            vec![
+                Capability::JsonProtocol,
+                Capability::ReadAgentSession,
+                Capability::ReadUsage,
+            ],
         ),
         (
             vec!["status", "--session", &session, "--tree"],
             vec![
                 Capability::JsonProtocol,
                 Capability::ReadAgentSession,
+                Capability::ReadUsage,
                 Capability::ReadProject,
             ],
         ),

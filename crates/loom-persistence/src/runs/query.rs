@@ -152,7 +152,11 @@ impl FilePersistence {
                               COALESCE(SUM(cached_input_tokens), 0),
                               COALESCE(SUM(tool_calls), 0),
                               COALESCE(SUM(cost_micros), 0),
-                              COALESCE(MAX(elapsed_ms), 0)
+                              COALESCE(MAX(elapsed_ms), 0),
+                              COALESCE(SUM(decider_calls), 0),
+                              COALESCE(SUM(decider_input_tokens), 0),
+                              COALESCE(SUM(decider_output_tokens), 0),
+                              COALESCE(SUM(decider_cached_input_tokens), 0)
                        FROM run_summaries WHERE session_id=?1"
             .to_owned();
         let mut values = vec![rusqlite::types::Value::Blob(
@@ -182,6 +186,10 @@ impl FilePersistence {
                     row.get::<_, i64>(3)?,
                     row.get::<_, i64>(4)?,
                     row.get::<_, i64>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, i64>(8)?,
+                    row.get::<_, i64>(9)?,
                 ))
             })
             .map_err(|error| {
@@ -197,6 +205,18 @@ impl FilePersistence {
             tool_calls: decode_counter(counters.3, "tool call total")?,
             cost_micros: decode_counter(counters.4, "cost total")?,
             elapsed_ms: decode_counter(counters.5, "elapsed time")?,
+            // The model name is per run, so the session total reports the tokens
+            // and call count only.
+            decider: loom_core::DeciderUsage {
+                model: String::new(),
+                calls: decode_counter(counters.6, "decider call total")?,
+                input_tokens: decode_counter(counters.7, "decider input token total")?,
+                output_tokens: decode_counter(counters.8, "decider output token total")?,
+                cached_input_tokens: decode_counter(
+                    counters.9,
+                    "decider cached input token total",
+                )?,
+            },
         })
     }
 
@@ -424,7 +444,8 @@ impl FilePersistence {
             .prepare(&format!(
                 "SELECT run_id, session_id, attempt_id, control_revision, state, started_at, updated_at, completed_at,
                         task, model, summary, input_tokens, output_tokens, cached_input_tokens,
-                        tool_calls, cost_micros, elapsed_ms
+                        tool_calls, cost_micros, elapsed_ms, decider_calls, decider_input_tokens,
+                        decider_output_tokens, decider_cached_input_tokens, decider_model
                  FROM run_summaries {predicate}
                  ORDER BY updated_at DESC, run_id DESC {limit}"
             ))
@@ -457,6 +478,13 @@ impl FilePersistence {
                         row.get::<_, i64>(15)?,
                         row.get::<_, i64>(16)?,
                     ),
+                    (
+                        row.get::<_, i64>(17)?,
+                        row.get::<_, i64>(18)?,
+                        row.get::<_, i64>(19)?,
+                        row.get::<_, i64>(20)?,
+                        row.get::<_, String>(21)?,
+                    ),
                 ))
             })
             .map_err(|error| {
@@ -483,6 +511,13 @@ impl FilePersistence {
                     tool_calls,
                     cost_micros,
                     elapsed_ms,
+                ),
+                (
+                    decider_calls,
+                    decider_input_tokens,
+                    decider_output_tokens,
+                    decider_cached_input_tokens,
+                    decider_model,
                 ),
             ) = row.map_err(|error| {
                 persistence_error(format!("could not read run summaries: {error}"), true)
@@ -515,6 +550,16 @@ impl FilePersistence {
                 tool_calls: decode_counter(tool_calls, "tool calls")?,
                 cost_micros: decode_counter(cost_micros, "cost")?,
                 elapsed_ms: decode_counter(elapsed_ms, "elapsed time")?,
+                decider: loom_core::DeciderUsage {
+                    model: decider_model,
+                    calls: decode_counter(decider_calls, "decider calls")?,
+                    input_tokens: decode_counter(decider_input_tokens, "decider input tokens")?,
+                    output_tokens: decode_counter(decider_output_tokens, "decider output tokens")?,
+                    cached_input_tokens: decode_counter(
+                        decider_cached_input_tokens,
+                        "decider cached input tokens",
+                    )?,
+                },
             };
             summaries.insert(
                 run_id,
