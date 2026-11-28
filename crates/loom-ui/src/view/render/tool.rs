@@ -1240,3 +1240,69 @@ pub(crate) fn tool_header_accessible_name(part: &ToolPart) -> String {
         name
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::AssistantPart;
+    use loom_core::{ActivityId, RunId, Timestamp, ToolCallId};
+    use loom_model::{MessageRole, ModelMessage, ToolCall};
+    use loom_protocol::{
+        AgentActivityData, AgentActivityKind, AgentActivityRecord, AgentActivityStatus, ToolResult,
+    };
+
+    /// A decide call the per-run budget refused is a failed tool result; the
+    /// restored row must read as failed, not done, even though the transcript
+    /// message for the result carries no success flag.
+    #[test]
+    fn a_refused_decide_call_renders_as_failed() {
+        let refusal = "the decide budget of 1 calls per run is used up; decide without Jev";
+        let call = ToolCall {
+            id: ToolCallId::new(),
+            name: DECIDE_TOOL.to_owned(),
+            arguments: serde_json::json!({"state": "s", "questions": []}),
+        };
+        let mut asked = ModelMessage::new(MessageRole::Assistant, "");
+        asked.tool_calls = vec![call.clone()];
+        let mut answer = ModelMessage::new(MessageRole::Tool, refusal);
+        answer.tool_call_id = Some(call.id);
+        answer.name = Some(DECIDE_TOOL.to_owned());
+        let activity = AgentActivityRecord {
+            id: ActivityId::new(),
+            run_id: RunId::new(),
+            timeline_ordinal: 1,
+            parent_id: None,
+            step_id: None,
+            kind: AgentActivityKind::ToolCall,
+            status: AgentActivityStatus::Failed,
+            started_at: Timestamp::from_unix_millis(0),
+            completed_at: Some(Timestamp::from_unix_millis(0)),
+            elapsed_ms: Some(0),
+            data: AgentActivityData::ToolCall {
+                call: call.clone(),
+                result: Some(ToolResult {
+                    tool_call_id: call.id,
+                    name: call.name.clone(),
+                    success: false,
+                    output: refusal.to_owned(),
+                }),
+            },
+        };
+        let timeline =
+            timeline_items_from_messages(vec![(0, 0, asked), (1, 2, answer)], vec![activity]);
+        let part = timeline
+            .iter()
+            .find_map(|item| match item {
+                TimelineItem::Assistant(turn) => turn.parts.iter().find_map(|part| match part {
+                    AssistantPart::Tool(tool) if tool.id == call.id => Some(tool.clone()),
+                    _ => None,
+                }),
+                _ => None,
+            })
+            .expect("the decide row is on the timeline");
+        assert_eq!(part.status, ToolPartStatus::Failed);
+        let name = tool_header_accessible_name(&part);
+        assert!(name.contains("failed"), "{name}");
+        assert!(!name.contains("done"), "{name}");
+    }
+}

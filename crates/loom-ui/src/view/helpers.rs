@@ -884,9 +884,20 @@ pub(crate) fn timeline_items_from_messages(
                     // call arguments, so any title it produces is a fallback.
                     // When the activity already described the call, keep that
                     // richer description instead of the argument-less one.
-                    if has_tool_part(&timeline, call.id) {
+                    // The message does not record whether the call succeeded,
+                    // so a status the activity already reported (a failed or
+                    // refused call) wins over the `Completed` fallback.
+                    if let Some(status) = tool_part_status(&timeline, call.id) {
                         part.title.clear();
                         part.detail = None;
+                        if matches!(
+                            status,
+                            ToolPartStatus::Failed
+                                | ToolPartStatus::Denied
+                                | ToolPartStatus::Cancelled
+                        ) {
+                            part.status = status;
+                        }
                     }
                     part.output =
                         Some(bounded(&humanize_tool_output(&call.name, &message.content)));

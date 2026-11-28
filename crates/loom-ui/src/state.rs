@@ -923,16 +923,17 @@ pub(crate) fn upsert_tool_part(timeline: &mut Vec<TimelineItem>, part: ToolPart)
     }
 }
 
-/// Whether a tool block for `id` is already present in the timeline.
-pub(crate) fn has_tool_part(timeline: &[TimelineItem], id: ToolCallId) -> bool {
-    timeline.iter().any(|item| {
-        matches!(
-            item,
-            TimelineItem::Assistant(turn)
-                if turn.parts.iter().any(
-                    |part| matches!(part, AssistantPart::Tool(tool) if tool.id == id)
-                )
-        )
+/// The status of the tool block for `id`, when one is already present.
+pub(crate) fn tool_part_status(
+    timeline: &[TimelineItem],
+    id: ToolCallId,
+) -> Option<ToolPartStatus> {
+    timeline.iter().rev().find_map(|item| match item {
+        TimelineItem::Assistant(turn) => turn.parts.iter().find_map(|part| match part {
+            AssistantPart::Tool(tool) if tool.id == id => Some(tool.status),
+            _ => None,
+        }),
+        _ => None,
     })
 }
 
