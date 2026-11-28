@@ -1160,6 +1160,7 @@ pub(crate) fn add_usage(total: &mut UsageSnapshot, current: &UsageSnapshot) {
     total.tool_calls = total.tool_calls.saturating_add(current.tool_calls);
     total.cost_micros = total.cost_micros.saturating_add(current.cost_micros);
     total.elapsed_ms = total.elapsed_ms.max(current.elapsed_ms);
+    total.decider.absorb(&current.decider);
 }
 
 pub(crate) fn unauthorized_session(session_id: AgentSessionId) -> LoomError {
@@ -1470,6 +1471,7 @@ mod tests {
         current.add_tokens(10, 5, 2);
         current.add_cost_micros(7);
         current.tool_calls = 3;
+        current.add_decider("jev-1.13", 4, 1, 0);
         add_usage(&mut total, &current);
         add_usage(&mut total, &current);
         assert_eq!(total.input_tokens, 20);
@@ -1477,6 +1479,13 @@ mod tests {
         assert_eq!(total.cached_input_tokens, 4);
         assert_eq!(total.cost_micros, 14);
         assert_eq!(total.tool_calls, 6);
+        // Jev's tokens are summed in their own bucket, so a session total keeps
+        // the chat model's figures and the decision model's apart.
+        assert_eq!(total.decider.calls, 2);
+        assert_eq!(total.decider.input_tokens, 8);
+        assert_eq!(total.decider.output_tokens, 2);
+        assert_eq!(total.decider.model, "jev-1.13");
+        assert_eq!(total.total_tokens(), 30);
     }
 
     #[test]

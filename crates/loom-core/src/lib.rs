@@ -60,7 +60,7 @@ pub use id::{
     RequestId, RunAttemptId, RunId, StepId, TaskId, TerminalId, ToolCallId, WorkspaceId,
 };
 pub use jev::{JevPolicy, JevSettings, ProjectJevPolicy, SessionJevPolicy};
-pub use limits::{LimitKind, LimitStatus, SessionLimits, UsageSnapshot};
+pub use limits::{DeciderUsage, LimitKind, LimitStatus, SessionLimits, UsageSnapshot};
 pub use participant::{
     AccessRequestDecision, GitHubSignInStatus, MAX_ACCESS_REQUEST_NOTE_BYTES,
     MAX_PARTICIPANT_DISPLAY_NAME_BYTES, ParticipantIdentity, PresenceStatus, RosterEntry,

@@ -278,7 +278,10 @@ InspectAgentContext
 `ContextAssemblyOptions`. Limits are reported in `RunLimitReached` and
 `RunUsageUpdated` events; a context budget failure is a structured
 `context_limit_exceeded` failure rather than silent truncation or provider
-failover. `ContextInspected` events identify required, included, omitted, and
+failover. A `UsageSnapshot` counts the chat model's tokens and, in a separate
+`decider` bucket, the tokens Jev reported for the run's `decide` calls, so the
+chat budgets measure the chat model only and a client shows the two figures
+apart. `ContextInspected` events identify required, included, omitted, and
 compacted context items. Before each model call, the runtime clamps configured
 windows to the active model's advertised limit, counts tool schemas once, and
 sends the reserved output limit to the provider. Models without a known window

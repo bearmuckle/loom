@@ -609,6 +609,15 @@ impl LoomView {
                                     .text_color(rgb(0xdbeafe))
                                     .child(tool_display_title(part)),
                             )
+                            // A decide call is Jev, the read-only decision
+                            // model, so the row says so even when collapsed:
+                            // otherwise it reads as an ordinary tool call.
+                            .when(part.name == DECIDE_TOOL, |element| {
+                                element.child(jev_badge((
+                                    "jev-badge",
+                                    tool_element_id(index, part_index),
+                                )))
+                            })
                             .when_some(patch_summary, |element, summary| {
                                 element.child(
                                     div()

@@ -55,8 +55,33 @@ impl AgentRuntime {
             tool_calls: Vec::new(),
             reasoning_content: None,
         });
+        self.count_decider_usage(events);
         self.flush_prefix(events);
         result
+    }
+
+    /// Counts the usage Jev reported for the decide calls the tools just made.
+    ///
+    /// Jev is not the chat model, so its tokens go into their own bucket and the
+    /// run publishes a fresh usage snapshot: a reader sees the chat model's
+    /// totals and Jev's on separate lines instead of one mixed figure.
+    pub(crate) fn count_decider_usage(&mut self, events: &mut Vec<AgentEvent>) {
+        let calls = self.tools.decision_usage().drain();
+        if calls.is_empty() {
+            return;
+        }
+        for call in calls {
+            self.usage.add_decider(
+                &call.model,
+                call.usage.input_tokens,
+                call.usage.output_tokens,
+                call.usage.cached_input_tokens,
+            );
+        }
+        events.push(AgentEvent::RunUsageUpdated {
+            run_id: self.run.id,
+            usage: self.usage.clone(),
+        });
     }
 
     /// Answers a tool call that was not executed with a failure result and

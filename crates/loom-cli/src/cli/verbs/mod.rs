@@ -276,7 +276,9 @@ pub(crate) fn used_capabilities(verb: &Verb) -> CapabilitySet {
         }
         Verb::Liveness { .. } => capabilities.push(Capability::ReadAgentSession),
         Verb::Status { tree, .. } => {
-            capabilities.push(Capability::ReadAgentSession);
+            // The usage read is what reports how many decide calls the session
+            // made and what Jev's own tokens were.
+            capabilities.extend([Capability::ReadAgentSession, Capability::ReadUsage]);
             // The tree is projected from the project snapshot, so it also
             // negotiates that read; a plain `status` never asks for it.
             if *tree {

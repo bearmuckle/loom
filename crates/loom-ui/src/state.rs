@@ -754,6 +754,10 @@ impl ToolPartStatus {
 /// instead of as tool activity.
 pub(crate) const ASK_USER_TOOL: &str = "ask_user";
 
+/// The read-only decision tool, which is backed by Jev. Its calls are marked with
+/// the model's name so a decide call is never mistaken for ordinary tool work.
+pub(crate) const DECIDE_TOOL: &str = "decide";
+
 /// How many choices a question keeps. A model that offers more would flood the
 /// question, so the surplus is dropped.
 pub(crate) const MAX_QUESTION_CHOICES: usize = 6;

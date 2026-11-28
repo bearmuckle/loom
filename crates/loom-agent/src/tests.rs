@@ -944,6 +944,138 @@ fn a_single_completion_runs_all_of_its_executable_tool_calls() {
 }
 
 #[test]
+fn a_decide_call_is_counted_in_its_own_bucket_and_published() {
+    struct FixtureDecisionProvider;
+
+    impl loom_model::DecisionProvider for FixtureDecisionProvider {
+        fn descriptor(&self) -> loom_model::DecisionDescriptor {
+            loom_model::DecisionDescriptor {
+                provider: loom_model::ProviderId::new("fixture"),
+                model: ModelId::new("fixture/decision"),
+            }
+        }
+
+        fn decide(
+            &self,
+            request: &loom_model::DecisionRequest,
+            _cancel: &CancellationToken,
+        ) -> Result<loom_model::DecisionResponse> {
+            let answers = request
+                .questions
+                .iter()
+                .map(|question| {
+                    let choice = question.options[0].label.clone();
+                    (
+                        question.id.clone(),
+                        loom_model::DecisionAnswer {
+                            choice,
+                            confidence: 0.91,
+                            probabilities: Default::default(),
+                        },
+                    )
+                })
+                .collect();
+            Ok(loom_model::DecisionResponse {
+                answers,
+                model: "jev-1.13".to_owned(),
+                usage: loom_model::TokenUsage {
+                    input_tokens: 12,
+                    output_tokens: 3,
+                    cached_input_tokens: 0,
+                },
+            })
+        }
+    }
+
+    let root = workspace();
+    let tools = ToolExecutor::new(&root)
+        .unwrap()
+        .with_decision_provider(Arc::new(FixtureDecisionProvider));
+    let provider = DeterministicProvider {
+        descriptor: loom_providers::deterministic_descriptor(),
+        steps: vec![
+            vec![
+                ModelStreamEvent::Usage {
+                    usage: loom_model::TokenUsage {
+                        input_tokens: 100,
+                        output_tokens: 20,
+                        cached_input_tokens: 0,
+                    },
+                },
+                ModelStreamEvent::ToolCallDelta {
+                    call: ToolCall {
+                        id: loom_core::ToolCallId::new(),
+                        name: "decide".to_owned(),
+                        arguments: serde_json::json!({
+                            "state": "the suite passes",
+                            "questions": [{
+                                "id": "risk",
+                                "options": [{"label": "low"}, {"label": "high"}]
+                            }]
+                        }),
+                    },
+                },
+                ModelStreamEvent::Completed {
+                    reason: loom_model::FinishReason::ToolCall,
+                },
+            ],
+            vec![
+                ModelStreamEvent::TextDelta {
+                    text: "Jev says the risk is low.".to_owned(),
+                },
+                ModelStreamEvent::Completed {
+                    reason: loom_model::FinishReason::Stop,
+                },
+            ],
+        ],
+        cursor: 0,
+    };
+    let task = AgentTask::new("ask Jev", ModelId::new("deterministic/demo")).unwrap();
+    let mut runtime = AgentRuntime::new(AgentSessionId::new(), task, Box::new(provider), tools);
+
+    let events = runtime.start().unwrap();
+
+    assert_eq!(runtime.snapshot().state, AgentRunState::Completed);
+    let usage = runtime.usage();
+    // The chat model's own tokens are unchanged by the decision call...
+    assert_eq!(usage.input_tokens, 100);
+    assert_eq!(usage.output_tokens, 20);
+    // ...and Jev's are counted apart, with the model that answered them.
+    assert_eq!(usage.decider.calls, 1);
+    assert_eq!(usage.decider.model, "jev-1.13");
+    assert_eq!(usage.decider.input_tokens, 12);
+    assert_eq!(usage.decider.output_tokens, 3);
+
+    let published = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            AgentEvent::RunUsageUpdated { usage, .. } => Some(usage.clone()),
+            _ => None,
+        })
+        .expect("the run publishes its usage");
+    assert_eq!(published.decider.calls, 1);
+    assert_eq!(published.decider.input_tokens, 12);
+    assert_eq!(published.input_tokens, 100);
+
+    // The transcript keeps the answer, so the Jev call stays readable.
+    let messages = runtime.messages();
+    let answer = messages
+        .iter()
+        .find(|message| {
+            message.role == MessageRole::Tool && message.name.as_deref() == Some("decide")
+        })
+        .expect("the decide call has a tool result");
+    assert!(
+        answer.content.contains("\"choice\":\"low\""),
+        "{}",
+        answer.content
+    );
+    assert!(answer.content.contains("jev-1.13"), "{}", answer.content);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn rejecting_a_tool_call_lets_the_run_continue() {
     let root = workspace();
     let tools = ToolExecutor::new(&root).unwrap();

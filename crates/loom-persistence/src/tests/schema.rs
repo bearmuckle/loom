@@ -18,7 +18,11 @@ fn migrates_populated_v7_model_storage_without_cascading_dependents() {
          PRAGMA user_version=7;
          INSERT INTO sessions(id, workspace_id, name, state, title_source, created_at, updated_at)
              VALUES (zeroblob(16), zeroblob(16), 'session', 'idle', 'auto', 1, 1);
-         INSERT INTO run_summaries VALUES (
+         INSERT INTO run_summaries (
+             run_id, session_id, attempt_id, control_revision, state, started_at, updated_at,
+             completed_at, task, model, summary, input_tokens, output_tokens,
+             cached_input_tokens, tool_calls, cost_micros, elapsed_ms)
+             VALUES (
              zeroblob(16), zeroblob(16), zeroblob(16), 0, 'executing', 1, 1, NULL,
              'task', 'legacy-model', NULL, 0, 0, 0, 0, 0, 0);
          INSERT INTO run_attempts VALUES (
@@ -1167,6 +1171,95 @@ fn migrates_a_v20_database_by_adding_the_worktree_integration_column() {
     assert_eq!(base_revision, "base-sha", "a migration keeps existing rows");
     assert_eq!(result_revision.as_deref(), Some("result-sha"));
     assert_eq!(integration, None, "an older child records no integration");
+    drop(connection);
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn migrates_a_v22_database_by_adding_the_decider_usage_columns() {
+    let path = std::env::temp_dir().join(format!(
+        "loom-persistence-migrate-v22-{}.db",
+        Uuid::new_v4()
+    ));
+    {
+        let connection = Connection::open(&path).unwrap();
+        // A v22 database holds a run summary without the Jev usage columns, and
+        // the run it recorded must survive the upgrade.
+        connection
+            .execute_batch(
+                "CREATE TABLE run_summaries (
+                     run_id BLOB PRIMARY KEY NOT NULL CHECK(length(run_id) = 16),
+                     session_id BLOB NOT NULL CHECK(length(session_id) = 16),
+                     attempt_id BLOB NOT NULL CHECK(length(attempt_id) = 16),
+                     control_revision INTEGER NOT NULL CHECK(control_revision >= 0),
+                     state TEXT NOT NULL,
+                     started_at INTEGER NOT NULL CHECK(started_at >= 0),
+                     updated_at INTEGER NOT NULL CHECK(updated_at >= started_at),
+                     completed_at INTEGER,
+                     task TEXT NOT NULL,
+                     model TEXT NOT NULL,
+                     summary TEXT,
+                     input_tokens INTEGER NOT NULL CHECK(input_tokens >= 0),
+                     output_tokens INTEGER NOT NULL CHECK(output_tokens >= 0),
+                     cached_input_tokens INTEGER NOT NULL CHECK(cached_input_tokens >= 0),
+                     tool_calls INTEGER NOT NULL CHECK(tool_calls >= 0),
+                     cost_micros INTEGER NOT NULL CHECK(cost_micros >= 0),
+                     elapsed_ms INTEGER NOT NULL CHECK(elapsed_ms >= 0),
+                     UNIQUE(run_id, session_id)
+                 ) WITHOUT ROWID, STRICT;
+                 INSERT INTO run_summaries(
+                     run_id, session_id, attempt_id, control_revision, state, started_at,
+                     updated_at, completed_at, task, model, summary, input_tokens,
+                     output_tokens, cached_input_tokens, tool_calls, cost_micros, elapsed_ms)
+                     VALUES (x'00000000000000000000000000000001',
+                             x'00000000000000000000000000000002',
+                             x'00000000000000000000000000000003', 0, 'completed', 1, 1,
+                             NULL, 'before Jev', 'model', NULL, 13, 7, 0, 2, 0, 5);
+                 PRAGMA user_version = 22;",
+            )
+            .unwrap();
+    }
+
+    let store = FilePersistence::open(&path).unwrap();
+    // Opening is lazy; the first read runs the migration ladder.
+    assert!(store.load_sessions().unwrap().is_none());
+    drop(store);
+
+    let connection = Connection::open(&path).unwrap();
+    let version: u32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, DATABASE_SCHEMA_VERSION);
+    for column in [
+        "decider_calls",
+        "decider_input_tokens",
+        "decider_output_tokens",
+        "decider_cached_input_tokens",
+        "decider_model",
+    ] {
+        let has_column: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('run_summaries') WHERE name=?1)",
+                [column],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(has_column, "the v23 migration adds {column}");
+    }
+    let (input_tokens, decider_calls, decider_model): (i64, i64, String) = connection
+        .query_row(
+            "SELECT input_tokens, decider_calls, decider_model FROM run_summaries
+             WHERE run_id = x'00000000000000000000000000000001'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(input_tokens, 13, "a migration keeps the run it recorded");
+    assert_eq!(
+        decider_calls, 0,
+        "a run from before Jev made no counted call"
+    );
+    assert_eq!(decider_model, "");
     drop(connection);
     fs::remove_file(path).unwrap();
 }

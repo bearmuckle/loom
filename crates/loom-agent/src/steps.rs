@@ -451,6 +451,8 @@ impl AgentRuntime {
             self.record_tool_result(result, events);
             self.flush_prefix(events);
         }
+        self.count_decider_usage(events);
+        self.flush_prefix(events);
     }
 
     fn record_tool_result(&mut self, result: &ToolResult, events: &mut Vec<AgentEvent>) {
