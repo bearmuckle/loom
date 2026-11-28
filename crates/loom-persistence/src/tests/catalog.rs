@@ -744,10 +744,9 @@ fn session_and_workspace_settings_are_bounded_indexed_and_atomic() {
     let restored_plan = persistence.load_run_plan(run_id).unwrap();
     assert_eq!(restored_plan.steps, run_plans[&run_id].steps);
     assert_eq!(restored_plan.title, None);
-    // The session total sums the runs and names no single decision model, so
-    // the Jev bucket round-trips its tokens and call count without a model.
-    let mut expected_session_usage = run_summaries[&run_id].usage.clone();
-    expected_session_usage.decider.model = String::new();
+    // The session total keeps the newest run's decision model name, the same
+    // rule the in-memory total (`DeciderUsage::absorb`) follows.
+    let expected_session_usage = run_summaries[&run_id].usage.clone();
     assert_eq!(
         persistence
             .load_session_usage(session.id, &BTreeSet::new())

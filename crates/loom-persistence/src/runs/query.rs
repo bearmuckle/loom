@@ -147,35 +147,42 @@ impl FilePersistence {
         if !self.path.exists() {
             return Ok(UsageSnapshot::default());
         }
-        let mut sql = "SELECT COALESCE(SUM(input_tokens), 0),
-                              COALESCE(SUM(output_tokens), 0),
-                              COALESCE(SUM(cached_input_tokens), 0),
-                              COALESCE(SUM(tool_calls), 0),
-                              COALESCE(SUM(cost_micros), 0),
-                              COALESCE(MAX(elapsed_ms), 0),
-                              COALESCE(SUM(decider_calls), 0),
-                              COALESCE(SUM(decider_input_tokens), 0),
-                              COALESCE(SUM(decider_output_tokens), 0),
-                              COALESCE(SUM(decider_cached_input_tokens), 0)
-                       FROM run_summaries WHERE session_id=?1"
-            .to_owned();
+        let mut filter = "session_id=?1".to_owned();
         let mut values = vec![rusqlite::types::Value::Blob(
             session_id.as_uuid().as_bytes().to_vec(),
         )];
         if !excluded_runs.is_empty() {
-            sql.push_str(" AND run_id NOT IN (");
+            filter.push_str(" AND run_id NOT IN (");
             for (index, run_id) in excluded_runs.iter().enumerate() {
                 if index > 0 {
-                    sql.push(',');
+                    filter.push(',');
                 }
-                sql.push('?');
-                sql.push_str(&(index + 2).to_string());
+                filter.push('?');
+                filter.push_str(&(index + 2).to_string());
                 values.push(rusqlite::types::Value::Blob(
                     run_id.as_uuid().as_bytes().to_vec(),
                 ));
             }
-            sql.push(')');
+            filter.push(')');
         }
+        // The decider model follows the same rule as the in-memory total
+        // (`DeciderUsage::absorb`): the newest run's non-empty model name.
+        let sql = format!(
+            "SELECT COALESCE(SUM(input_tokens), 0),
+                    COALESCE(SUM(output_tokens), 0),
+                    COALESCE(SUM(cached_input_tokens), 0),
+                    COALESCE(SUM(tool_calls), 0),
+                    COALESCE(SUM(cost_micros), 0),
+                    COALESCE(MAX(elapsed_ms), 0),
+                    COALESCE(SUM(decider_calls), 0),
+                    COALESCE(SUM(decider_input_tokens), 0),
+                    COALESCE(SUM(decider_output_tokens), 0),
+                    COALESCE(SUM(decider_cached_input_tokens), 0),
+                    COALESCE((SELECT decider_model FROM run_summaries
+                              WHERE {filter} AND TRIM(decider_model) <> ''
+                              ORDER BY updated_at DESC, run_id DESC LIMIT 1), '')
+             FROM run_summaries WHERE {filter}"
+        );
         let connection = self.connection()?;
         let counters = connection
             .query_row(&sql, rusqlite::params_from_iter(values), |row| {
@@ -190,6 +197,7 @@ impl FilePersistence {
                     row.get::<_, i64>(7)?,
                     row.get::<_, i64>(8)?,
                     row.get::<_, i64>(9)?,
+                    row.get::<_, String>(10)?,
                 ))
             })
             .map_err(|error| {
@@ -205,10 +213,8 @@ impl FilePersistence {
             tool_calls: decode_counter(counters.3, "tool call total")?,
             cost_micros: decode_counter(counters.4, "cost total")?,
             elapsed_ms: decode_counter(counters.5, "elapsed time")?,
-            // The model name is per run, so the session total reports the tokens
-            // and call count only.
             decider: loom_core::DeciderUsage {
-                model: String::new(),
+                model: counters.10,
                 calls: decode_counter(counters.6, "decider call total")?,
                 input_tokens: decode_counter(counters.7, "decider input token total")?,
                 output_tokens: decode_counter(counters.8, "decider output token total")?,
