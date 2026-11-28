@@ -500,6 +500,7 @@ mod limit_tests {
             input_tokens: 300,
             output_tokens: 40,
             cached_input_tokens: 0,
+            ..Default::default()
         };
         assert_eq!(
             usage_caption(&state, &usage),

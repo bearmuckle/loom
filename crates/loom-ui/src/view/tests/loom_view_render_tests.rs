@@ -1456,7 +1456,15 @@ fn the_jev_badge_stays_visible_in_a_narrow_pane_with_a_long_title(cx: &mut TestA
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         let badge = window.find(("jev-badge", 0u64));
-        assert_eq!(badge.label(), Some("Jev decision model"));
+        // The badge is a child of the tool button, and a screen reader announces
+        // the button's name, so the button's accessibility node must name Jev.
+        // `label()` reads the AccessKit node the element writes.
+        let header = window.find(("tool-header", 0u64));
+        let name = header.label().unwrap_or_default();
+        assert!(
+            name.contains("Ask Jev") && name.ends_with("(Jev decision model)"),
+            "{name:?}"
+        );
         // `flex_shrink_0` keeps the badge at its natural width, so a long
         // title cannot squeeze it away or push it off the pane.
         let bounds = badge.bounds();
@@ -4532,6 +4540,7 @@ fn inspector_renders_the_consolidated_run_tab(cx: &mut TestAppContext) {
                 input_tokens: 300,
                 output_tokens: 40,
                 cached_input_tokens: 0,
+                ..Default::default()
             },
         });
         view.review.usage.session_provider = Some(ProviderUsageSummary {
