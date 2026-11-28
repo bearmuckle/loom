@@ -570,7 +570,7 @@ impl LoomView {
                     .ghost()
                     .small()
                     .w_full()
-                    .accessibility_label(format!("{}: {}", part.title, part.status.label()))
+                    .accessibility_label(tool_header_accessible_name(part))
                     .on_click(move |_, _, cx| {
                         if expandable {
                             parent_for_toggle.update(cx, |this, cx| {
@@ -1225,4 +1225,18 @@ fn render_collaboration_entry(
                 .child(text),
         )
         .into_any()
+}
+
+/// The accessible name of a tool row's header button.
+///
+/// The button's own name is what screen readers announce for the row; the
+/// badge inside it is flattened into the button and its own label is not
+/// exposed, so a decide row names Jev here.
+pub(crate) fn tool_header_accessible_name(part: &ToolPart) -> String {
+    let name = format!("{}: {}", part.title, part.status.label());
+    if part.name == DECIDE_TOOL {
+        format!("{name} (Jev decision model)")
+    } else {
+        name
+    }
 }
