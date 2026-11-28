@@ -6115,6 +6115,82 @@ fn status_never_prints_a_secret_in_the_running_arguments() {
     assert!(arguments.contains("[redacted]"), "{arguments}");
 }
 
+/// A token without `ReadUsage`, or an older worker, never grants the usage
+/// read, and `status` must still report the session with Jev unknown (null).
+#[test]
+fn status_without_read_usage_reports_the_session_with_jev_unknown() {
+    let fixture = fixture();
+    let session_text = fixture.session.id.to_string();
+    let mut client = Wrapped::new(InProcessClient::new(&fixture.backend)).before(|envelope| {
+        if let ClientRequest::Control(ControlRequest::Negotiate { capabilities, .. }) =
+            &mut envelope.request
+        {
+            *capabilities = CapabilitySet::new(
+                capabilities
+                    .iter()
+                    .copied()
+                    .filter(|capability| *capability != Capability::ReadUsage),
+            );
+        }
+    });
+
+    let text = run(&mut client, &["status", "--session", &session_text]);
+    assert_eq!(text.code, exit::OK, "{}", text.stderr);
+    assert!(text.stdout.starts_with("session "), "{}", text.stdout);
+    assert!(!text.stdout.contains("jev"), "{}", text.stdout);
+
+    let envelope = json_envelope(&run(
+        &mut client,
+        &["status", "--session", &session_text, "--json"],
+    ));
+    for field in [
+        "jev_calls",
+        "jev_tokens",
+        "jev_input_tokens",
+        "jev_output_tokens",
+        "jev_cached_input_tokens",
+        "jev_model",
+    ] {
+        assert_eq!(envelope["data"][field], serde_json::Value::Null, "{field}");
+    }
+}
+
+/// A usage read the worker refuses is treated as unknown, not as a failure.
+#[test]
+fn status_survives_a_refused_usage_read() {
+    let fixture = fixture();
+    let session_text = fixture.session.id.to_string();
+    let mut client =
+        Wrapped::new(InProcessClient::new(&fixture.backend)).after(|request, response| {
+            if matches!(request, ClientRequest::Usage(_)) {
+                response.result = Err(loom_core::LoomError::new(
+                    loom_core::ErrorCode::CapabilityDenied,
+                    "denied",
+                    false,
+                ));
+            }
+        });
+
+    let json = run(
+        &mut client,
+        &["status", "--session", &session_text, "--json"],
+    );
+    assert_eq!(json.code, exit::OK, "{}", json.stderr);
+    let envelope = json_envelope(&json);
+    assert_eq!(envelope["data"]["jev_calls"], serde_json::Value::Null);
+
+    // With the read granted and answered, a session that made no decide call
+    // reports zero rather than unknown.
+    let mut plain = InProcessClient::new(&fixture.backend);
+    let envelope = json_envelope(&run(
+        &mut plain,
+        &["status", "--session", &session_text, "--json"],
+    ));
+    assert_eq!(envelope["data"]["jev_calls"], 0);
+    assert_eq!(envelope["data"]["jev_cached_input_tokens"], 0);
+    assert_eq!(envelope["data"]["jev_model"], serde_json::Value::Null);
+}
+
 #[test]
 fn status_tree_reports_a_standalone_session_as_a_one_agent_project() {
     let fixture = fixture();
