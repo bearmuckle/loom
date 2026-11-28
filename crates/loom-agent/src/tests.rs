@@ -1222,6 +1222,32 @@ fn decide_calls_past_the_run_budget_are_refused_without_asking_jev() {
 }
 
 #[test]
+fn a_pinned_jev_policy_overrides_the_decide_cap() {
+    let root = workspace();
+    let mut runtime = decide_runtime(&root, 5);
+    runtime.set_jev_policy(Some(loom_core::JevPolicy {
+        enabled: true,
+        auto_model: false,
+        decide_tool: true,
+        max_decide_calls_per_run: 3,
+    }));
+
+    runtime.start().unwrap();
+
+    assert_eq!(runtime.usage().decider.calls, 3);
+    let refused = runtime
+        .messages()
+        .iter()
+        .filter(|message| {
+            message.name.as_deref() == Some("decide")
+                && message.content.contains("decide budget of 3 calls")
+        })
+        .count();
+    assert_eq!(refused, 2);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn rejecting_a_tool_call_lets_the_run_continue() {
     let root = workspace();
     let tools = ToolExecutor::new(&root).unwrap();

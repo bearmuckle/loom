@@ -57,7 +57,10 @@ pub use id::{
     EventSequence, InteractionId, ParticipantId, ProjectId, ProjectManagerWaitId, RepositoryId,
     RequestId, RunAttemptId, RunId, StepId, TaskId, TerminalId, ToolCallId, WorkspaceId,
 };
-pub use jev::{JevPolicy, JevSettings, ProjectJevPolicy, SessionJevPolicy};
+pub use jev::{
+    DEFAULT_MAX_DECIDE_CALLS_PER_RUN, JevPolicy, JevSettings, ProjectJevPolicy, SessionJevPolicy,
+    effective_max_decide_calls,
+};
 pub use limits::{DeciderUsage, LimitKind, LimitStatus, SessionLimits, UsageSnapshot};
 pub use participant::{
     AccessRequestDecision, GitHubSignInStatus, MAX_ACCESS_REQUEST_NOTE_BYTES,
