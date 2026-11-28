@@ -79,9 +79,9 @@ use crate::{
         MAX_QUESTION_CHOICES, OutputDetail, PlanState, PlanStepStatus, ProjectDeleteDialogState,
         RenameDialogState, ReviewState, SubProjectDialogState, SystemNote, SystemTone, ThemeChoice,
         TimelineItem, ToolPart, ToolPartStatus, UsageState, bounded, bounded_to,
-        finish_assistant_turn, has_tool_part, push_assistant_evidence, push_assistant_reasoning,
+        finish_assistant_turn, push_assistant_evidence, push_assistant_reasoning,
         push_assistant_text, run_state_for_session, run_state_is_active, run_state_is_terminal,
-        session_state_for_run, upsert_tool_part,
+        session_state_for_run, tool_part_status, upsert_tool_part,
     },
     syntax::{self, Language},
     theme::{
