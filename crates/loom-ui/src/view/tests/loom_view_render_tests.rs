@@ -1427,6 +1427,46 @@ fn a_decide_call_is_badged_as_jev_and_shows_its_answer_when_expanded(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn the_jev_badge_stays_visible_in_a_narrow_pane_with_a_long_title(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(360.), px(800.)), |_, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        view.sessions = vec![view.active_session.clone()];
+        view.output_detail = OutputDetail::High;
+        let long = "a very long decision question ".repeat(12);
+        view.timeline = vec![TimelineItem::Assistant(AssistantTurn {
+            parts: vec![AssistantPart::Tool(Box::new(ToolPart {
+                id: ToolCallId::new(),
+                name: "decide".to_owned(),
+                title: format!("Ask Jev \"{long}\""),
+                status: ToolPartStatus::Completed,
+                detail: None,
+                output: Some(format!(
+                    "risk: low (0.91)\nJev {} · 12 in / 3 out",
+                    "jev-model-with-an-unusually-long-version-name-".repeat(4)
+                )),
+                elapsed_ms: Some(3),
+                approval_pending: false,
+                policy: None,
+            }))],
+            streaming: false,
+        })];
+        view
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let badge = window.find(("jev-badge", 0u64));
+        assert_eq!(badge.label(), Some("Jev decision model"));
+        // `flex_shrink_0` keeps the badge at its natural width, so a long
+        // title cannot squeeze it away or push it off the pane.
+        let bounds = badge.bounds();
+        assert!(bounds.size.width > px(0.), "{bounds:?}");
+        assert!(bounds.right() <= window.viewport_size().width, "{bounds:?}");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn an_ordinary_tool_row_carries_no_jev_badge(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
