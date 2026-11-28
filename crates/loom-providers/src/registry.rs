@@ -968,6 +968,13 @@ impl ProviderRegistry {
                             (config.kind == ProviderKind::OpenAi)
                                 .then_some(id)
                                 .and_then(declared_context_window)
+                        })
+                        // The official DeepSeek API publishes no window either;
+                        // without one the run falls back to 8,192 tokens, which
+                        // a project child's instructions and tools exceed.
+                        .or_else(|| {
+                            (config.kind == ProviderKind::DeepSeek)
+                                .then_some(loom_model::DEEPSEEK_CONTEXT_WINDOW)
                         }),
                     max_input_tokens: discovered_input_tokens(model).or_else(|| {
                         config
@@ -1710,6 +1717,12 @@ fn provider_kind_name(kind: ProviderKind) -> &'static str {
 /// without discarding explicit user choices.
 fn fill_missing_model_limits(config: &mut ProviderConfig, known: &ProviderConfig) {
     for model in &mut config.models {
+        // A discovered official DeepSeek model was stored without a window.
+        if config.kind == ProviderKind::DeepSeek {
+            model.context_window = model
+                .context_window
+                .or(Some(loom_model::DEEPSEEK_CONTEXT_WINDOW));
+        }
         let Some(descriptor) = known
             .models
             .iter()

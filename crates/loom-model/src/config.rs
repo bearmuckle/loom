@@ -28,6 +28,9 @@ pub const DEEPSEEK_DEFAULT_MODEL: &str = "deepseek-flash";
 /// context budgeting reserves usable output room instead of the conservative
 /// unknown-model fallback, which is too small for thinking models.
 pub const DEEPSEEK_MAX_OUTPUT_TOKENS: u32 = 8_192;
+/// Context window of the official DeepSeek API models. The API's model list
+/// publishes no window, so every official DeepSeek model gets this one.
+pub const DEEPSEEK_CONTEXT_WINDOW: u32 = 1_000_000;
 /// The provider id of the `claude` CLI a worker is told to drive.
 pub const CLAUDE_CODE_PROVIDER_ID: &str = "claude-code";
 
@@ -205,7 +208,7 @@ impl ProviderConfig {
                 id: model.into(),
                 provider: id,
                 display_name: "DeepSeek model".to_owned(),
-                context_window: Some(1_000_000),
+                context_window: Some(DEEPSEEK_CONTEXT_WINDOW),
                 max_input_tokens: None,
                 max_output_tokens: Some(DEEPSEEK_MAX_OUTPUT_TOKENS),
                 capabilities: ModelCapabilities {

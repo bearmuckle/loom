@@ -1372,7 +1372,23 @@ impl AgentRuntime {
                     options: completion.clone(),
                 })
             },
-        )?;
+        )
+        .map_err(|mut error| {
+            // Name the model limits so a too-small window is visible from the
+            // run's error, not only that the budget was exceeded.
+            if error.code == ErrorCode::ContextLimitExceeded {
+                error.message = format!(
+                    "{} (model {}: window {} tokens, output reserve {reserve}, tool schemas \
+                     {tool_tokens})",
+                    error.message,
+                    self.task.model.as_str(),
+                    budget
+                        .context_window
+                        .map_or_else(|| "unknown".to_owned(), |window| window.to_string()),
+                );
+            }
+            error
+        })?;
         let mut messages = assembly.messages;
         echo_reasoning_on_assistant_turns(&mut messages, !tools.is_empty());
         let request = ModelRequest {

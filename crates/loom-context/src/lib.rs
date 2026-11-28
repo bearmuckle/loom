@@ -97,9 +97,10 @@ impl ContextAssembler {
             messages.iter().map(&count).sum::<u64>() + pinned_user.as_ref().map_or(0, &count);
         let limit = budget.effective_input_tokens.unwrap_or(u64::MAX);
         if required > limit {
-            return Err(context_limit(
-                "required instructions and task do not fit in the context budget",
-            ));
+            return Err(context_limit(&format!(
+                "required instructions and task do not fit in the context budget: \
+                 {required} tokens needed, {limit} available"
+            )));
         }
         let prior = input
             .existing_summary
@@ -569,6 +570,11 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code, ErrorCode::ContextLimitExceeded);
+        // The sizes are named so a too-small budget is visible from the error.
+        assert!(
+            error.message.contains("tokens needed, 1 available"),
+            "{error}"
+        );
     }
 
     #[test]

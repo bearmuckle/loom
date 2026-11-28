@@ -1980,6 +1980,41 @@ mod tests {
     }
 
     #[test]
+    fn restore_configs_backfills_windows_of_discovered_deepseek_models() {
+        let registry =
+            ProviderRegistry::with_credentials(Arc::new(InMemoryCredentialStore::default()));
+        registry
+            .register(ProviderConfig::deepseek(DEEPSEEK_DEFAULT_MODEL))
+            .unwrap();
+        registry
+            .configure_api_key_provider(
+                &ProviderId::new(DEEPSEEK_PROVIDER_ID),
+                "deepseek-key".to_owned(),
+            )
+            .unwrap();
+        // A model discovered before discovery filled the window was stored
+        // without one.
+        let mut configs = registry.export_configs().unwrap();
+        for config in &mut configs {
+            if config.kind == ProviderKind::DeepSeek {
+                let mut pro = config.models[0].clone();
+                pro.id = ModelId::new("deepseek-v4-pro");
+                pro.context_window = None;
+                config.models.push(pro);
+            }
+        }
+        registry.restore_configs(configs).unwrap();
+
+        let restored = registry
+            .describe_model(&ModelId::new("deepseek-v4-pro"))
+            .unwrap();
+        assert_eq!(
+            restored.context_window,
+            Some(loom_model::DEEPSEEK_CONTEXT_WINDOW)
+        );
+    }
+
+    #[test]
     fn every_supported_openai_model_declares_a_context_window() {
         // Adding a model to the accepted OpenAI catalog without a declared window
         // would silently budget it with the unknown-model fallback.
@@ -2102,6 +2137,12 @@ mod tests {
             models[0].context_window,
             Some(1_000_000),
             "configured limits should carry over to discovered models"
+        );
+        // The official API publishes no window, so a model the provider did not
+        // declare still gets the DeepSeek window instead of the 8,192 fallback.
+        assert_eq!(
+            models[1].context_window,
+            Some(loom_model::DEEPSEEK_CONTEXT_WINDOW)
         );
         server
             .join()

@@ -2920,6 +2920,30 @@ fn tool_schema_tokens_are_charged_once_and_output_reserve_is_sent() {
 }
 
 #[test]
+fn a_context_limit_error_names_the_model_window_and_tool_schemas() {
+    let root = workspace();
+    let mut runtime = context_runtime(&root);
+    let (baseline, _) = runtime.model_request().unwrap();
+    let tool_tokens = runtime.provider().unwrap().count_tokens(&ModelRequest {
+        messages: Vec::new(),
+        ..baseline
+    });
+    // Room for the tool schemas and one token more: the task cannot fit.
+    runtime.options.context.max_input_tokens = Some(tool_tokens + 1);
+    runtime.options.context.reserved_output_tokens = Some(512);
+    let error = runtime.model_request().unwrap_err();
+    assert_eq!(error.code, ErrorCode::ContextLimitExceeded);
+    assert!(
+        error.message.contains("tokens needed, 1 available"),
+        "{error}"
+    );
+    assert!(error.message.contains("window 16384 tokens"), "{error}");
+    assert!(error.message.contains("output reserve 512"), "{error}");
+    assert!(error.message.contains("tool schemas"), "{error}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn model_request_uses_provider_and_remaining_session_token_limits() {
     let root = workspace();
     let descriptor = loom_model::ModelDescriptor {
