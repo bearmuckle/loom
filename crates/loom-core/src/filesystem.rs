@@ -301,5 +301,11 @@ mod tests {
         // Automatic model selection stays opt-in when a client omits it.
         assert!(!config.jev.auto_model);
         assert!(!config.jev.decide_tool);
+        assert_eq!(config.jev.max_decide_calls_per_run, 0);
+
+        let capped: WorkspaceConfig =
+            serde_json::from_str(r#"{"jev":{"max_decide_calls_per_run":12}}"#).unwrap();
+        assert_eq!(capped.jev.max_decide_calls_per_run, 12);
+        assert!(capped.jev.decide_tool);
     }
 }

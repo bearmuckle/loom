@@ -13,6 +13,22 @@
 
 use serde::{Deserialize, Serialize};
 
+/// How many `decide` calls one run may send to Jev when the workspace sets no
+/// cap. Jev's tokens are counted apart from the chat model's and the session
+/// limits do not measure them, so this cap is what bounds a run's decision
+/// spend.
+pub const DEFAULT_MAX_DECIDE_CALLS_PER_RUN: u64 = 50;
+
+/// The effective per-run `decide` cap for a configured value: `0` means the
+/// default.
+pub fn effective_max_decide_calls(configured: u64) -> u64 {
+    if configured == 0 {
+        DEFAULT_MAX_DECIDE_CALLS_PER_RUN
+    } else {
+        configured
+    }
+}
+
 /// The Jev switches a workspace stores.
 ///
 /// `auto_model` is off because choosing a model through Jev changes what a run
@@ -27,6 +43,9 @@ pub struct JevSettings {
     pub auto_model: bool,
     /// Let agents ask Jev through the `decide` tool.
     pub decide_tool: bool,
+    /// Most `decide` calls one run may send to Jev. `0` or absent means
+    /// [`DEFAULT_MAX_DECIDE_CALLS_PER_RUN`].
+    pub max_decide_calls_per_run: u64,
 }
 
 impl Default for JevSettings {
@@ -35,6 +54,7 @@ impl Default for JevSettings {
             enabled: true,
             auto_model: false,
             decide_tool: true,
+            max_decide_calls_per_run: 0,
         }
     }
 }
@@ -72,6 +92,17 @@ pub struct JevPolicy {
     pub enabled: bool,
     pub auto_model: bool,
     pub decide_tool: bool,
+    /// The resolved per-run `decide` cap. A policy pinned before the cap was
+    /// configurable decodes as `0`, which means the default.
+    #[serde(default)]
+    pub max_decide_calls_per_run: u64,
+}
+
+impl JevPolicy {
+    /// The `decide` cap in force for the run, never `0`.
+    pub fn decide_call_cap(&self) -> u64 {
+        effective_max_decide_calls(self.max_decide_calls_per_run)
+    }
 }
 
 impl JevSettings {
@@ -101,6 +132,7 @@ impl JevSettings {
                 .decide_tool
                 .or(project.decide_tool)
                 .unwrap_or(self.decide_tool),
+            max_decide_calls_per_run: effective_max_decide_calls(self.max_decide_calls_per_run),
         };
         policy.enabled.then_some(policy)
     }
@@ -108,7 +140,44 @@ impl JevSettings {
 
 #[cfg(test)]
 mod tests {
-    use super::{JevSettings, ProjectJevPolicy, SessionJevPolicy};
+    use super::{
+        DEFAULT_MAX_DECIDE_CALLS_PER_RUN, JevSettings, ProjectJevPolicy, SessionJevPolicy,
+    };
+
+    #[test]
+    fn the_decide_cap_defaults_to_fifty_and_zero_means_the_default() {
+        assert_eq!(DEFAULT_MAX_DECIDE_CALLS_PER_RUN, 50);
+        let policy = JevSettings::default()
+            .resolve(
+                &SessionJevPolicy::default(),
+                &ProjectJevPolicy::default(),
+                true,
+            )
+            .unwrap();
+        assert_eq!(policy.max_decide_calls_per_run, 50);
+        assert_eq!(policy.decide_call_cap(), 50);
+
+        let legacy: super::JevPolicy =
+            serde_json::from_str(r#"{"enabled":true,"auto_model":false,"decide_tool":true}"#)
+                .unwrap();
+        assert_eq!(legacy.decide_call_cap(), 50);
+    }
+
+    #[test]
+    fn a_configured_decide_cap_overrides_the_default() {
+        let settings = JevSettings {
+            max_decide_calls_per_run: 7,
+            ..JevSettings::default()
+        };
+        let policy = settings
+            .resolve(
+                &SessionJevPolicy::default(),
+                &ProjectJevPolicy::default(),
+                true,
+            )
+            .unwrap();
+        assert_eq!(policy.decide_call_cap(), 7);
+    }
 
     #[test]
     fn workspace_defaults_opt_into_the_master_switch_and_the_tool() {
@@ -135,6 +204,7 @@ mod tests {
             enabled: true,
             auto_model: true,
             decide_tool: false,
+            ..JevSettings::default()
         };
 
         let policy = settings
@@ -156,6 +226,7 @@ mod tests {
             enabled: true,
             auto_model: false,
             decide_tool: true,
+            ..JevSettings::default()
         };
         let project = ProjectJevPolicy {
             auto_model: Some(true),
@@ -198,6 +269,7 @@ mod tests {
             enabled: false,
             auto_model: true,
             decide_tool: true,
+            ..JevSettings::default()
         };
 
         assert_eq!(
@@ -216,6 +288,7 @@ mod tests {
             enabled: false,
             auto_model: false,
             decide_tool: false,
+            ..JevSettings::default()
         };
         let session = SessionJevPolicy {
             enabled: Some(true),
@@ -238,6 +311,7 @@ mod tests {
             enabled: true,
             auto_model: true,
             decide_tool: true,
+            ..JevSettings::default()
         };
         let session = SessionJevPolicy {
             enabled: Some(true),

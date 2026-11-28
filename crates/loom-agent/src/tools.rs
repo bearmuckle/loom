@@ -86,15 +86,25 @@ impl AgentRuntime {
         if call.name != loom_model::DECIDE_TOOL_NAME {
             return None;
         }
+        let cap = self.decide_call_cap();
         let used = self.usage.decider.calls.saturating_add(scheduled);
-        (used >= MAX_DECIDE_CALLS_PER_RUN).then(|| ToolResult {
+        (used >= cap).then(|| ToolResult {
             tool_call_id: call.id,
             name: call.name.clone(),
             success: false,
             output: format!(
-                "the decide budget of {MAX_DECIDE_CALLS_PER_RUN} calls per run is used up; decide without Jev"
+                "the decide budget of {cap} calls per run is used up; decide without Jev"
             ),
         })
+    }
+
+    /// The run's `decide` cap: the pinned Jev policy's value, or the default
+    /// when the run has no policy.
+    pub(crate) fn decide_call_cap(&self) -> u64 {
+        self.run.jev.as_ref().map_or(
+            MAX_DECIDE_CALLS_PER_RUN,
+            loom_core::JevPolicy::decide_call_cap,
+        )
     }
 
     /// Counts the usage Jev reported for one completed `decide` result.

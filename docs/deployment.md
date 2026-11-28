@@ -410,6 +410,11 @@ With a key, a workspace whose `jev.decide_tool` default is on offers the
 read-only `decide` tool to its agent runs. The decision model never appears in
 `models list`, and `run --model` cannot select it.
 
+`jev.max_decide_calls_per_run` in the workspace config caps how many `decide`
+calls one run may send to Jev. It defaults to 50; `0` or an absent key means
+the default. A run pins the value when it starts, so a change applies from the
+next run. Calls past the cap return a failed tool result and are not sent.
+
 `--providers configured|demo` selects the registry a start serves:
 
 - `configured` (the default) is the registry described above.

@@ -281,8 +281,10 @@ InspectAgentContext
 failover. A `UsageSnapshot` counts the chat model's tokens and, in a separate
 `decider` bucket, the tokens Jev reported for the run's `decide` calls, so the
 chat budgets measure the chat model only and a client shows the two figures
-apart. Jev calls are bounded by a fixed cap of 50 answered `decide` calls per
-run (`MAX_DECIDE_CALLS_PER_RUN`); a call past it returns a failed tool result
+apart. Jev calls are bounded per run by the workspace setting
+`jev.max_decide_calls_per_run` (default 50; `0` or absent means the default),
+pinned in the run's Jev policy when the run starts; a call past it returns a
+failed tool result
 and is not sent. Jev tokens are not priced, so `cost_micros` excludes them; the
 `decider` token counts are the spend record. A `decide` result stores the Jev
 model name and usage for display and accounting, and the runtime strips both
