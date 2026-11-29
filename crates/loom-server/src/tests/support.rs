@@ -698,6 +698,7 @@ pub(super) fn pending_project_code_child_fixture() -> ProjectCodeChildFixture {
         child_name: child_snapshot.name.clone(),
         intent: "Make a committed code change".to_owned(),
         model_id: "deterministic/demo".to_owned(),
+        thinking: None,
         context_references: Vec::new(),
         dependencies: Vec::new(),
         code_change: true,
@@ -927,6 +928,7 @@ pub(super) fn dependency_failure_blocks_child_and_releases_manager_wait_once(
             loom_core::DelegatedTaskSpec {
                 intent: "Delegate one task, wait for its result, and report it.".to_owned(),
                 model_id: model_id.as_str().to_owned(),
+                thinking: None,
                 context_references: vec![],
                 dependencies: vec![],
                 code_change: false,
@@ -965,6 +967,7 @@ pub(super) fn dependency_failure_blocks_child_and_releases_manager_wait_once(
             loom_core::DelegatedTaskSpec {
                 intent: "Complete the prerequisite investigation.".to_owned(),
                 model_id: model_id.as_str().to_owned(),
+                thinking: None,
                 context_references: vec![],
                 dependencies: vec![],
                 code_change: false,

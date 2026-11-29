@@ -58,7 +58,7 @@ impl LoomView {
         }
     }
 
-    fn supervisor_inputs_mut(
+    pub(crate) fn supervisor_inputs_mut(
         &mut self,
         surface: SupervisorSettingsSurface,
     ) -> &mut SupervisorPolicyInputs {
@@ -236,10 +236,7 @@ impl LoomView {
                             .model_pref_model_choices
                             .get(label)
                             .cloned();
-                        view.supervisor_inputs_mut(surface)
-                            .model_pref_selected_model = chosen;
-                        view.supervisor.model_pref_error = None;
-                        cx.notify();
+                        view.select_supervisor_model_pref_preferred(surface, chosen, cx);
                     }
                 },
             ));
@@ -937,6 +934,34 @@ impl LoomView {
     /// Appends the currently selected fallback model to the staged fallback
     /// list (up to [`MAX_MODEL_PREFERENCE_FALLBACKS`]), rejecting unknown or
     /// duplicate models.
+    /// Applies a confirmed preferred-model selection in the model-preferences
+    /// form and immediately flags a duplicate when the chosen model matches any
+    /// staged fallback or the pending fallback selection.
+    pub(crate) fn select_supervisor_model_pref_preferred(
+        &mut self,
+        surface: SupervisorSettingsSurface,
+        chosen: Option<ModelId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.supervisor_inputs_mut(surface)
+            .model_pref_selected_model = chosen.clone();
+        let inputs = self.supervisor_inputs(surface);
+        self.supervisor.model_pref_error = chosen.as_ref().and_then(|selected| {
+            let duplicates_fallback = inputs
+                .model_pref_fallbacks
+                .iter()
+                .any(|existing| existing == selected)
+                || inputs.model_pref_selected_fallback.as_ref() == Some(selected);
+            duplicates_fallback.then(|| {
+                format!(
+                    "Fallback model '{}' duplicates the preferred model.",
+                    format_preference_model_id(selected.as_str())
+                )
+            })
+        });
+        cx.notify();
+    }
+
     pub(crate) fn add_supervisor_model_pref_fallback(
         &mut self,
         surface: SupervisorSettingsSurface,

@@ -146,6 +146,7 @@ fn add_code_child(
         child_name: name.to_owned(),
         intent: "Hold a checkout that must be removed deepest-first".to_owned(),
         model_id: "deterministic/demo".to_owned(),
+        thinking: None,
         context_references: Vec::new(),
         dependencies: Vec::new(),
         code_change: true,
@@ -1306,6 +1307,7 @@ fn live_project_child_fixture(
             loom_core::DelegatedTaskSpec {
                 intent: "Hold a run open until the project is deleted.".to_owned(),
                 model_id: model_id.as_str().to_owned(),
+                thinking: None,
                 context_references: Vec::new(),
                 dependencies: Vec::new(),
                 code_change: false,

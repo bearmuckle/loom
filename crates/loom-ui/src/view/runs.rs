@@ -326,10 +326,15 @@ impl LoomView {
                 );
                 return;
             }
+            let model = if self.should_use_session_intended_model() {
+                None
+            } else {
+                Some(self.model.clone())
+            };
             ClientRequest::Run(RunRequest::StartSessionAgentRun {
                 session_id: self.active_session.id,
                 task: message.clone(),
-                model: Some(self.model.clone()),
+                model,
                 thinking: None,
                 system_instructions: Some(
                     "Work methodically, use the available tools, and report validation.".to_owned(),
@@ -369,15 +374,44 @@ impl LoomView {
         self.send_composer_text(answer, cx);
     }
 
+    /// Returns whether the composer model picker still matches the active
+    /// session's pending `intended_model`, so starting a run should omit
+    /// `model` and `thinking` and let the server consume (and clear) them.
+    pub(crate) fn should_use_session_intended_model(&self) -> bool {
+        self.active_session
+            .intended_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|intended| !intended.is_empty())
+            .is_some_and(|intended| {
+                let intended_id = ModelId::new(intended.to_owned());
+                let resolved_intended =
+                    resolve_model_choice(&self.models, &intended_id).unwrap_or(intended_id);
+                let resolved_selected = resolve_model_choice(&self.models, &self.model)
+                    .unwrap_or_else(|| self.model.clone());
+                resolved_selected == resolved_intended
+            })
+    }
+
     pub(crate) fn finish_send_response(
         &mut self,
         response: ResponseEnvelope,
         cx: &mut Context<Self>,
     ) {
         self.sending_message = false;
+        let started_new_run = matches!(
+            &response.result,
+            Ok(ServerResponse::Run(RunResponse::AgentRunStarted(_)))
+        );
         match response.result {
             Ok(ServerResponse::Run(RunResponse::AgentRunStarted(run)))
             | Ok(ServerResponse::Run(RunResponse::AgentRun(run))) => {
+                if started_new_run {
+                    self.update_workspace_session(run.session_id, &|session| {
+                        session.intended_model = None;
+                        session.intended_thinking = None;
+                    });
+                }
                 self.session_task_cache
                     .insert(self.active_session.id, run.task.clone());
                 self.adopt_active_run(run);

@@ -70,6 +70,7 @@ fn persistence_trait_object_forwards_read_paths_on_an_empty_store() {
         &DelegatedTaskSpec {
             intent: "inspect".to_owned(),
             model_id: "deterministic/demo".to_owned(),
+            thinking: None,
             context_references: Vec::new(),
             dependencies: Vec::new(),
             code_change: false,

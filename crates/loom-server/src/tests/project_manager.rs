@@ -308,6 +308,7 @@ fn delegated_children_and_direct_messages_are_durable_and_bounded() {
     let create_spec = loom_core::DelegatedTaskSpec {
         intent: "Review a bounded task".into(),
         model_id: "deterministic/demo".into(),
+        thinking: None,
         context_references: vec![],
         dependencies: vec![],
         code_change: false,
@@ -505,6 +506,7 @@ fn delegated_children_and_direct_messages_are_durable_and_bounded() {
         loom_core::DelegatedTaskSpec {
             intent: "Change code".into(),
             model_id: "deterministic/demo".into(),
+            thinking: None,
             context_references: vec![],
             dependencies: vec![],
             code_change: true,
@@ -527,6 +529,7 @@ fn delegated_children_and_direct_messages_are_durable_and_bounded() {
             loom_core::DelegatedTaskSpec {
                 intent: "Changed request under reused ID".into(),
                 model_id: "deterministic/demo".into(),
+                thinking: None,
                 context_references: vec![],
                 dependencies: vec![],
                 code_change: false,
@@ -794,6 +797,7 @@ fn project_manager_tool_creates_an_idempotent_non_code_child() {
         child_name: idle_child.name.clone(),
         intent: "Wait for manager direction".to_owned(),
         model_id: "deterministic/demo".to_owned(),
+        thinking: None,
         context_references: vec![],
         dependencies: vec![],
         code_change: false,
@@ -1100,6 +1104,7 @@ fn a_finished_child_result_stays_readable_with_its_delivery_state() {
             child_name: name.to_owned(),
             intent: "Report a finding to the manager".to_owned(),
             model_id: "deterministic/demo".to_owned(),
+            thinking: None,
             context_references: vec![],
             dependencies: vec![],
             code_change: false,
@@ -1335,6 +1340,7 @@ fn a_child_report_reaches_a_completed_project_manager() {
         child_name: child.name.clone(),
         intent: "Report a finding to the manager".to_owned(),
         model_id: "deterministic/demo".to_owned(),
+        thinking: None,
         context_references: vec![],
         dependencies: vec![],
         code_change: false,
@@ -1499,6 +1505,7 @@ fn scripted_project_message_setup(prefix: &str) -> ScriptedProjectMessageSetup {
             loom_core::DelegatedTaskSpec {
                 intent: "Do one bounded piece of work and stop.".to_owned(),
                 model_id: model_id.as_str().to_owned(),
+                thinking: None,
                 context_references: Vec::new(),
                 dependencies: Vec::new(),
                 code_change: false,
@@ -1909,6 +1916,7 @@ fn an_action_request_to_a_completed_code_child_is_refused() {
             child_name: name.to_owned(),
             intent: "A finished bounded task".to_owned(),
             model_id: "deterministic/demo".to_owned(),
+            thinking: None,
             context_references: Vec::new(),
             dependencies: Vec::new(),
             code_change,
@@ -3215,6 +3223,7 @@ fn durable_manager_wait_releases_workspace_slot_and_resumes_once() {
             loom_core::DelegatedTaskSpec {
                 intent: "Complete a short independent follow-up.".to_owned(),
                 model_id: model_id.as_str().to_owned(),
+                thinking: None,
                 context_references: vec![],
                 dependencies: vec![],
                 code_change: false,
@@ -3460,6 +3469,7 @@ fn durable_manager_wait_recovers_after_restart_and_resumes_once() {
             loom_core::DelegatedTaskSpec {
                 intent: "Delegate one child, wait for it, and summarize its result.".to_owned(),
                 model_id: model_id.as_str().to_owned(),
+                thinking: None,
                 context_references: vec![],
                 dependencies: vec![],
                 code_change: false,
@@ -3499,6 +3509,7 @@ fn durable_manager_wait_recovers_after_restart_and_resumes_once() {
             loom_core::DelegatedTaskSpec {
                 intent: "Complete a short independent follow-up.".to_owned(),
                 model_id: model_id.as_str().to_owned(),
+                thinking: None,
                 context_references: vec![],
                 dependencies: vec![],
                 code_change: false,

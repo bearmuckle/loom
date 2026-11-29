@@ -40,15 +40,19 @@
 //! never waits for the run: `loom-cli events --follow` is the verb that watches
 //! one.
 //!
-//! The model is the caller's `--model` when one was given. Otherwise the verb
-//! sends `Provider/ListProviders` - the same read `providers list` sends - and
-//! starts the first provider, in the order the worker returned them, that has a
-//! credential and a known default model, selected as
-//! `loom:model:v1:["<provider-id>","<model>"]`. A worker that offers no such
-//! provider, or that refuses the catalog read as a missing capability, falls
-//! back to `deterministic/demo` with one warning on stderr, because a run with
-//! the demo model is better than no run; a transport failure is still a
-//! failure, because the worker was never reached.
+//! The model is the caller's `--model` when one was given (explicit always
+//! wins). Otherwise, when reusing an existing session that already has a
+//! stored next-run `intended_model` (for example from an accepted supervisor
+//! `ProposeModel`), `model` and `thinking` are omitted on
+//! `Run/StartSessionAgentRunWithOptions` so the worker consumes and clears
+//! them. When neither applies, the verb sends `Provider/ListProviders` - the
+//! same read `providers list` sends - and starts the first provider, in the
+//! order the worker returned them, that has a credential and a known default
+//! model, selected as `loom:model:v1:["<provider-id>","<model>"]`. A worker
+//! that offers no such provider, or that refuses the catalog read as a missing
+//! capability, falls back to `deterministic/demo` with one warning on stderr,
+//! because a run with the demo model is better than no run; a transport failure
+//! is still a failure, because the worker was never reached.
 
 use std::io::Write;
 
@@ -82,7 +86,6 @@ pub(super) async fn run<C: Client>(
     let mut caller = Caller::new(client);
     handshake(&mut caller, &invocation.verb).await?;
 
-    let model = resolve_model(&mut caller, args, err).await?;
     // `--project` may have been spelled as a short prefix, which the resolution
     // pass already replaced with the full id it names.
     let project = args.project.as_ref().map(super::session_id).transpose()?;
@@ -93,6 +96,18 @@ pub(super) async fn run<C: Client>(
     let session_id = resolved.session_id;
     let session_name = resolved.session_name;
     let created = resolved.created;
+
+    // Explicit `--model` always wins. When `--model` is omitted and an
+    // existing session has a pending `intended_model`, omit `model` and
+    // `thinking` so the server consumes (and then clears) the stored next-run
+    // model instead of overriding it with a client-selected default.
+    let model = if let Some(explicit) = &args.model {
+        Some(explicit.clone())
+    } else if !created && resolved.has_intended_model {
+        None
+    } else {
+        Some(resolve_model(&mut caller, args, err).await?)
+    };
 
     // Attach only what a session this invocation created needs, so a replay of
     // the same command neither attaches a second time nor collides with what is
@@ -207,7 +222,7 @@ pub(super) async fn run<C: Client>(
             ClientRequest::Run(RunRequest::StartSessionAgentRunWithOptions {
                 session_id,
                 task: args.task.clone(),
-                model: Some(model.clone()),
+                model,
                 thinking: None,
                 system_instructions: None,
                 repository_instructions: None,
@@ -326,11 +341,13 @@ async fn resolve_session<C: Client>(
         .find(|session| session.name == args.name)
         .cloned()
     {
+        let has_intended_model = session_has_intended_model(&session);
         return Ok(Resolved {
             session_id: session.id,
             session_name: session.name,
             created: false,
             session_request_id: None,
+            has_intended_model,
         });
     }
     create_session(caller, args, RequestId::new()).await
@@ -357,6 +374,7 @@ async fn create_session<C: Client>(
             session_name: session.name,
             created: true,
             session_request_id: Some(request_id),
+            has_intended_model: false,
         }),
         _ => Err(Failure::unexpected(request_id, "session creation")),
     }
@@ -408,6 +426,7 @@ async fn resolve_sub_project<C: Client>(
                     session_name: session.name.clone(),
                     created: false,
                     session_request_id: None,
+                    has_intended_model: session_has_intended_model(session),
                 });
             }
         }
@@ -433,6 +452,7 @@ async fn resolve_sub_project<C: Client>(
                 session_name: session.name,
                 created: true,
                 session_request_id: Some(request_id),
+                has_intended_model: false,
             })
         }
         _ => Err(Failure::unexpected(request_id, "sub project creation")),
@@ -607,13 +627,23 @@ fn warn(err: &mut dyn Write, message: &str) -> Result<(), Failure> {
         .map_err(|error| Failure::Internal(format!("could not write a warning: {error}")))
 }
 
-/// What `run` resolved: the session, whether this invocation created it, and
-/// the id a creation used.
+/// Whether an existing session has a stored next-run intended model.
+fn session_has_intended_model(session: &AgentSessionSnapshot) -> bool {
+    session
+        .intended_model
+        .as_deref()
+        .is_some_and(|model| !model.trim().is_empty())
+}
+
+/// What `run` resolved: the session, whether this invocation created it, the id
+/// a creation used, and whether an existing session already holds an intended
+/// next-run model.
 struct Resolved {
     session_id: AgentSessionId,
     session_name: String,
     created: bool,
     session_request_id: Option<RequestId>,
+    has_intended_model: bool,
 }
 
 /// The id of one auxiliary mutation. A plain command uses a fresh id, as slice

@@ -1425,6 +1425,7 @@ fn delegated_task(
         child_name: child_name.to_owned(),
         intent: "inspect the persistence layer".to_owned(),
         model_id: "deterministic/demo".to_owned(),
+        thinking: None,
         context_references: Vec::new(),
         dependencies,
         code_change: false,

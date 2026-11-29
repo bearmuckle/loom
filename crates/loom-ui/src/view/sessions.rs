@@ -26,10 +26,21 @@ impl LoomView {
             .copied()
             .unwrap_or(false);
         self.approval_settings_request_in_flight = false;
+        let intended_model = self
+            .active_session
+            .intended_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .map(|model| {
+                let model = ModelId::new(model.to_owned());
+                resolve_model_choice(&self.models, &model).unwrap_or(model)
+            });
         self.model = self
             .session_models
             .get(&self.active_session.id)
             .cloned()
+            .or(intended_model)
             .unwrap_or_else(|| self.default_model.clone());
         self.reset_projection();
         self.review.selected_file = None;
@@ -98,6 +109,7 @@ impl LoomView {
                 if event_cursor.is_none() {
                     event_cursor = Some(projection.latest_sequence);
                 }
+                let previous_intended = self.active_session.intended_model.clone();
                 self.active_session = projection.session.clone();
                 self.session_state = self.active_session.state;
                 self.auto_approve_actions = projection.auto_approve_actions;
@@ -111,6 +123,18 @@ impl LoomView {
                     self.model = run.run.model.clone();
                     self.session_task_cache
                         .insert(self.active_session.id, run.run.task.clone());
+                } else if self.active_session.intended_model != previous_intended
+                    && let Some(intended) = self
+                        .active_session
+                        .intended_model
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|model| !model.is_empty())
+                {
+                    let intended = ModelId::new(intended.to_owned());
+                    let adopted = resolve_model_choice(&self.models, &intended).unwrap_or(intended);
+                    self.model = adopted.clone();
+                    self.session_models.insert(self.active_session.id, adopted);
                 }
                 Some(projection)
             }
@@ -757,6 +781,7 @@ impl LoomView {
         let timeline_before = self.timeline.len();
         let fallback_projection = match snapshot_response.result {
             Ok(ServerResponse::Session(SessionResponse::AgentSessionSnapshot(projection))) => {
+                let previous_intended = self.active_session.intended_model.clone();
                 self.active_session = projection.session.clone();
                 self.session_state = self.active_session.state;
                 self.auto_approve_actions = projection.auto_approve_actions;
@@ -770,6 +795,18 @@ impl LoomView {
                     self.session_task_cache
                         .insert(session_id, run.run.task.clone());
                     self.model = run.run.model.clone();
+                } else if self.active_session.intended_model != previous_intended
+                    && let Some(intended) = self
+                        .active_session
+                        .intended_model
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|model| !model.is_empty())
+                {
+                    let intended = ModelId::new(intended.to_owned());
+                    let adopted = resolve_model_choice(&self.models, &intended).unwrap_or(intended);
+                    self.model = adopted.clone();
+                    self.session_models.insert(session_id, adopted);
                 }
                 Some(projection)
             }

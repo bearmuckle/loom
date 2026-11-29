@@ -3104,3 +3104,224 @@ fn accept_propose_model_on_idle_session_persists_intended_model_and_consumes_on_
     assert_eq!(after_override.intended_model, None);
     assert_eq!(after_override.intended_thinking, None);
 }
+
+#[test]
+fn delegated_child_spawn_persists_and_starts_with_supervisor_thinking_level() {
+    use loom_model::{ModelCapabilities, ModelDescriptor, ProviderConfig, ProviderId};
+    use loom_providers::ProviderRegistry;
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "loom-supervisor-child-thinking-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let db_path = temp_dir.join("state.db");
+
+    let endpoint = ScriptedOpenAiEndpoint::start();
+    let provider_id = ProviderId::new("scripted");
+    let first_raw = ModelId::new("model-alpha");
+    let second_raw = ModelId::new("model-beta");
+    let first_qualified = ModelId::for_provider(&provider_id, &first_raw);
+    let second_qualified = ModelId::for_provider(&provider_id, &second_raw);
+
+    let descriptor = |id: ModelId| ModelDescriptor {
+        id,
+        provider: provider_id.clone(),
+        display_name: "Scripted test model".to_owned(),
+        context_window: Some(16_384),
+        max_input_tokens: None,
+        max_output_tokens: None,
+        capabilities: ModelCapabilities {
+            streaming: false,
+            tool_calling: true,
+            vision: false,
+            json_mode: false,
+        },
+    };
+    let mut config = ProviderConfig::openai_compatible(
+        provider_id.clone(),
+        "Scripted",
+        &endpoint.endpoint,
+        descriptor(first_raw.clone()),
+        None,
+    );
+    config.models.push(descriptor(second_raw.clone()));
+    let registry = ProviderRegistry::default();
+    registry.register(config).unwrap();
+
+    let backend = InProcessBackend::with_provider_registry_persistent(registry, &db_path).unwrap();
+    let operator = backend.connect();
+    negotiate(&operator);
+
+    let (workspace_id, root_session) =
+        create_workspace_and_session(&operator, "Child Thinking Manager");
+    let scope = SupervisorScope::Workspace(workspace_id);
+
+    // Preference WITH thinking (`high`) for `review`, and WITHOUT thinking for `plain`.
+    req(
+        &operator,
+        ClientRequest::Supervisor(SupervisorRequest::SetModelPreference {
+            scope,
+            expected_version: 0,
+            kind: "review".to_owned(),
+            model: second_qualified.as_str().to_owned(),
+            thinking: Some(loom_protocol::ThinkingLevel::High),
+            fallbacks: Vec::new(),
+        }),
+    )
+    .unwrap();
+    req(
+        &operator,
+        ClientRequest::Supervisor(SupervisorRequest::SetModelPreference {
+            scope,
+            expected_version: 1,
+            kind: "plain".to_owned(),
+            model: second_qualified.as_str().to_owned(),
+            thinking: None,
+            fallbacks: Vec::new(),
+        }),
+    )
+    .unwrap();
+
+    let extension = backend
+        .project_agent_tools(
+            root_session,
+            first_qualified.clone(),
+            ProjectAgentToolGrants {
+                delegation: true,
+                inspection: true,
+                ..ProjectAgentToolGrants::default()
+            },
+        )
+        .unwrap()
+        .expect("manager project tools");
+    let tools =
+        ToolExecutor::new_with_workspace(operator.session_filesystem(root_session).unwrap())
+            .with_extension(extension);
+
+    // 1. Delegating a `review` child applies the supervisor preference with `thinking: High`,
+    //    persists `thinking` on the delegated task, and starts the child run with `High`.
+    let review_result = tools.execute(&ToolCall {
+        id: ToolCallId::new(),
+        name: "delegate_project_task".to_owned(),
+        arguments: serde_json::json!({
+            "child_name": "reviewer-high",
+            "kind": "review",
+            "intent": "Review the change with high reasoning."
+        }),
+    });
+    assert!(review_result.success, "{}", review_result.output);
+    let review_json: serde_json::Value = serde_json::from_str(&review_result.output).unwrap();
+    let review_task_id: loom_core::TaskId =
+        review_json["task_id"].as_str().unwrap().parse().unwrap();
+    let review_child_session: AgentSessionId = review_json["child_session_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let persisted_review = backend
+        .persistence
+        .as_ref()
+        .unwrap()
+        .load_delegated_task(review_task_id)
+        .unwrap()
+        .expect("persisted review task");
+    assert_eq!(persisted_review.model_id, second_qualified.as_str());
+    assert_eq!(
+        persisted_review.thinking,
+        Some(loom_protocol::ThinkingLevel::High)
+    );
+
+    let turn = endpoint
+        .requests
+        .recv_timeout(Duration::from_secs(10))
+        .expect("scripted review child turn");
+    assert_eq!(turn.request["model"], "model-beta");
+    assert_eq!(turn.request["reasoning_effort"], "high");
+    let ServerResponse::Session(SessionResponse::AgentSessionSnapshot(review_snapshot)) = req(
+        &operator,
+        ClientRequest::Session(SessionRequest::GetAgentSessionSnapshot {
+            session_id: review_child_session,
+            activity_detail: ActivityDetail::Full,
+        }),
+    )
+    .unwrap() else {
+        panic!("expected AgentSessionSnapshot");
+    };
+    let review_run = review_snapshot
+        .active_run
+        .expect("active review child run")
+        .run;
+    assert_eq!(review_run.model, second_qualified);
+    assert_eq!(
+        review_run.thinking,
+        Some(loom_protocol::ThinkingLevel::High)
+    );
+    endpoint.respond_with_text(turn, "Review complete");
+    let _ = await_settled_run(&operator, review_run.id);
+
+    // 2. Delegating a `plain` child (preference with `thinking: None`) persists `None`
+    //    and starts the child run with `thinking: None` (no `reasoning_effort` on the wire).
+    let plain_result = tools.execute(&ToolCall {
+        id: ToolCallId::new(),
+        name: "delegate_project_task".to_owned(),
+        arguments: serde_json::json!({
+            "child_name": "worker-plain",
+            "kind": "plain",
+            "intent": "Do a quick check without thinking."
+        }),
+    });
+    assert!(plain_result.success, "{}", plain_result.output);
+    let plain_json: serde_json::Value = serde_json::from_str(&plain_result.output).unwrap();
+    let plain_task_id: loom_core::TaskId = plain_json["task_id"].as_str().unwrap().parse().unwrap();
+    let plain_child_session: AgentSessionId = plain_json["child_session_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let persisted_plain = backend
+        .persistence
+        .as_ref()
+        .unwrap()
+        .load_delegated_task(plain_task_id)
+        .unwrap()
+        .expect("persisted plain task");
+    assert_eq!(persisted_plain.model_id, second_qualified.as_str());
+    assert_eq!(persisted_plain.thinking, None);
+
+    let turn = endpoint
+        .requests
+        .recv_timeout(Duration::from_secs(10))
+        .expect("scripted plain child turn");
+    assert_eq!(turn.request["model"], "model-beta");
+    assert!(
+        turn.request.get("reasoning_effort").is_none(),
+        "task without thinking must not send reasoning_effort: {}",
+        turn.request
+    );
+    let ServerResponse::Session(SessionResponse::AgentSessionSnapshot(plain_snapshot)) = req(
+        &operator,
+        ClientRequest::Session(SessionRequest::GetAgentSessionSnapshot {
+            session_id: plain_child_session,
+            activity_detail: ActivityDetail::Full,
+        }),
+    )
+    .unwrap() else {
+        panic!("expected AgentSessionSnapshot");
+    };
+    let plain_run = plain_snapshot
+        .active_run
+        .expect("active plain child run")
+        .run;
+    assert_eq!(plain_run.model, second_qualified);
+    assert_eq!(plain_run.thinking, None);
+    endpoint.respond_with_text(turn, "Plain complete");
+    let _ = await_settled_run(&operator, plain_run.id);
+
+    drop(operator);
+    backend.shutdown().unwrap();
+    drop(backend);
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

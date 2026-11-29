@@ -289,7 +289,7 @@ impl InProcessConnection {
             project_task_id: Some(task.task_id),
             task: task_prompt,
             model: Some(ModelId::new(task.model_id.clone())),
-            thinking: None,
+            thinking: task.thinking,
             system_instructions: Some(system_instructions),
             repository_instructions: None,
             options: AgentRuntimeOptions::default(),

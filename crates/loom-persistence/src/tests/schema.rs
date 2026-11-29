@@ -1335,6 +1335,129 @@ fn migrates_a_v24_database_by_adding_intended_model_and_thinking_columns() {
 }
 
 #[test]
+fn migrates_a_v25_database_by_adding_delegated_task_thinking_column() {
+    let path = std::env::temp_dir().join(format!("loom-persistence-{}.db", Uuid::new_v4()));
+    let mut manager = SessionManager::default();
+    let (root, _) = manager
+        .create_in_workspace(WorkspaceId::new(), "parent")
+        .unwrap();
+    let project_id = ProjectId::from_uuid(*root.id.as_uuid());
+    let child_id = AgentSessionId::new();
+    let task_id = TaskId::new();
+    let now = Timestamp::now();
+    {
+        let store = FilePersistence::open(&path).unwrap();
+        store
+            .save_state_with_sessions(&manager.export_state())
+            .unwrap();
+        let child_snapshot = AgentSessionSnapshot {
+            id: child_id,
+            workspace_id: root.workspace_id,
+            name: "child".to_owned(),
+            goal: None,
+            state: AgentSessionState::Idle,
+            created_at: now,
+            updated_at: now,
+            title_source: SessionTitleSource::Auto,
+            intended_model: None,
+            intended_thinking: None,
+        };
+        let task = DelegatedTaskRecord {
+            task_id,
+            project_id,
+            requester_session_id: root.id,
+            target_session_id: child_id,
+            child_name: "child".to_owned(),
+            intent: "legacy task".to_owned(),
+            model_id: "demo/m".to_owned(),
+            thinking: None,
+            context_references: Vec::new(),
+            dependencies: Vec::new(),
+            code_change: false,
+            permissions: ProjectAgentPermissions::default(),
+            status: DelegatedTaskStatus::Queued,
+            created_at: now,
+            updated_at: now,
+        };
+        store
+            .create_project_child(
+                RequestId::new(),
+                &child_snapshot,
+                EventSequence::new(1),
+                &task,
+            )
+            .unwrap();
+    }
+    // Downgrade the table to pre-v26 shape (no `thinking` column) and schema v25.
+    {
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute_batch("ALTER TABLE delegated_tasks DROP COLUMN thinking;")
+            .unwrap();
+        connection.pragma_update(None, "user_version", 25).unwrap();
+    }
+
+    let store = FilePersistence::open(&path).unwrap();
+    let restored = store.load_delegated_task(task_id).unwrap().unwrap();
+    assert_eq!(restored.thinking, None);
+
+    // Persisting a new delegated task with `thinking: Some(High)` round-trips.
+    let child_two = AgentSessionId::new();
+    let task_two = TaskId::new();
+    let child_snapshot = AgentSessionSnapshot {
+        id: child_two,
+        workspace_id: root.workspace_id,
+        name: "child-thinking".to_owned(),
+        goal: None,
+        state: AgentSessionState::Idle,
+        created_at: now,
+        updated_at: now,
+        title_source: SessionTitleSource::Auto,
+        intended_model: None,
+        intended_thinking: None,
+    };
+    let thinking_task = DelegatedTaskRecord {
+        task_id: task_two,
+        project_id,
+        requester_session_id: root.id,
+        target_session_id: child_two,
+        child_name: "child-thinking".to_owned(),
+        intent: "think hard".to_owned(),
+        model_id: "demo/m".to_owned(),
+        thinking: Some(loom_core::ThinkingLevel::High),
+        context_references: Vec::new(),
+        dependencies: Vec::new(),
+        code_change: false,
+        permissions: ProjectAgentPermissions::default(),
+        status: DelegatedTaskStatus::Queued,
+        created_at: now,
+        updated_at: now,
+    };
+    store
+        .create_project_child(
+            RequestId::new(),
+            &child_snapshot,
+            EventSequence::new(2),
+            &thinking_task,
+        )
+        .unwrap();
+    let loaded_thinking = store.load_delegated_task(task_two).unwrap().unwrap();
+    assert_eq!(
+        loaded_thinking.thinking,
+        Some(loom_core::ThinkingLevel::High)
+    );
+    drop(store);
+
+    let connection = Connection::open(&path).unwrap();
+    let version: u32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, DATABASE_SCHEMA_VERSION);
+    drop(connection);
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn schema_status_detects_incompatible_state_and_resets_only_on_request() {
     let path = std::env::temp_dir().join(format!("loom-persistence-{}.db", Uuid::new_v4()));
     assert_eq!(

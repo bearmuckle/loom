@@ -311,6 +311,7 @@ fn project_child_and_agent_messages_are_atomic_ordered_and_request_idempotent() 
         child_name: child_snapshot.name.clone(),
         intent: "Inspect the relevant module".to_owned(),
         model_id: "deterministic/demo".to_owned(),
+        thinking: None,
         context_references: vec![TaskContextReference {
             label: "architecture".to_owned(),
             uri: "docs/architecture.md".to_owned(),
@@ -447,6 +448,7 @@ fn project_child_and_agent_messages_are_atomic_ordered_and_request_idempotent() 
     let task_spec = DelegatedTaskSpec {
         intent: task.intent.clone(),
         model_id: task.model_id.clone(),
+        thinking: None,
         context_references: task.context_references.clone(),
         dependencies: task.dependencies.clone(),
         code_change: task.code_change,
@@ -603,6 +605,7 @@ fn project_cancellation_cascade_intent_is_ordered_idempotent_and_removable() {
         child_name: child_snapshot.name.clone(),
         intent: "Inspect the relevant module".to_owned(),
         model_id: "deterministic/demo".to_owned(),
+        thinking: None,
         context_references: Vec::new(),
         dependencies: Vec::new(),
         code_change: false,
@@ -717,6 +720,7 @@ fn project_task_queries_and_cancellation_cover_lifecycle_paths() {
         child_name: child_snapshot.name.clone(),
         intent: "Inspect the relevant module".to_owned(),
         model_id: "deterministic/demo".to_owned(),
+        thinking: None,
         context_references: vec![TaskContextReference {
             label: "architecture".to_owned(),
             uri: "docs/architecture.md".to_owned(),
@@ -750,6 +754,7 @@ fn project_task_queries_and_cancellation_cover_lifecycle_paths() {
     let spec = DelegatedTaskSpec {
         intent: task.intent.clone(),
         model_id: task.model_id.clone(),
+        thinking: None,
         context_references: task.context_references.clone(),
         dependencies: Vec::new(),
         code_change: false,

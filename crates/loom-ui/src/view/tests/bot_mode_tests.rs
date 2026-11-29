@@ -1790,3 +1790,387 @@ fn model_preferences_ui_supports_up_to_eight_fallbacks_and_rejects_ninth(cx: &mu
         other => panic!("expected SetModelPreference, got {other:?}"),
     }
 }
+
+#[cfg(not(target_family = "wasm"))]
+#[gpui_kit::test]
+fn composer_adopts_intended_model_omits_on_match_and_sends_explicit_on_override(
+    cx: &mut TestAppContext,
+) {
+    use crate::backend_host::{BackendWorker, Job};
+    use loom_core::{RunAttemptId, RunId};
+    use loom_model::{AgentRunSnapshot, AgentRunState, ModelId, ProviderId};
+    use loom_protocol::{RunRequest, RunResponse, ServerEvent, ThinkingLevel};
+
+    fn recv_start_job(requests: &std::sync::mpsc::Receiver<Job>) -> Job {
+        for _ in 0..16 {
+            let job = requests
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("expected StartSessionAgentRun request");
+            if matches!(
+                job.request.request,
+                ClientRequest::Run(RunRequest::StartSessionAgentRun { .. })
+            ) {
+                return job;
+            }
+        }
+        panic!("did not receive a StartSessionAgentRun request");
+    }
+
+    cx.update(gpui_kit::init);
+    let (backend, requests) = BackendWorker::deferred_for_test();
+    let claude = ModelId::for_provider(
+        &ProviderId::new("anthropic"),
+        &ModelId::new("claude-sonnet-4"),
+    );
+    let gpt = ModelId::for_provider(&ProviderId::new("openai"), &ModelId::new("gpt-5"));
+    let claude_init = claude.clone();
+    let gpt_init = gpt.clone();
+
+    let (handle, view) = open_bot_mode_window(cx, move |view| {
+        view.demo_workspace = false;
+        view.backend = backend.clone();
+        view.node_backends.clear();
+        let node_id = view.default_backend_node_id.clone();
+        view.node_backends.insert(node_id.clone(), backend);
+        view.session_node_ids
+            .insert(view.active_session.id, node_id.clone());
+        let catalog = vec![claude_init.clone(), gpt_init.clone()];
+        view.models = catalog.clone();
+        view.model = claude_init.clone();
+        view.node_model_catalogs.insert(node_id.clone(), catalog);
+        view.model_catalog_node_id = Some(node_id.clone());
+        view.node_model_provider_names.insert(
+            node_id,
+            std::collections::BTreeMap::from([
+                (claude_init, "Anthropic".to_owned()),
+                (gpt_init, "OpenAI".to_owned()),
+            ]),
+        );
+        view.active_run_id = None;
+        view.active_run = None;
+    });
+
+    let session_id = view.read_with(cx, |view, _| view.active_session.id);
+
+    // 1. Receiving AgentSessionIntendedModelChanged adopts `gpt` into the composer picker.
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.consume_event(&ServerEvent::AgentSessionIntendedModelChanged {
+                session_id,
+                model: Some(gpt.as_str().to_owned()),
+                thinking: Some(ThinkingLevel::High),
+            });
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.model, gpt);
+            assert_eq!(
+                view.active_session.intended_model.as_deref(),
+                Some(gpt.as_str())
+            );
+            assert_eq!(
+                view.active_session.intended_thinking,
+                Some(ThinkingLevel::High)
+            );
+        });
+
+        // Sending from the composer while the picker still matches intended_model omits
+        // model and thinking so the server consumes (and clears) the stored proposal.
+        view.update(cx, |view, cx| {
+            view.send_composer_text("Run with intended".to_owned(), cx);
+        });
+    })
+    .unwrap();
+
+    let start_intended = recv_start_job(&requests);
+    match &start_intended.request.request {
+        ClientRequest::Run(RunRequest::StartSessionAgentRun {
+            session_id: req_session,
+            model,
+            thinking,
+            ..
+        }) => {
+            assert_eq!(*req_session, session_id);
+            assert_eq!(*model, None);
+            assert_eq!(*thinking, None);
+        }
+        other => panic!("expected StartSessionAgentRun, got {other:?}"),
+    }
+
+    // Complete the run start and verify the UI clears its cached intended_model/thinking.
+    let now = Timestamp::now();
+    start_intended
+        .reply
+        .send(ResponseEnvelope::success(
+            start_intended.request.request_id,
+            ServerResponse::Run(RunResponse::AgentRunStarted(AgentRunSnapshot {
+                id: RunId::new(),
+                session_id,
+                attempt_id: RunAttemptId::new(),
+                control_revision: 0,
+                state: AgentRunState::Executing,
+                task: "Run with intended".to_owned(),
+                jev: None,
+                model: gpt.clone(),
+                thinking: Some(ThinkingLevel::High),
+                started_at: now,
+                updated_at: now,
+                completed_at: None,
+                summary: None,
+                evidence: Vec::new(),
+                approval_policy: None,
+            })),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.active_session.intended_model, None);
+            assert_eq!(view.active_session.intended_thinking, None);
+            assert_eq!(view.model, gpt);
+        });
+
+        // 2. Return to idle, receive another intended model (`gpt`), then change the
+        //    composer picker to `claude`: starting must send explicit `Some(claude)`.
+        view.update(cx, |view, cx| {
+            view.active_run_id = None;
+            view.active_run = None;
+            view.run_state = None;
+            view.consume_event(&ServerEvent::AgentSessionIntendedModelChanged {
+                session_id,
+                model: Some(gpt.as_str().to_owned()),
+                thinking: Some(ThinkingLevel::Medium),
+            });
+            assert_eq!(view.model, gpt);
+            view.select_model(claude.clone(), cx);
+            assert_eq!(view.model, claude);
+            view.send_composer_text("Override with claude".to_owned(), cx);
+        });
+    })
+    .unwrap();
+
+    let start_explicit = recv_start_job(&requests);
+    match &start_explicit.request.request {
+        ClientRequest::Run(RunRequest::StartSessionAgentRun {
+            session_id: req_session,
+            model,
+            thinking,
+            ..
+        }) => {
+            assert_eq!(*req_session, session_id);
+            assert_eq!(model.as_ref(), Some(&claude));
+            assert_eq!(*thinking, None);
+        }
+        other => panic!("expected StartSessionAgentRun, got {other:?}"),
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[gpui_kit::test]
+fn model_pref_preferred_select_flags_duplicate_fallback_immediately_on_both_surfaces(
+    cx: &mut TestAppContext,
+) {
+    use crate::backend_host::BackendWorker;
+    use loom_model::{ModelId, ProviderId};
+    use loom_protocol::{SupervisorAllowlistCatalog, SupervisorPolicy};
+
+    cx.update(gpui_kit::init);
+    let (backend, requests) = BackendWorker::deferred_for_test();
+    let claude = ModelId::for_provider(
+        &ProviderId::new("anthropic"),
+        &ModelId::new("claude-sonnet-4"),
+    );
+    let gpt = ModelId::for_provider(&ProviderId::new("openai"), &ModelId::new("gpt-5"));
+    let claude_init = claude.clone();
+    let gpt_init = gpt.clone();
+
+    let (handle, view) = open_bot_mode_window(cx, move |view| {
+        view.backend = backend.clone();
+        view.node_backends.clear();
+        view.node_backends
+            .insert(view.default_backend_node_id.clone(), backend);
+        view.models = vec![claude_init.clone(), gpt_init.clone()];
+        let node_id = view.default_backend_node_id.clone();
+        view.node_model_provider_names.insert(
+            node_id,
+            std::collections::BTreeMap::from([
+                (claude_init, "Anthropic".to_owned()),
+                (gpt_init, "OpenAI".to_owned()),
+            ]),
+        );
+        view.bot_mode = true;
+        let ws = view.active_session.workspace_id;
+        view.supervisor.apply_policy(
+            SupervisorScope::Workspace(ws),
+            1,
+            true,
+            SupervisorPolicy::default(),
+            SupervisorAllowlistCatalog::current(),
+        );
+    });
+
+    for surface in [
+        SupervisorSettingsSurface::BotMode,
+        SupervisorSettingsSurface::Settings,
+    ] {
+        let claude = claude.clone();
+        let gpt = gpt.clone();
+        let (kind_input, preferred_select, gpt_label, claude_label) = cx
+            .update_window(handle.into(), |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.supervisor.model_pref_error = None;
+                    match surface {
+                        SupervisorSettingsSurface::BotMode => {
+                            view.bot_mode = true;
+                            view.close_covering_surface();
+                        }
+                        SupervisorSettingsSurface::Settings => {
+                            view.bot_mode = false;
+                            view.show_surface(CoveringSurface::Settings(
+                                SettingsSection::Supervisor,
+                            ));
+                        }
+                    }
+                    cx.notify();
+                });
+                window.render_frame(cx);
+                view.update(cx, |view, cx| match surface {
+                    SupervisorSettingsSurface::BotMode => {
+                        view.bot_mode_scroll_handle
+                            .set_offset(gpui_kit::point(px(0.), px(-760.)));
+                        cx.notify();
+                    }
+                    SupervisorSettingsSurface::Settings => {
+                        view.settings_scroll_handle
+                            .set_offset(gpui_kit::point(px(0.), px(-650.)));
+                        cx.notify();
+                    }
+                });
+                window.render_frame(cx);
+                window.render_frame(cx);
+
+                let (kind_input, preferred_select, gpt_label, claude_label) =
+                    view.read_with(cx, |view, _| {
+                        let inputs = view.supervisor_inputs(surface);
+                        let gpt_label = inputs
+                            .model_pref_model_choices
+                            .iter()
+                            .find_map(|(label, id)| (*id == gpt).then(|| label.clone()))
+                            .expect("gpt choice label");
+                        let claude_label = inputs
+                            .model_pref_model_choices
+                            .iter()
+                            .find_map(|(label, id)| (*id == claude).then(|| label.clone()))
+                            .expect("claude choice label");
+                        (
+                            inputs.model_pref_kind.clone().expect("kind input"),
+                            inputs
+                                .model_pref_model_select
+                                .clone()
+                                .expect("preferred model select"),
+                            gpt_label,
+                            claude_label,
+                        )
+                    });
+
+                // Stage `gpt` as a fallback while preferred is `claude`.
+                kind_input.update(cx, |state, cx| {
+                    state.set_value("review", window, cx);
+                });
+                view.update(cx, |view, cx| {
+                    let inputs = view.supervisor_inputs_mut(surface);
+                    inputs.model_pref_selected_model = Some(claude.clone());
+                    inputs.model_pref_fallbacks.clear();
+                    inputs.model_pref_selected_fallback = Some(gpt.clone());
+                    view.add_supervisor_model_pref_fallback(surface, cx);
+                });
+                window.render_frame(cx);
+                assert_eq!(
+                    view.read_with(cx, |view, _| view.supervisor.model_pref_error.clone()),
+                    None
+                );
+                (kind_input, preferred_select, gpt_label, claude_label)
+            })
+            .unwrap();
+        let _ = kind_input;
+
+        // Change preferred-model dropdown to `gpt` (matching staged fallback) WITHOUT clicking Save.
+        preferred_select.update(cx, |_, cx| {
+            cx.emit(SelectEvent::Confirm(Some(gpt_label.clone())));
+        });
+        cx.run_until_parked();
+
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                view.read_with(cx, |view, _| view.supervisor.model_pref_error.clone())
+                    .is_some_and(|e| e.contains("duplicates the preferred model")),
+                "expected immediate duplicate-preferred error on select for {surface:?}"
+            );
+
+            // Clicking Save anyway must still reject fail-closed without sending a request.
+            view.update(cx, |view, cx| {
+                view.save_supervisor_model_preference(surface, cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                view.read_with(cx, |view, _| view.supervisor.model_pref_error.clone())
+                    .is_some_and(|e| e.contains("duplicates the preferred model"))
+            );
+        })
+        .unwrap();
+
+        // Changing preferred back to `claude` clears the error.
+        preferred_select.update(cx, |_, cx| {
+            cx.emit(SelectEvent::Confirm(Some(claude_label)));
+        });
+        cx.run_until_parked();
+
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                view.read_with(cx, |view, _| view.supervisor.model_pref_error.clone()),
+                None
+            );
+
+            // Also flag when preferred matches the pending (unstaged) fallback picker selection.
+            view.update(cx, |view, cx| {
+                let inputs = view.supervisor_inputs_mut(surface);
+                inputs.model_pref_fallbacks.clear();
+                inputs.model_pref_selected_fallback = Some(gpt.clone());
+                cx.notify();
+            });
+        })
+        .unwrap();
+
+        preferred_select.update(cx, |_, cx| {
+            cx.emit(SelectEvent::Confirm(Some(gpt_label)));
+        });
+        cx.run_until_parked();
+
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                view.read_with(cx, |view, _| view.supervisor.model_pref_error.clone())
+                    .is_some_and(|e| e.contains("duplicates the preferred model")),
+                "expected immediate duplicate-preferred error against pending fallback for {surface:?}"
+            );
+        })
+        .unwrap();
+    }
+
+    // Drain any background non-SetModelPreference requests and verify NO SetModelPreference was sent.
+    while let Ok(job) = requests.try_recv() {
+        assert!(
+            !matches!(
+                job.request.request,
+                ClientRequest::Supervisor(SupervisorRequest::SetModelPreference { .. })
+            ),
+            "duplicate preferred/fallback must never submit SetModelPreference"
+        );
+    }
+}

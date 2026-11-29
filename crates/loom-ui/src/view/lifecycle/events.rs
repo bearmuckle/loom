@@ -323,18 +323,7 @@ impl LoomView {
                 model,
                 thinking,
             } => {
-                if let Some(session) = self
-                    .sessions
-                    .iter_mut()
-                    .find(|session| session.id == *session_id)
-                {
-                    session.intended_model = model.clone();
-                    session.intended_thinking = *thinking;
-                }
-                if self.active_session.id == *session_id {
-                    self.active_session.intended_model = model.clone();
-                    self.active_session.intended_thinking = *thinking;
-                }
+                self.apply_session_intended_model(*session_id, model.clone(), *thinking);
             }
             ServerEvent::AgentSessionRenamed {
                 session_id,
@@ -502,10 +491,7 @@ impl LoomView {
                     thinking,
                 } => {
                     if !stale_for_active {
-                        self.update_workspace_session(session_id, &|session| {
-                            session.intended_model = model.clone();
-                            session.intended_thinking = thinking;
-                        });
+                        self.apply_session_intended_model(session_id, model, thinking);
                     }
                 }
                 ServerEvent::AgentSessionGoalChanged { session_id, goal } => {
@@ -597,6 +583,34 @@ impl LoomView {
     /// Reading the catalog and reading the open session are two copies of the
     /// same session, so an event has to reach both or the sidebar row and the
     /// open pane would disagree. Returns whether anything changed.
+    /// Applies a session's stored next-run model and thinking level to the
+    /// session snapshots and, when a non-empty intended model is set for an
+    /// idle session, adopts it into the composer picker so the user sees what
+    /// the next run will use.
+    pub(crate) fn apply_session_intended_model(
+        &mut self,
+        session_id: AgentSessionId,
+        model: Option<String>,
+        thinking: Option<loom_protocol::ThinkingLevel>,
+    ) {
+        self.update_workspace_session(session_id, &|session| {
+            session.intended_model = model.clone();
+            session.intended_thinking = thinking;
+        });
+        if let Some(intended) = model
+            .as_deref()
+            .map(str::trim)
+            .filter(|intended| !intended.is_empty())
+        {
+            let intended_id = ModelId::new(intended.to_owned());
+            let adopted = resolve_model_choice(&self.models, &intended_id).unwrap_or(intended_id);
+            self.session_models.insert(session_id, adopted.clone());
+            if self.active_session.id == session_id && self.active_run_id.is_none() {
+                self.model = adopted;
+            }
+        }
+    }
+
     pub(crate) fn update_workspace_session(
         &mut self,
         session_id: AgentSessionId,

@@ -18,6 +18,7 @@ fn delegate(
             DelegatedTaskSpec {
                 intent: format!("bounded work for {child_name}"),
                 model_id: "deterministic/demo".to_owned(),
+                thinking: None,
                 context_references: Vec::new(),
                 dependencies: Vec::new(),
                 code_change: false,

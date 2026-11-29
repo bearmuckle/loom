@@ -1311,6 +1311,7 @@ impl ProjectAgentTools {
         // workspace scope) only after explicit model and project child-model
         // policy kind/default, before falling back to the parent model.
         let mut effective_model_id = choice.model_id.clone();
+        let mut effective_thinking: Option<loom_core::ThinkingLevel> = None;
         let mut pending_supervisor_model_decision: Option<(
             loom_core::WorkspaceId,
             loom_supervisor::SupervisorScope,
@@ -1377,8 +1378,11 @@ impl ProjectAgentTools {
                         .next()
                 {
                     match &action {
-                        loom_supervisor::Action::ApplyModel { model_id, .. } => {
+                        loom_supervisor::Action::ApplyModel {
+                            model_id, thinking, ..
+                        } => {
                             effective_model_id = model_id.clone();
+                            effective_thinking = *thinking;
                             pending_supervisor_model_decision = Some((
                                 workspace_id,
                                 stored.scope,
@@ -1493,6 +1497,7 @@ impl ProjectAgentTools {
         let spec = DelegatedTaskSpec {
             intent,
             model_id: effective_model_id,
+            thinking: effective_thinking,
             context_references: arguments.context_references,
             dependencies: arguments.dependencies,
             code_change,
@@ -2654,6 +2659,7 @@ mod tests {
             child_name: "child".to_owned(),
             intent: "do the work".to_owned(),
             model_id: "deterministic/demo".to_owned(),
+            thinking: None,
             context_references: Vec::new(),
             dependencies: Vec::new(),
             code_change: false,

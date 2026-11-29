@@ -227,6 +227,7 @@ fn project_child_worktree_can_be_reviewed_fast_forwarded_and_cleaned_up() {
         child_name: child_snapshot.name.clone(),
         intent: "Make a committed code change".to_owned(),
         model_id: "deterministic/demo".to_owned(),
+        thinking: None,
         context_references: Vec::new(),
         dependencies: Vec::new(),
         code_change: true,
@@ -1764,6 +1765,7 @@ fn nested_code_child_worktree_integrates_through_parent_to_root() {
             loom_core::DelegatedTaskSpec {
                 intent: "Integrate a reviewed nested code change.".to_owned(),
                 model_id: model_id.as_str().to_owned(),
+                thinking: None,
                 context_references: vec![],
                 dependencies: vec![],
                 code_change: true,
@@ -1824,6 +1826,7 @@ fn nested_code_child_worktree_integrates_through_parent_to_root() {
             loom_core::DelegatedTaskSpec {
                 intent: "Commit the nested result for integration.".to_owned(),
                 model_id: model_id.as_str().to_owned(),
+                thinking: None,
                 context_references: vec![],
                 dependencies: vec![],
                 code_change: true,
@@ -2140,6 +2143,7 @@ fn read_only_child_receives_an_isolated_checkout() {
             loom_core::DelegatedTaskSpec {
                 intent: "Read the README and summarize it.".to_owned(),
                 model_id: "deterministic/demo".to_owned(),
+                thinking: None,
                 context_references: vec![],
                 dependencies: vec![],
                 code_change: false,
@@ -2311,6 +2315,7 @@ fn a_provider_failed_code_child_resumes_and_its_work_is_landed() {
             loom_core::DelegatedTaskSpec {
                 intent: "Write the change and commit it.".to_owned(),
                 model_id: model_id.as_str().to_owned(),
+                thinking: None,
                 context_references: vec![],
                 dependencies: vec![],
                 code_change: true,

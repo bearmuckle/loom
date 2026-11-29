@@ -396,6 +396,7 @@ impl InProcessConnection {
             child_name: child_name.clone(),
             intent: spec.intent,
             model_id: model_id.as_str().to_owned(),
+            thinking: spec.thinking,
             context_references: spec.context_references,
             dependencies: spec.dependencies,
             code_change: spec.code_change,

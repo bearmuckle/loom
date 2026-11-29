@@ -16,9 +16,9 @@ pub(crate) fn insert_delegated_task(
         .execute(
             "INSERT INTO delegated_tasks(
                 task_id, request_id, request_fingerprint, project_id, requester_session_id, target_session_id,
-                child_name, intent, model_id, code_change, permissions,
+                child_name, intent, model_id, thinking, code_change, permissions,
                 status, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 task.task_id.as_uuid().as_bytes().as_slice(),
                 request_id.as_uuid().as_bytes().as_slice(),
@@ -29,6 +29,7 @@ pub(crate) fn insert_delegated_task(
                 task.child_name,
                 task.intent,
                 task.model_id,
+                task.thinking.map(thinking_level_name),
                 i64::from(task.code_change),
                 permissions,
                 delegated_task_status_name(task.status),
@@ -963,7 +964,8 @@ pub(crate) fn load_delegated_task(
     let row = connection
         .query_row(
             "SELECT task_id, project_id, requester_session_id, target_session_id, child_name,
-                    intent, model_id, code_change, permissions, status, created_at, updated_at
+                    intent, model_id, thinking, code_change, permissions, status, created_at,
+                    updated_at
              FROM delegated_tasks WHERE task_id=?1",
             [task_id.as_bytes().as_slice()],
             |row| {
@@ -975,11 +977,12 @@ pub(crate) fn load_delegated_task(
                     row.get::<_, String>(4)?,
                     row.get::<_, String>(5)?,
                     row.get::<_, String>(6)?,
-                    row.get::<_, i64>(7)?,
-                    row.get::<_, String>(8)?,
+                    row.get::<_, Option<String>>(7)?,
+                    row.get::<_, i64>(8)?,
                     row.get::<_, String>(9)?,
-                    row.get::<_, i64>(10)?,
+                    row.get::<_, String>(10)?,
                     row.get::<_, i64>(11)?,
+                    row.get::<_, i64>(12)?,
                 ))
             },
         )
@@ -995,6 +998,7 @@ pub(crate) fn load_delegated_task(
         child_name,
         intent,
         model_id,
+        thinking,
         code_change,
         permissions,
         status,
@@ -1004,6 +1008,7 @@ pub(crate) fn load_delegated_task(
     else {
         return Ok(None);
     };
+    let thinking = thinking.as_deref().map(parse_thinking_level).transpose()?;
     let permissions: ProjectAgentPermissions =
         decode_json(&permissions, "delegated task permissions")?;
     let task_id = TaskId::from_uuid(decode_uuid(&task_id, "delegated task id")?);
@@ -1069,6 +1074,7 @@ pub(crate) fn load_delegated_task(
         child_name,
         intent,
         model_id,
+        thinking,
         context_references,
         dependencies,
         code_change: code_change != 0,
@@ -1087,6 +1093,7 @@ pub(crate) fn delegated_task_request_fingerprint(task: &DelegatedTaskRecord) -> 
         &DelegatedTaskSpec {
             intent: task.intent.clone(),
             model_id: task.model_id.clone(),
+            thinking: task.thinking,
             context_references: task.context_references.clone(),
             dependencies: task.dependencies.clone(),
             code_change: task.code_change,
@@ -1104,9 +1111,24 @@ pub(crate) fn delegated_task_spec_fingerprint(
 ) -> Result<Vec<u8>> {
     // Preserve the pre-v48 fingerprint for permission-free tasks so retries of
     // requests created by older servers remain idempotent after migration. A
-    // declared file scope is part of the request only when one is declared, so
-    // a retry that adds or drops it is not mistaken for the same request.
-    let payload = if spec.scope.is_some() {
+    // declared file scope or thinking level is part of the request only when
+    // set, so a retry that adds or drops it is not mistaken for the same
+    // request while older requests without thinking keep their fingerprint.
+    let payload = if let Some(thinking) = spec.thinking {
+        serde_json::to_vec(&(
+            project_id,
+            requester_session_id,
+            child_name,
+            &spec.intent,
+            &spec.model_id,
+            thinking,
+            &spec.context_references,
+            &spec.dependencies,
+            spec.code_change,
+            spec.permissions,
+            &spec.scope,
+        ))
+    } else if spec.scope.is_some() {
         serde_json::to_vec(&(
             project_id,
             requester_session_id,

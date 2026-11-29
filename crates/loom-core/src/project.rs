@@ -1,6 +1,6 @@
 use crate::{
     AgentMessageId, AgentSessionId, AgentSessionState, EventSequence, ProjectId,
-    ProjectManagerWaitId, RunAttemptId, RunId, TaskId, Timestamp, ToolCallId,
+    ProjectManagerWaitId, RunAttemptId, RunId, TaskId, ThinkingLevel, Timestamp, ToolCallId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -75,6 +75,10 @@ pub struct DelegatedTaskSpec {
     /// Provider model selected for this child; persisted so retries and restart
     /// recovery use the same model.
     pub model_id: String,
+    /// Optional provider thinking/reasoning effort level selected for this
+    /// child; persisted so retries and restart recovery use the same setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ThinkingLevel>,
     pub context_references: Vec<TaskContextReference>,
     pub dependencies: Vec<TaskId>,
     pub code_change: bool,
@@ -110,6 +114,9 @@ pub struct DelegatedTaskRecord {
     pub child_name: String,
     pub intent: String,
     pub model_id: String,
+    /// Optional provider thinking/reasoning effort level for this child task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ThinkingLevel>,
     pub context_references: Vec<TaskContextReference>,
     pub dependencies: Vec<TaskId>,
     pub code_change: bool,
@@ -756,6 +763,7 @@ mod tests {
         let spec = DelegatedTaskSpec {
             intent: "Review migration".into(),
             model_id: "provider/review-model".into(),
+            thinking: None,
             context_references: vec![TaskContextReference {
                 label: "Design".into(),
                 uri: "docs/design.md".into(),
@@ -784,6 +792,7 @@ mod tests {
             child_name: "reviewer".into(),
             intent: spec.intent.clone(),
             model_id: spec.model_id.clone(),
+            thinking: None,
             context_references: spec.context_references.clone(),
             dependencies: spec.dependencies.clone(),
             code_change: spec.code_change,
@@ -827,11 +836,38 @@ mod tests {
             "code_change": false
         });
         let legacy_spec: DelegatedTaskSpec = serde_json::from_value(legacy_spec).unwrap();
+        assert_eq!(legacy_spec.thinking, None);
         assert_eq!(legacy_spec.permissions, ProjectAgentPermissions::default());
         assert_eq!(
             legacy_spec.scope, None,
             "a task written before scopes existed declares none"
         );
+
+        let legacy_record = serde_json::json!({
+            "task_id": task_id,
+            "project_id": project_id,
+            "requester_session_id": requester,
+            "target_session_id": target,
+            "child_name": "legacy-worker",
+            "intent": "Legacy task",
+            "model_id": "provider/review-model",
+            "context_references": [],
+            "dependencies": [],
+            "code_change": false,
+            "status": "queued",
+            "created_at": Timestamp::now(),
+            "updated_at": Timestamp::now()
+        });
+        let legacy_record: DelegatedTaskRecord = serde_json::from_value(legacy_record).unwrap();
+        assert_eq!(legacy_record.thinking, None);
+        let serialized_without_thinking = serde_json::to_value(&legacy_record).unwrap();
+        assert!(serialized_without_thinking.get("thinking").is_none());
+
+        let mut with_thinking = legacy_record;
+        with_thinking.thinking = Some(crate::ThinkingLevel::High);
+        let round_tripped: DelegatedTaskRecord =
+            serde_json::from_value(serde_json::to_value(&with_thinking).unwrap()).unwrap();
+        assert_eq!(round_tripped.thinking, Some(crate::ThinkingLevel::High));
     }
 
     #[test]

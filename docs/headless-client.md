@@ -56,7 +56,7 @@ error invalid_request could not read the token file \
 | `get <session-id> [--metadata]` | One session snapshot, or that snapshot with its active run metadata. |
 | `events --session <id> [--after <seq>] [--cursor-file <path>] [--follow] [--timeout <seconds>] [--format text\|jsonl] [--max-bytes <n>]` | Session events, followed until the run completes or the caller interrupts; `--timeout` bounds the follow and exits `4` when it elapses. |
 | `peek --session <id> [--lines <n>] [--format text\|jsonl] [--max-bytes <n>]` | The tail of the session's current output with a time on every line; 200 lines by default. |
-| `run --workspace <id> (--task <text> \| --task-file <path>) [--name <name>] [--model <id>] [--repo <source> [--revision <rev>] [--path <path>]] [--as-directory <path>] [--approval-policy default\|auto] [--request-id <uuid>] [--new] [--project <session-id>] [--child-model <id>] [--child-model-for <kind>=<id>]...` | Reuse or create the session named `--name`, attach the inputs, and start one run. `--new` always creates a session. `--project` makes it a sub project of that project root. Without `--model` the first credentialed provider's default model is started. `--child-model` and `--child-model-for` store the models delegated children use before the run starts. |
+| `run --workspace <id> (--task <text> \| --task-file <path>) [--name <name>] [--model <id>] [--repo <source> [--revision <rev>] [--path <path>]] [--as-directory <path>] [--approval-policy default\|auto] [--request-id <uuid>] [--new] [--project <session-id>] [--child-model <id>] [--child-model-for <kind>=<id>]...` | Reuse or create the session named `--name`, attach the inputs, and start one run. `--new` always creates a session. `--project` makes it a sub project of that project root. Without `--model`, reusing a session with a stored next-run `intended_model` consumes it (omitting `model` on start); otherwise the first credentialed provider's default model is started. `--child-model` and `--child-model-for` store the models delegated children use before the run starts. |
 | `send --run <id> --text <text>` | Follow-up direction to the active run. |
 | `answer --run <id> --text <text>` | Answer the question the run is waiting on. |
 | `approve --run <id> --tool-call <id>` | Approve the tool call that blocked the run. |
@@ -1399,7 +1399,10 @@ Protocol notes for headless clients driving supervisor proposals and runs:
   explicit non-empty `model` always wins, while omitting `model` consumes the session's
   stored `intended_model` (and `intended_thinking` unless overridden) and clears both once
   the run starts. Omitting `model` when the session has no stored `intended_model` fails
-  with `ErrorCode::InvalidRequest`.
+  with `ErrorCode::InvalidRequest`. When `loom-cli run` is invoked without `--model`
+  against an existing session that has a pending `intended_model`, it omits `model` and
+  `thinking` so the worker consumes them instead of overriding them with a client-picked
+  default; passing `--model` always overrides.
 
 See [`docs/supervisor.md`](supervisor.md) for the full supervisor policy schema,
 safety invariants, and protocol reference.

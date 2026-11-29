@@ -339,6 +339,7 @@ fn a_delegated_child_session_is_never_auto_titled() {
             loom_core::DelegatedTaskSpec {
                 intent: "Do one bounded piece of work and stop.".to_owned(),
                 model_id: fixture.model_id.as_str().to_owned(),
+                thinking: None,
                 context_references: Vec::new(),
                 dependencies: Vec::new(),
                 code_change: false,

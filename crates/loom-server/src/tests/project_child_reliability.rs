@@ -102,6 +102,7 @@ fn child_creation_recovers_a_stranded_cancellation_cascade() {
             loom_core::DelegatedTaskSpec {
                 intent: "Hold a run while the cancellation intent is stranded.".to_owned(),
                 model_id: model_id.as_str().to_owned(),
+                thinking: None,
                 context_references: vec![],
                 dependencies: vec![],
                 code_change: false,
@@ -153,6 +154,7 @@ fn child_creation_recovers_a_stranded_cancellation_cascade() {
             loom_core::DelegatedTaskSpec {
                 intent: "Confirm delegation is no longer paused.".to_owned(),
                 model_id: model_id.as_str().to_owned(),
+                thinking: None,
                 context_references: vec![],
                 dependencies: vec![],
                 code_change: false,
@@ -237,6 +239,7 @@ fn code_delegation_spec() -> loom_core::DelegatedTaskSpec {
     loom_core::DelegatedTaskSpec {
         intent: "Change code".to_owned(),
         model_id: "deterministic/demo".to_owned(),
+        thinking: None,
         context_references: vec![],
         dependencies: vec![],
         code_change: true,
@@ -487,6 +490,7 @@ fn failed_child_reports_its_reason_to_the_manager() {
             loom_core::DelegatedTaskSpec {
                 intent: "Fail fast so the manager can see why.".to_owned(),
                 model_id: model_id.as_str().to_owned(),
+                thinking: None,
                 context_references: vec![],
                 dependencies: vec![],
                 code_change: false,

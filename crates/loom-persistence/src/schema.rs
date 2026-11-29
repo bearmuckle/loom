@@ -795,6 +795,10 @@ CREATE TABLE IF NOT EXISTS delegated_tasks (
     child_name TEXT NOT NULL CHECK(length(trim(child_name)) > 0),
     intent TEXT NOT NULL CHECK(length(trim(intent)) > 0),
     model_id TEXT NOT NULL CHECK(length(trim(model_id)) > 0),
+    thinking TEXT CHECK(
+        thinking IS NULL
+        OR thinking IN ('off', 'low', 'medium', 'high', 'max')
+    ),
     code_change INTEGER NOT NULL CHECK(code_change IN (0, 1)),
     -- One versioned JSON payload holds the child's independent grants.
     permissions TEXT NOT NULL DEFAULT '{}'
@@ -1597,6 +1601,27 @@ fn migrate_schema_transaction(connection: &Connection, from_version: u32) -> Res
                         })?;
                 }
                 version = 25;
+            }
+            // v26 adds optional `thinking` on `delegated_tasks`. Older rows
+            // read as `NULL` (`None`).
+            25 => {
+                if migration_table_exists(&transaction, "delegated_tasks")?
+                    && !migration_column_exists(&transaction, "delegated_tasks", "thinking")?
+                {
+                    transaction
+                        .execute_batch(
+                            "ALTER TABLE delegated_tasks ADD COLUMN thinking TEXT
+                                 CHECK(thinking IS NULL
+                                     OR thinking IN ('off', 'low', 'medium', 'high', 'max'));",
+                        )
+                        .map_err(|error| {
+                            persistence_error(
+                                format!("could not migrate persistence schema to v26: {error}"),
+                                true,
+                            )
+                        })?;
+                }
+                version = 26;
             }
             other => return Err(unsupported_database_error(other)),
         }

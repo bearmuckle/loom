@@ -846,6 +846,7 @@ fn project_events_carry_the_identity_of_each_record() {
         child_name: "child-a".to_owned(),
         intent: "Do the delegated work".to_owned(),
         model_id: "deterministic/demo".to_owned(),
+        thinking: None,
         context_references: vec![],
         dependencies: vec![],
         code_change: false,
@@ -7485,6 +7486,7 @@ fn fake_task(
         child_name: name.to_owned(),
         intent: "review the change".to_owned(),
         model_id: "deterministic/demo".to_owned(),
+        thinking: None,
         context_references: Vec::new(),
         dependencies: Vec::new(),
         code_change: true,
@@ -10341,6 +10343,7 @@ fn synthetic_project() -> SyntheticProject {
             child_name: "child".to_owned(),
             intent: intent.to_owned(),
             model_id: "deterministic/demo".to_owned(),
+            thinking: None,
             context_references: Vec::new(),
             dependencies,
             code_change: false,
@@ -14703,4 +14706,266 @@ fn supervisor_policy_get_set_and_decisions_json_match_pinned_snapshots() {
     assert_eq!(resolved.code, exit::OK, "stderr: {}", resolved.stderr);
     let resolved_json = json_envelope(&resolved);
     assert_eq!(resolved_json["data"]["proposal"]["status"], "accepted");
+}
+
+#[test]
+fn run_omits_model_when_reusing_session_with_intended_model_and_explicit_flag_wins() {
+    use loom_model::ProviderId;
+    use loom_protocol::{
+        SupervisorAction, SupervisorDecisionOutcome, SupervisorDecisionRecord, SupervisorRequest,
+        SupervisorScope, ThinkingLevel,
+    };
+
+    // Register a credentialed provider whose default is `deepseek/deepseek-test`,
+    // alongside built-in `deterministic/demo` so we can distinguish the client's
+    // provider default from the session's stored `intended_model`.
+    let (fixture, directory) = persistent_fixture("run-intended-model");
+    let workspace = fixture.workspace.id.to_string();
+    fixture
+        .backend
+        .provider_registry()
+        .register(loom_providers::ProviderConfig::deepseek("deepseek-test"))
+        .unwrap();
+
+    // Give deepseek a credential so `ListProviders` would pick `deepseek/deepseek-test`
+    // if `run` tried to invent a default.
+    let key_file = directory.join("deepseek.key");
+    std::fs::write(&key_file, "test-secret-not-printed\n").unwrap();
+    {
+        let mut client = InProcessClient::new(&fixture.backend);
+        let stored = run(
+            &mut client,
+            &[
+                "providers",
+                "set-key",
+                "--provider",
+                "deepseek",
+                "--key-file",
+                key_file.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(stored.code, exit::OK, "{}", stored.stderr);
+    }
+
+    let admin = fixture.backend.connect();
+    admin
+        .request(RequestEnvelope::new(ClientRequest::Control(
+            ControlRequest::Negotiate {
+                client_version: CURRENT_PROTOCOL_VERSION,
+                capabilities: CapabilitySet::new([
+                    Capability::JsonProtocol,
+                    Capability::ConfigureSupervisor,
+                    Capability::ReadSupervisorDecisions,
+                ]),
+            },
+        )))
+        .result
+        .unwrap();
+
+    let create_idle_with_intended = |name: &str, intended: &str| -> AgentSessionId {
+        let ServerResponse::Session(SessionResponse::AgentSessionCreated(session)) = fixture
+            .control
+            .request(RequestEnvelope::new(ClientRequest::Workspace(
+                WorkspaceRequest::CreateAgentSessionInWorkspace {
+                    workspace_id: fixture.workspace.id,
+                    name: name.to_owned(),
+                },
+            )))
+            .result
+            .unwrap()
+        else {
+            panic!("expected AgentSessionCreated");
+        };
+        let scope = SupervisorScope::Workspace(fixture.workspace.id);
+        let decision_id = loom_core::SupervisorDecisionId::new();
+        admin
+            .request(RequestEnvelope::new(ClientRequest::Supervisor(
+                SupervisorRequest::RecordDecision {
+                    decision: Box::new(SupervisorDecisionRecord {
+                        id: decision_id,
+                        scope,
+                        workspace_id: fixture.workspace.id,
+                        project_id: None,
+                        session_id: Some(session.id),
+                        run_id: None,
+                        tool_call_id: None,
+                        policy_version: 1,
+                        action: SupervisorAction::ProposeModel {
+                            session_id: session.id,
+                            kind: "default".to_owned(),
+                            model_id: intended.to_owned(),
+                            thinking: Some(ThinkingLevel::High),
+                            reason: "use stored intended model".to_owned(),
+                        },
+                        outcome: SupervisorDecisionOutcome::Recorded,
+                        dedupe_key: None,
+                        created_at: Timestamp::now(),
+                    }),
+                },
+            )))
+            .result
+            .unwrap();
+        let mut cli = InProcessClient::new(&fixture.backend);
+        let listed = run(
+            &mut cli,
+            &[
+                "supervisor",
+                "decisions",
+                "--workspace",
+                &workspace,
+                "--json",
+            ],
+        );
+        assert_eq!(listed.code, exit::OK, "{}", listed.stderr);
+        let proposal_id = json_envelope(&listed)["data"]["proposals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| {
+                p["session_id"].as_str() == Some(session.id.to_string().as_str())
+                    && p["status"].as_str() == Some("pending")
+            })
+            .expect("pending proposal for session")["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let resolved = run(
+            &mut cli,
+            &["supervisor", "resolve", &proposal_id, "--accept", "--json"],
+        );
+        assert_eq!(resolved.code, exit::OK, "{}", resolved.stderr);
+        session.id
+    };
+
+    // 1. Reusing an existing idle session with `intended_model` WITHOUT `--model`:
+    //    `run` must omit `model` and `thinking` (and skip `ListProviders`) so the server
+    //    consumes the stored `intended_model` + `intended_thinking` and clears them.
+    let session_consume = create_idle_with_intended("intended-reuse", "deterministic/demo");
+    type StartSelection = (Option<ModelId>, Option<ThinkingLevel>);
+    let seen_starts: Rc<RefCell<Vec<StartSelection>>> = Rc::new(RefCell::new(Vec::new()));
+    let saw_providers = Rc::new(Cell::new(false));
+    let hook_starts = Rc::clone(&seen_starts);
+    let hook_providers = Rc::clone(&saw_providers);
+    let mut client =
+        Wrapped::new(InProcessClient::new(&fixture.backend)).before(
+            move |envelope| match &envelope.request {
+                ClientRequest::Run(RunRequest::StartSessionAgentRunWithOptions {
+                    model,
+                    thinking,
+                    ..
+                }) => {
+                    hook_starts.borrow_mut().push((model.clone(), *thinking));
+                }
+                ClientRequest::Provider(_) => hook_providers.set(true),
+                _ => {}
+            },
+        );
+    let started = run(
+        &mut client,
+        &[
+            "run",
+            "--workspace",
+            &workspace,
+            "--name",
+            "intended-reuse",
+            "--task",
+            "consume intended",
+            "--json",
+        ],
+    );
+    assert_eq!(started.code, exit::OK, "{}", started.stderr);
+    assert!(
+        !saw_providers.get(),
+        "run reusing a session with intended_model must not invent a default from ListProviders"
+    );
+    assert_eq!(
+        seen_starts.borrow().as_slice(),
+        &[(None, None)],
+        "run without --model on a session with intended_model must omit model and thinking"
+    );
+    let started_json = json_envelope(&started);
+    let started_run_id: RunId = started_json["data"]["run"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let consumed_run = run_snapshot(&fixture.control, started_run_id);
+    assert_eq!(consumed_run.model, ModelId::new("deterministic/demo"));
+    assert_eq!(consumed_run.thinking, Some(ThinkingLevel::High));
+    let ServerResponse::Session(SessionResponse::AgentSession(after_consume)) = fixture
+        .control
+        .request(RequestEnvelope::new(ClientRequest::Session(
+            SessionRequest::GetAgentSession {
+                session_id: session_consume,
+            },
+        )))
+        .result
+        .unwrap()
+    else {
+        panic!("expected AgentSession");
+    };
+    assert_eq!(after_consume.intended_model, None);
+    assert_eq!(after_consume.intended_thinking, None);
+    drop(client);
+
+    // 2. Explicit `--model` ALWAYS wins even when the session has an `intended_model`.
+    let deepseek_model =
+        ModelId::for_provider(&ProviderId::new("deepseek"), &ModelId::new("deepseek-test"));
+    let session_override = create_idle_with_intended("intended-override", deepseek_model.as_str());
+    let seen_explicit: Rc<RefCell<Vec<Option<ModelId>>>> = Rc::new(RefCell::new(Vec::new()));
+    let hook_explicit = Rc::clone(&seen_explicit);
+    let mut explicit_client =
+        Wrapped::new(InProcessClient::new(&fixture.backend)).before(move |envelope| {
+            if let ClientRequest::Run(RunRequest::StartSessionAgentRunWithOptions {
+                model, ..
+            }) = &envelope.request
+            {
+                hook_explicit.borrow_mut().push(model.clone());
+            }
+        });
+    let explicit_out = run(
+        &mut explicit_client,
+        &[
+            "run",
+            "--workspace",
+            &workspace,
+            "--name",
+            "intended-override",
+            "--model",
+            "deterministic/demo",
+            "--task",
+            "explicit override",
+            "--json",
+        ],
+    );
+    assert_eq!(explicit_out.code, exit::OK, "{}", explicit_out.stderr);
+    assert_eq!(
+        seen_explicit.borrow().as_slice(),
+        &[Some(ModelId::new("deterministic/demo"))]
+    );
+    let explicit_run_id: RunId = json_envelope(&explicit_out)["data"]["run"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let override_run = run_snapshot(&fixture.control, explicit_run_id);
+    assert_eq!(override_run.model, ModelId::new("deterministic/demo"));
+    assert_eq!(override_run.thinking, None);
+    let ServerResponse::Session(SessionResponse::AgentSession(after_override)) = fixture
+        .control
+        .request(RequestEnvelope::new(ClientRequest::Session(
+            SessionRequest::GetAgentSession {
+                session_id: session_override,
+            },
+        )))
+        .result
+        .unwrap()
+    else {
+        panic!("expected AgentSession");
+    };
+    assert_eq!(after_override.intended_model, None);
+    assert_eq!(after_override.intended_thinking, None);
+    drop(explicit_client);
+
+    close_persistent_fixture(fixture, directory);
 }
