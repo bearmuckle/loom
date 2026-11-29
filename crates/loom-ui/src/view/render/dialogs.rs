@@ -2354,6 +2354,7 @@ impl LoomView {
                                 input,
                                 KitInput::new(input)
                                     .id(format!("provider-api-key-input-{}", provider.id.as_str()))
+                                    .content_type(InputContentType::Password)
                                     .small(),
                             )
                             .flex_1()
