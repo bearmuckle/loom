@@ -1,6 +1,6 @@
 use super::*;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ScrollDelta, TestAppContext, point, px, size};
+use gpui_kit::{Role, ScrollDelta, TestAppContext, point, px, size};
 
 #[test]
 fn model_choice_labels_preserve_overlapping_provider_models_and_fallbacks() {
@@ -690,6 +690,76 @@ fn an_api_key_can_be_removed_from_its_provider_card(cx: &mut TestAppContext) {
                 .unwrap();
             assert!(provider.credential_id.is_none());
         });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn provider_api_key_input_masks_secret_as_password_field(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let provider_id = loom_model::ProviderId::new("openai");
+    let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        view.show_surface(CoveringSurface::Settings(SettingsSection::Providers));
+        view.providers = vec![ProviderSummary {
+            id: provider_id.clone(),
+            kind: ProviderKind::OpenAi,
+            display_name: "OpenAI".to_owned(),
+            models: Vec::new(),
+            credential_id: None,
+            api_key_configurable: true,
+            health: loom_model::ProviderHealth::default(),
+            usage_limits: None,
+        }];
+        view
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        let view = window.root::<LoomView>().unwrap().unwrap();
+        let key_state = view
+            .read(cx)
+            .provider_api_key_inputs
+            .get(&provider_id)
+            .cloned()
+            .expect("provider API key input initialized");
+        assert!(
+            key_state.read(cx).presentation().is_masked(),
+            "provider API key input must mask entered text"
+        );
+
+        key_state.update(cx, |state, cx| {
+            state.set_value("sk-dummy-provider-secret", window, cx);
+        });
+        window.render_frame(cx);
+
+        let key_field = window
+            .within("settings-dialog")
+            .find("provider-api-key-input-openai");
+        assert!(key_field.visible());
+        assert_eq!(key_field.role(), Some(Role::PasswordInput));
+        assert_eq!(
+            key_field.value(),
+            None,
+            "provider API key input must not expose its value to accessibility"
+        );
+
+        // Even when visual masking is toggled off, Password content type keeps
+        // password semantics and hides the secret from accessibility clients.
+        key_state.update(cx, |state, cx| {
+            state.set_masked(false, window, cx);
+        });
+        window.render_frame(cx);
+
+        let key_field = window
+            .within("settings-dialog")
+            .find("provider-api-key-input-openai");
+        assert_eq!(key_field.role(), Some(Role::PasswordInput));
+        assert_eq!(
+            key_field.value(),
+            None,
+            "Password content type must keep the API key out of the accessibility tree"
+        );
     })
     .unwrap();
 }
