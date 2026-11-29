@@ -313,7 +313,8 @@ fn start_run(connection: &InProcessConnection, session_id: AgentSessionId) {
         RunRequest::StartSessionAgentRun {
             session_id,
             task: "look around the workspace".to_owned(),
-            model: ModelId::new("deterministic/demo"),
+            model: Some(ModelId::new("deterministic/demo")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },

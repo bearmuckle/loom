@@ -127,7 +127,8 @@ fn runs_deterministic_agent_through_approvals() {
         RunRequest::StartSessionAgentRun {
             session_id,
             task: "create a demo file".to_owned(),
-            model: ModelId::new("deterministic/demo"),
+            model: Some(ModelId::new("deterministic/demo")),
+            thinking: None,
             system_instructions: Some("Be concise.".to_owned()),
             repository_instructions: Some("Keep changes focused.".to_owned()),
         },
@@ -404,7 +405,8 @@ fn policy_decisions_are_visible_and_can_stop_agent_writes() {
         RunRequest::StartSessionAgentRun {
             session_id,
             task: "attempt a write".to_owned(),
-            model: ModelId::new("deterministic/demo"),
+            model: Some(ModelId::new("deterministic/demo")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },
@@ -503,7 +505,8 @@ fn a_running_run_keeps_the_policy_it_pinned_when_the_session_policy_changes() {
         RunRequest::StartSessionAgentRun {
             session_id: session.id,
             task: "create a demo file".to_owned(),
-            model: ModelId::new("deterministic/demo"),
+            model: Some(ModelId::new("deterministic/demo")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },
@@ -626,7 +629,8 @@ fn completed_runs_keep_indexed_summaries_without_restoring_runtime_objects() {
             RunRequest::StartSessionAgentRun {
                 session_id: session.id,
                 task: "answer briefly".to_owned(),
-                model: model.clone(),
+                model: Some(model.clone()),
+                thinking: None,
                 system_instructions: None,
                 repository_instructions: None,
             },
@@ -723,7 +727,8 @@ fn user_direction_queues_while_the_run_is_executing() {
             RunRequest::StartSessionAgentRun {
                 session_id: root,
                 task: "Summarize the repository layout.".to_owned(),
-                model: model_id.clone(),
+                model: Some(model_id.clone()),
+                thinking: None,
                 system_instructions: None,
                 repository_instructions: None,
             },
@@ -825,7 +830,8 @@ fn a_running_model_call_can_be_interrupted_without_blocking_the_request() {
         RunRequest::StartSessionAgentRun {
             session_id,
             task: "stream for a long time".to_owned(),
-            model: ModelId::new("slow/model"),
+            model: Some(ModelId::new("slow/model")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },
@@ -925,7 +931,8 @@ fn a_running_model_call_can_be_paused_and_resumed() {
         RunRequest::StartSessionAgentRun {
             session_id,
             task: "stream for a long time".to_owned(),
-            model: ModelId::new("slow/model"),
+            model: Some(ModelId::new("slow/model")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },
@@ -1136,7 +1143,8 @@ fn reduced_activity_detail_empties_tool_content_without_dropping_records() {
         RunRequest::StartSessionAgentRun {
             session_id: session.id,
             task: "create a demo file".to_owned(),
-            model: ModelId::new("deterministic/demo"),
+            model: Some(ModelId::new("deterministic/demo")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },
@@ -1385,7 +1393,8 @@ fn model_switch_while_a_turn_is_in_flight_applies_to_the_next_turn() {
             RunRequest::StartSessionAgentRun {
                 session_id,
                 task: "Inspect the workspace.".to_owned(),
-                model: first_model.clone(),
+                model: Some(first_model.clone()),
+                thinking: None,
                 system_instructions: None,
                 repository_instructions: None,
             },
@@ -1408,6 +1417,7 @@ fn model_switch_while_a_turn_is_in_flight_applies_to_the_next_turn() {
         RunRequest::SetAgentRunModel {
             run_id,
             model: second_model.clone(),
+            thinking: None,
         },
     )));
     assert!(matches!(
@@ -1449,7 +1459,8 @@ fn a_completed_run_continues_with_the_switched_model_and_rejects_an_unknown_one(
             RunRequest::StartSessionAgentRun {
                 session_id,
                 task: "Say hello.".to_owned(),
-                model: first_model.clone(),
+                model: Some(first_model.clone()),
+                thinking: None,
                 system_instructions: None,
                 repository_instructions: None,
             },
@@ -1476,6 +1487,7 @@ fn a_completed_run_continues_with_the_switched_model_and_rejects_an_unknown_one(
         RunRequest::SetAgentRunModel {
             run_id,
             model: second_model.clone(),
+            thinking: None,
         },
     )));
     let Ok(ServerResponse::Run(RunResponse::AgentRun(switched))) = switched.result else {
@@ -1490,6 +1502,7 @@ fn a_completed_run_continues_with_the_switched_model_and_rejects_an_unknown_one(
         RunRequest::SetAgentRunModel {
             run_id,
             model: second_model.clone(),
+            thinking: None,
         },
     )));
     assert!(matches!(
@@ -1503,6 +1516,7 @@ fn a_completed_run_continues_with_the_switched_model_and_rejects_an_unknown_one(
         RunRequest::SetAgentRunModel {
             run_id,
             model: ModelId::new("fixture/unknown-model"),
+            thinking: None,
         },
     )));
     assert!(unknown.result.is_err());

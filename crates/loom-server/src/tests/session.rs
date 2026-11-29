@@ -114,7 +114,8 @@ fn explicit_limits_and_context_inspection_are_durable_protocol_state() {
         RunRequest::StartSessionAgentRunWithOptions {
             session_id,
             task: "limited".to_owned(),
-            model: ModelId::new("deterministic/demo"),
+            model: Some(ModelId::new("deterministic/demo")),
+            thinking: None,
             system_instructions: Some("system".to_owned()),
             repository_instructions: Some("repository".to_owned()),
             limits: loom_core::SessionLimits {
@@ -317,7 +318,8 @@ fn persisted_run_with_a_colliding_ordinal(
                 RunRequest::StartSessionAgentRun {
                     session_id,
                     task: "create a demo file".to_owned(),
-                    model: ModelId::new("deterministic/demo"),
+                    model: Some(ModelId::new("deterministic/demo")),
+                    thinking: None,
                     system_instructions: None,
                     repository_instructions: None,
                 },

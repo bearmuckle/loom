@@ -28,6 +28,8 @@ fn session(
         created_at: timestamp,
         updated_at: timestamp,
         title_source: loom_core::SessionTitleSource::Auto,
+        intended_model: None,
+        intended_thinking: None,
     }
 }
 

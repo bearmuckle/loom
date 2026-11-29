@@ -112,6 +112,15 @@ pub enum ServerEvent {
         session_id: AgentSessionId,
         source: loom_core::SessionTitleSource,
     },
+    /// The session's stored next-run model (and optional thinking level)
+    /// changed or was cleared.
+    AgentSessionIntendedModelChanged {
+        session_id: AgentSessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thinking: Option<loom_core::ThinkingLevel>,
+    },
     AgentSessionArchived {
         session_id: AgentSessionId,
     },
@@ -201,6 +210,15 @@ impl ServerEventEnvelope {
             SessionEvent::AgentSessionTitleSourceChanged { session_id, source } => {
                 ServerEvent::AgentSessionTitleSourceChanged { session_id, source }
             }
+            SessionEvent::AgentSessionIntendedModelChanged {
+                session_id,
+                model,
+                thinking,
+            } => ServerEvent::AgentSessionIntendedModelChanged {
+                session_id,
+                model,
+                thinking,
+            },
             SessionEvent::AgentSessionArchived { session_id } => {
                 ServerEvent::AgentSessionArchived { session_id }
             }

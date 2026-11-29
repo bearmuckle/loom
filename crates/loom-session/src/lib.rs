@@ -90,6 +90,8 @@ impl SessionManager {
             created_at: now,
             updated_at: now,
             title_source: SessionTitleSource::Auto,
+            intended_model: None,
+            intended_thinking: None,
         };
         self.sessions.insert(snapshot.id, snapshot.clone());
         let record = self.record(
@@ -259,6 +261,50 @@ impl SessionManager {
         Ok((snapshot, record))
     }
 
+    /// Sets or clears the session's stored next-run model (and optional
+    /// thinking level).
+    ///
+    /// Clearing (`model = None`) also clears `intended_thinking`. Returns
+    /// `Ok(None)` when the stored values already match, so callers can clear
+    /// idempotently without journaling a no-op event.
+    pub fn set_intended_model(
+        &mut self,
+        session_id: AgentSessionId,
+        model: Option<String>,
+        thinking: Option<loom_core::ThinkingLevel>,
+    ) -> Result<Option<(AgentSessionSnapshot, SessionEventRecord)>> {
+        let model = model
+            .map(|value| loom_core::normalize_session_intended_model(&value))
+            .transpose()?;
+        let thinking = if model.is_some() { thinking } else { None };
+        let snapshot = self
+            .sessions
+            .get_mut(&session_id)
+            .ok_or_else(|| LoomError::not_found("agent session", session_id))?;
+        if snapshot.state == AgentSessionState::Archived {
+            return Err(LoomError::invalid_state(
+                "archived agent sessions cannot change their intended model",
+            ));
+        }
+        if snapshot.intended_model == model && snapshot.intended_thinking == thinking {
+            return Ok(None);
+        }
+        snapshot.intended_model = model.clone();
+        snapshot.intended_thinking = thinking;
+        snapshot.updated_at = Timestamp::now();
+        let snapshot = snapshot.clone();
+        let record = self.record(
+            session_id,
+            snapshot.updated_at,
+            SessionEvent::AgentSessionIntendedModelChanged {
+                session_id,
+                model,
+                thinking,
+            },
+        );
+        Ok(Some((snapshot, record)))
+    }
+
     pub fn archive(
         &mut self,
         session_id: AgentSessionId,
@@ -409,6 +455,8 @@ impl SessionManager {
             created_at: now,
             updated_at: now,
             title_source: SessionTitleSource::Auto,
+            intended_model: None,
+            intended_thinking: None,
         };
         self.sessions.insert(snapshot.id, snapshot.clone());
         let record = self.record(

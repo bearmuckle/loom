@@ -210,7 +210,8 @@ fn start_run(connection: &InProcessConnection, session_id: AgentSessionId) -> Ru
             RunRequest::StartSessionAgentRun {
                 session_id,
                 task: "make a small repository change and validate it".to_owned(),
-                model: ModelId::new("deterministic/demo"),
+                model: Some(ModelId::new("deterministic/demo")),
+                thinking: None,
                 system_instructions: None,
                 repository_instructions: None,
             },
@@ -3586,8 +3587,10 @@ fn run_without_a_model_starts_the_first_credentialed_providers_default() {
     let seen: Rc<RefCell<Vec<ModelId>>> = Rc::new(RefCell::new(Vec::new()));
     let hook = Rc::clone(&seen);
     let mut client = Wrapped::new(InProcessClient::new(&fixture.backend)).before(move |envelope| {
-        if let ClientRequest::Run(RunRequest::StartSessionAgentRunWithOptions { model, .. }) =
-            &envelope.request
+        if let ClientRequest::Run(RunRequest::StartSessionAgentRunWithOptions {
+            model: Some(model),
+            ..
+        }) = &envelope.request
         {
             hook.borrow_mut().push(model.clone());
         }
@@ -5844,6 +5847,8 @@ fn active_run_projection(
             created_at: synthetic_time(),
             updated_at: synthetic_time(),
             title_source: Default::default(),
+            intended_model: None,
+            intended_thinking: None,
         },
         active_run: Some(AgentRunSnapshotProjection {
             run: AgentRunSnapshot {
@@ -5853,6 +5858,7 @@ fn active_run_projection(
                 session_id,
                 task: "run the tests".to_owned(),
                 model: ModelId::new("deterministic/demo"),
+                thinking: None,
                 state: AgentRunState::Executing,
                 started_at: synthetic_time(),
                 updated_at: synthetic_time(),
@@ -10257,6 +10263,8 @@ impl SyntheticProject {
             created_at: synthetic_time(),
             updated_at: synthetic_time(),
             title_source: Default::default(),
+            intended_model: None,
+            intended_thinking: None,
         }
     }
 
@@ -10273,6 +10281,7 @@ impl SyntheticProject {
             session_id,
             task: "delegate the work".to_owned(),
             model: ModelId::new("deterministic/demo"),
+            thinking: None,
             state,
             started_at: synthetic_time(),
             updated_at: synthetic_time(),

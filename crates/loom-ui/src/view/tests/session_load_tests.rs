@@ -85,7 +85,8 @@ fn reopening_a_session_with_a_concurrent_event_restores_durable_run_state(cx: &m
         RunRequest::StartSessionAgentRun {
             session_id: session.id,
             task: TASK.to_owned(),
-            model: ModelId::new("deterministic/demo"),
+            model: Some(ModelId::new("deterministic/demo")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },
@@ -391,7 +392,8 @@ pub(super) fn completed_demo_session(
         RunRequest::StartSessionAgentRun {
             session_id: session.id,
             task: task.to_owned(),
-            model: ModelId::new("deterministic/demo"),
+            model: Some(ModelId::new("deterministic/demo")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },
@@ -683,7 +685,8 @@ fn reopening_a_finished_session_reads_its_transcript_from_the_cache(cx: &mut Tes
         RunRequest::StartSessionAgentRun {
             session_id: session.id,
             task: TASK.to_owned(),
-            model: ModelId::new("deterministic/demo"),
+            model: Some(ModelId::new("deterministic/demo")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },

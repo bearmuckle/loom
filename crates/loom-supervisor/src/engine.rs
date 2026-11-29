@@ -70,6 +70,8 @@ pub enum Action {
         session_id: AgentSessionId,
         kind: String,
         model_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thinking: Option<crate::ThinkingLevel>,
         reason: String,
     },
     ProposeArchive {
@@ -80,6 +82,8 @@ pub enum Action {
         session_id: AgentSessionId,
         kind: String,
         model_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thinking: Option<crate::ThinkingLevel>,
         reason: String,
     },
     ProposeReview {
@@ -350,6 +354,7 @@ pub fn decide(policy: &SupervisorPolicy, observation: &Observation, now: Timesta
                         session_id: *session_id,
                         kind: matched_kind.to_owned(),
                         model_id: chosen.to_owned(),
+                        thinking: normalized_pref.thinking,
                         reason,
                     }];
                 }
@@ -357,6 +362,7 @@ pub fn decide(policy: &SupervisorPolicy, observation: &Observation, now: Timesta
                     session_id: *session_id,
                     kind: matched_kind.to_owned(),
                     model_id: chosen.to_owned(),
+                    thinking: normalized_pref.thinking,
                     reason,
                 }];
             }
@@ -378,6 +384,7 @@ pub fn decide(policy: &SupervisorPolicy, observation: &Observation, now: Timesta
                 session_id: *session_id,
                 kind: matched_kind.to_owned(),
                 model_id: normalized_pref.model,
+                thinking: normalized_pref.thinking,
                 reason,
             }]
         }

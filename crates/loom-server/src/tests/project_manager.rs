@@ -783,6 +783,8 @@ fn project_manager_tool_creates_an_idempotent_non_code_child() {
         created_at,
         updated_at: created_at,
         title_source: loom_core::SessionTitleSource::Auto,
+        intended_model: None,
+        intended_thinking: None,
     };
     let idle_task = loom_core::DelegatedTaskRecord {
         task_id: loom_core::TaskId::new(),
@@ -1087,6 +1089,8 @@ fn a_finished_child_result_stays_readable_with_its_delivery_state() {
             created_at,
             updated_at: created_at,
             title_source: loom_core::SessionTitleSource::Auto,
+            intended_model: None,
+            intended_thinking: None,
         };
         let task = loom_core::DelegatedTaskRecord {
             task_id: loom_core::TaskId::new(),
@@ -1320,6 +1324,8 @@ fn a_child_report_reaches_a_completed_project_manager() {
         created_at,
         updated_at: created_at,
         title_source: loom_core::SessionTitleSource::Auto,
+        intended_model: None,
+        intended_thinking: None,
     };
     let task = loom_core::DelegatedTaskRecord {
         task_id: loom_core::TaskId::new(),
@@ -1892,6 +1898,8 @@ fn an_action_request_to_a_completed_code_child_is_refused() {
             created_at,
             updated_at: created_at,
             title_source: loom_core::SessionTitleSource::Auto,
+            intended_model: None,
+            intended_thinking: None,
         };
         let task = loom_core::DelegatedTaskRecord {
             task_id: loom_core::TaskId::new(),
@@ -2153,7 +2161,8 @@ fn user_direction_reaches_a_parked_project_manager() {
             RunRequest::StartSessionAgentRun {
                 session_id: root,
                 task: "Coordinate a bounded investigation with a sub-agent.".to_owned(),
-                model: model_id.clone(),
+                model: Some(model_id.clone()),
+                thinking: None,
                 system_instructions: None,
                 repository_instructions: None,
             },
@@ -2345,7 +2354,8 @@ fn child_completion_wakes_a_finished_manager() {
             RunRequest::StartSessionAgentRun {
                 session_id: root,
                 task: "Delegate a bounded task and continue with me meanwhile.".to_owned(),
-                model: model_id.clone(),
+                model: Some(model_id.clone()),
+                thinking: None,
                 system_instructions: None,
                 repository_instructions: None,
             },
@@ -2504,7 +2514,8 @@ fn a_child_finishing_while_the_manager_awaits_approval_keeps_its_tool_calls_pair
             RunRequest::StartSessionAgentRun {
                 session_id: root,
                 task: "Delegate a bounded task and check the checkout meanwhile.".to_owned(),
-                model: model_id.clone(),
+                model: Some(model_id.clone()),
+                thinking: None,
                 system_instructions: None,
                 repository_instructions: None,
             },
@@ -2695,7 +2706,8 @@ fn child_report_wakes_a_completed_manager_with_its_message() {
             RunRequest::StartSessionAgentRun {
                 session_id: root,
                 task: "Delegate a bounded task and continue with me meanwhile.".to_owned(),
-                model: model_id.clone(),
+                model: Some(model_id.clone()),
+                thinking: None,
                 system_instructions: None,
                 repository_instructions: None,
             },
@@ -2890,7 +2902,8 @@ fn code_child_completion_wakes_a_finished_manager() {
             RunRequest::StartSessionAgentRun {
                 session_id: root,
                 task: "Delegate a code task and continue with me meanwhile.".to_owned(),
-                model: model_id.clone(),
+                model: Some(model_id.clone()),
+                thinking: None,
                 system_instructions: None,
                 repository_instructions: None,
             },
@@ -3060,7 +3073,8 @@ fn durable_manager_wait_releases_workspace_slot_and_resumes_once() {
             RunRequest::StartSessionAgentRun {
                 session_id: root,
                 task: "Coordinate a bounded investigation with a submanager.".to_owned(),
-                model: model_id.clone(),
+                model: Some(model_id.clone()),
+                thinking: None,
                 system_instructions: None,
                 repository_instructions: None,
             },
@@ -3873,7 +3887,8 @@ fn project_coordination_exchange_and_transcripts_survive_restart() {
         RunRequest::StartSessionAgentRun {
             session_id: root,
             task: "Coordinate a short investigation with a child agent.".to_owned(),
-            model: model_id.clone(),
+            model: Some(model_id.clone()),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },

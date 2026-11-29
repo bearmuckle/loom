@@ -127,38 +127,7 @@ impl ModelProvider for OpenAiCompatibleProvider {
             )));
         }
         cancel.check()?;
-        let mut payload = serde_json::json!({
-            "model": request.model.as_str(),
-            "messages": messages_json(request),
-            "stream": false
-        });
-        if !request.tools.is_empty() {
-            payload["tools"] = serde_json::Value::Array(
-                request
-                    .tools
-                    .iter()
-                    .map(|tool| {
-                        serde_json::json!({
-                            "type": "function",
-                            "function": {
-                                "name": tool.name,
-                                "description": tool.description,
-                                "parameters": tool.input_schema
-                            }
-                        })
-                    })
-                    .collect(),
-            );
-        }
-        if let Some(temperature) = request.options.temperature {
-            payload["temperature"] = serde_json::json!(temperature);
-        }
-        if let Some(max_output_tokens) = request.options.max_output_tokens {
-            payload["max_tokens"] = serde_json::json!(max_output_tokens);
-        }
-        if !request.options.stop_sequences.is_empty() {
-            payload["stop"] = serde_json::json!(request.options.stop_sequences);
-        }
+        let payload = openai_request_payload(request);
 
         let authorization = if self.api_key.is_empty() {
             String::new()
@@ -256,6 +225,24 @@ impl ModelProvider for OllamaProvider {
     }
 }
 
+/// Maps Loom's neutral [`loom_core::ThinkingLevel`] to the OpenAI
+/// `reasoning_effort` / Responses `reasoning.effort` wire value.
+///
+/// `ThinkingLevel::Max` maps to `"high"` because `"none"`, `"low"`, `"medium"`,
+/// and `"high"` are the portable effort levels accepted across OpenAI Chat
+/// Completions, OpenAI Responses, and OpenAI-compatible gateways. Backends
+/// without a reasoning-effort hook (such as `ClaudeCodeProvider` and
+/// `DeterministicProvider`) ignore `CompletionOptions::thinking` without
+/// failing the run.
+pub const fn openai_reasoning_effort(level: loom_core::ThinkingLevel) -> &'static str {
+    match level {
+        loom_core::ThinkingLevel::Off => "none",
+        loom_core::ThinkingLevel::Low => "low",
+        loom_core::ThinkingLevel::Medium => "medium",
+        loom_core::ThinkingLevel::High | loom_core::ThinkingLevel::Max => "high",
+    }
+}
+
 pub fn openai_request_payload(request: &ModelRequest) -> serde_json::Value {
     let mut payload = serde_json::json!({
         "model": request.model.as_str(),
@@ -288,6 +275,9 @@ pub fn openai_request_payload(request: &ModelRequest) -> serde_json::Value {
     }
     if !request.options.stop_sequences.is_empty() {
         payload["stop"] = serde_json::json!(request.options.stop_sequences);
+    }
+    if let Some(thinking) = request.options.thinking {
+        payload["reasoning_effort"] = serde_json::json!(openai_reasoning_effort(thinking));
     }
     payload
 }
@@ -367,6 +357,11 @@ pub fn responses_request_payload(request: &ModelRequest) -> serde_json::Value {
     }
     if let Some(max_output_tokens) = request.options.max_output_tokens {
         payload["max_output_tokens"] = serde_json::json!(max_output_tokens);
+    }
+    if let Some(thinking) = request.options.thinking {
+        payload["reasoning"] = serde_json::json!({
+            "effort": openai_reasoning_effort(thinking),
+        });
     }
     payload
 }

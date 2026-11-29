@@ -180,6 +180,7 @@ fn fixture(
             task: "large durable transcript benchmark".to_owned(),
             jev: None,
             model: ModelId::new("checkpoint-delta-benchmark"),
+            thinking: None,
             state: AgentRunState::Executing,
             started_at: now,
             updated_at: now,

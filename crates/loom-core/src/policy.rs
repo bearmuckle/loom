@@ -1,6 +1,105 @@
+use std::{fmt, str::FromStr};
+
 use serde::{Deserialize, Serialize};
 
 use crate::{LoomError, Result, RunId};
+
+/// Optional reasoning / thinking effort level carried on model preferences,
+/// run-start / model-switch requests, and provider completion options.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingLevel {
+    Off,
+    Low,
+    Medium,
+    High,
+    Max,
+}
+
+impl ThinkingLevel {
+    pub const ALL: [Self; 5] = [Self::Off, Self::Low, Self::Medium, Self::High, Self::Max];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Max => "max",
+        }
+    }
+}
+
+impl fmt::Display for ThinkingLevel {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for ThinkingLevel {
+    type Err = LoomError;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" => Ok(Self::Off),
+            "low" => Ok(Self::Low),
+            "medium" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            "max" => Ok(Self::Max),
+            other => Err(LoomError::invalid_request(format!(
+                "invalid thinking level '{other}'; expected one of: off, low, medium, high, max"
+            ))),
+        }
+    }
+}
+
+/// Strips a trailing Windows executable/script extension (`.exe`, `.cmd`,
+/// `.bat`) from an already-lowercased command name.
+pub fn strip_windows_script_suffix(lower: &str) -> &str {
+    lower
+        .strip_suffix(".exe")
+        .or_else(|| lower.strip_suffix(".cmd"))
+        .or_else(|| lower.strip_suffix(".bat"))
+        .unwrap_or(lower)
+}
+
+/// Returns `true` when `rest` is a trailing version-like suffix after a
+/// command stem: optional `-` (or `.` when `stem_ends_with_digit`), followed by
+/// one or more dot-separated ASCII digit segments (e.g. `3.12`, `3.12.1`, `20`,
+/// `-20`, `5.38`, or `.45` after `sqlite3`).
+fn is_version_suffix(stem_ends_with_digit: bool, rest: &str) -> bool {
+    if rest.is_empty() {
+        return true;
+    }
+    let version = if let Some(after_dash) = rest.strip_prefix('-') {
+        after_dash
+    } else if stem_ends_with_digit && let Some(after_dot) = rest.strip_prefix('.') {
+        after_dot
+    } else {
+        rest
+    };
+    !version.is_empty()
+        && version
+            .split('.')
+            .all(|segment| !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Returns `true` if `command` matches `base_name` case-insensitively, either
+/// exactly (after stripping `.exe`/`.cmd`/`.bat`) or with a trailing version
+/// suffix (digits, dotted versions, and optional `-`).
+pub fn command_matches_stem(command: &str, base_name: &str) -> bool {
+    let lower = command.trim().to_ascii_lowercase();
+    let stem = strip_windows_script_suffix(&lower);
+    let base_lower = base_name.to_ascii_lowercase();
+    if lower == base_lower || stem == base_lower {
+        return true;
+    }
+    if let Some(rest) = stem.strip_prefix(base_lower.as_str()) {
+        let stem_ends_with_digit = base_lower.as_bytes().last().is_some_and(u8::is_ascii_digit);
+        return is_version_suffix(stem_ends_with_digit, rest);
+    }
+    false
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -164,14 +263,13 @@ impl ReadOnlyCommandPolicy {
     }
 
     /// Returns `true` if `program` is already handled by the built-in
-    /// read-only command allowlist (case-insensitive, stripping a trailing
-    /// `.exe` suffix so Windows aliases cannot shadow built-ins).
+    /// read-only command allowlist (case-insensitive, stripping trailing
+    /// `.exe`/`.cmd`/`.bat` suffixes and matching versioned suffixes like
+    /// `git2` or `git-2.40` so aliases cannot shadow or widen built-ins).
     pub fn is_builtin_program(program: &str) -> bool {
-        let lower = program.trim().to_ascii_lowercase();
-        let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
         READ_ONLY_PROGRAMS
             .iter()
-            .any(|spec| spec.program == lower || spec.program == stem)
+            .any(|spec| command_matches_stem(program, spec.program))
     }
 }
 
@@ -1084,5 +1182,60 @@ mod tests {
             PolicyEvaluation::evaluate(&policy, ActionKind::Destructive, "github_push_branch");
         assert_eq!(evaluation.decision, PolicyDecision::RequireApproval);
         assert!(evaluation.reason.contains("approval"));
+    }
+
+    #[test]
+    fn builtin_program_check_strips_windows_suffixes_and_versions_without_loosening_classifier() {
+        for builtin in [
+            "git",
+            "GIT",
+            "git.exe",
+            "git.cmd",
+            "git.bat",
+            "GIT.CMD",
+            "GIT.BAT",
+            "git2",
+            "git-2.40",
+            "git-2.40.cmd",
+            "rg",
+            "rg.cmd",
+            "grep.bat",
+            "cat.exe",
+        ] {
+            assert!(
+                ReadOnlyCommandPolicy::is_builtin_program(builtin),
+                "expected '{builtin}' to match a built-in read-only program"
+            );
+        }
+
+        for non_builtin in ["jq", "yq", "dust", "catnip", "sha256sum", "gopass"] {
+            assert!(
+                !ReadOnlyCommandPolicy::is_builtin_program(non_builtin),
+                "expected '{non_builtin}' not to match a built-in read-only program"
+            );
+        }
+
+        // Built-in classification itself stays exact and does not loosen `git.cmd`/`git.bat`.
+        let enabled = ReadOnlyCommandPolicy::enabled();
+        assert_eq!(
+            enabled.classify("git", &["status".to_owned()]),
+            ActionKind::Read
+        );
+        assert_eq!(
+            enabled.classify("rg", &["pattern".to_owned(), "crates".to_owned()]),
+            ActionKind::Read
+        );
+        assert_eq!(
+            enabled.classify("git.cmd", &["status".to_owned()]),
+            ActionKind::Command
+        );
+        assert_eq!(
+            enabled.classify("git.bat", &["status".to_owned()]),
+            ActionKind::Command
+        );
+        assert_eq!(
+            enabled.classify("git.cmd", &["push".to_owned()]),
+            ActionKind::Command
+        );
     }
 }

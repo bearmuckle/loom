@@ -106,6 +106,8 @@ fn reconnect_event_decoder_accepts_compressed_rows_and_rejects_corruption() {
                 created_at: Timestamp::from_unix_millis(1),
                 updated_at: Timestamp::from_unix_millis(1),
                 title_source: loom_core::SessionTitleSource::Auto,
+                intended_model: None,
+                intended_thinking: None,
             },
         },
     };
@@ -367,6 +369,7 @@ fn run_checkpoint_collects_content_orphaned_by_its_own_transcript_reset() {
             task: "collect orphaned content".to_owned(),
             jev: None,
             model: ModelId::new("deterministic-model"),
+            thinking: None,
             state: AgentRunState::Executing,
             started_at: Timestamp::from_unix_millis(1),
             updated_at: Timestamp::from_unix_millis(1),

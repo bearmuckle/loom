@@ -22,7 +22,8 @@ impl FilePersistence {
         };
         let mut statement = connection
             .prepare(
-                "SELECT id, workspace_id, name, goal, state, title_source, created_at, updated_at
+                "SELECT id, workspace_id, name, goal, state, title_source, created_at, updated_at,
+                        intended_model, intended_thinking
                  FROM sessions ORDER BY id",
             )
             .map_err(|error| {
@@ -39,6 +40,8 @@ impl FilePersistence {
                     row.get::<_, String>(5)?,
                     row.get::<_, i64>(6)?,
                     row.get::<_, i64>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, Option<String>>(9)?,
                 ))
             })
             .map_err(|error| {
@@ -46,10 +49,20 @@ impl FilePersistence {
             })?;
         let mut sessions = BTreeMap::new();
         for row in rows {
-            let (id, workspace_id, name, goal, state, title_source, created_at, updated_at) = row
-                .map_err(
-                |error| persistence_error(format!("could not read session catalog: {error}"), true),
-            )?;
+            let (
+                id,
+                workspace_id,
+                name,
+                goal,
+                state,
+                title_source,
+                created_at,
+                updated_at,
+                intended_model,
+                intended_thinking,
+            ) = row.map_err(|error| {
+                persistence_error(format!("could not read session catalog: {error}"), true)
+            })?;
             let id = AgentSessionId::from_uuid(decode_uuid(&id, "session id")?);
             let workspace_id = WorkspaceId::from_uuid(decode_uuid(&workspace_id, "workspace id")?);
             let snapshot = AgentSessionSnapshot {
@@ -61,6 +74,11 @@ impl FilePersistence {
                 created_at: decode_timestamp(created_at)?,
                 updated_at: decode_timestamp(updated_at)?,
                 title_source: parse_session_title_source(&title_source)?,
+                intended_model,
+                intended_thinking: intended_thinking
+                    .as_deref()
+                    .map(parse_thinking_level)
+                    .transpose()?,
             };
             sessions.insert(id, snapshot);
         }
@@ -853,9 +871,10 @@ pub(crate) fn save_session_rows(
         transaction
             .execute(
                 "INSERT INTO sessions(
-                     id, workspace_id, name, goal, state, title_source, created_at, updated_at
+                     id, workspace_id, name, goal, state, title_source, created_at, updated_at,
+                     intended_model, intended_thinking
                  )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(id) DO UPDATE SET
                     workspace_id=excluded.workspace_id,
                     name=excluded.name,
@@ -863,14 +882,18 @@ pub(crate) fn save_session_rows(
                     state=excluded.state,
                     title_source=excluded.title_source,
                     created_at=excluded.created_at,
-                    updated_at=excluded.updated_at
+                    updated_at=excluded.updated_at,
+                    intended_model=excluded.intended_model,
+                    intended_thinking=excluded.intended_thinking
                  WHERE sessions.workspace_id IS NOT excluded.workspace_id
                     OR sessions.name IS NOT excluded.name
                     OR sessions.goal IS NOT excluded.goal
                     OR sessions.state IS NOT excluded.state
                     OR sessions.title_source IS NOT excluded.title_source
                     OR sessions.created_at IS NOT excluded.created_at
-                    OR sessions.updated_at IS NOT excluded.updated_at",
+                    OR sessions.updated_at IS NOT excluded.updated_at
+                    OR sessions.intended_model IS NOT excluded.intended_model
+                    OR sessions.intended_thinking IS NOT excluded.intended_thinking",
                 params![
                     id.as_slice(),
                     workspace_id.as_slice(),
@@ -880,6 +903,8 @@ pub(crate) fn save_session_rows(
                     session_title_source_name(session.title_source),
                     encode_timestamp(session.created_at)?,
                     encode_timestamp(session.updated_at)?,
+                    session.intended_model,
+                    session.intended_thinking.map(thinking_level_name),
                 ],
             )
             .map_err(|error| {
@@ -1267,9 +1292,10 @@ pub(crate) fn save_session_checkpoint_row(
     transaction
         .execute(
             "INSERT INTO sessions(
-                 id, workspace_id, name, goal, state, title_source, created_at, updated_at
+                 id, workspace_id, name, goal, state, title_source, created_at, updated_at,
+                 intended_model, intended_thinking
              )
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(id) DO UPDATE SET
                 workspace_id=excluded.workspace_id,
                 name=excluded.name,
@@ -1277,14 +1303,18 @@ pub(crate) fn save_session_checkpoint_row(
                 state=excluded.state,
                 title_source=excluded.title_source,
                 created_at=excluded.created_at,
-                updated_at=excluded.updated_at
+                updated_at=excluded.updated_at,
+                intended_model=excluded.intended_model,
+                intended_thinking=excluded.intended_thinking
              WHERE sessions.workspace_id IS NOT excluded.workspace_id
                 OR sessions.name IS NOT excluded.name
                 OR sessions.goal IS NOT excluded.goal
                 OR sessions.state IS NOT excluded.state
                 OR sessions.title_source IS NOT excluded.title_source
                 OR sessions.created_at IS NOT excluded.created_at
-                OR sessions.updated_at IS NOT excluded.updated_at",
+                OR sessions.updated_at IS NOT excluded.updated_at
+                OR sessions.intended_model IS NOT excluded.intended_model
+                OR sessions.intended_thinking IS NOT excluded.intended_thinking",
             params![
                 session.id.as_uuid().as_bytes().as_slice(),
                 session.workspace_id.as_uuid().as_bytes().as_slice(),
@@ -1294,6 +1324,8 @@ pub(crate) fn save_session_checkpoint_row(
                 session_title_source_name(session.title_source),
                 encode_timestamp(session.created_at)?,
                 encode_timestamp(session.updated_at)?,
+                session.intended_model,
+                session.intended_thinking.map(thinking_level_name),
             ],
         )
         .map_err(|error| {

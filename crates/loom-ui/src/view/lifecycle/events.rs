@@ -318,6 +318,24 @@ impl LoomView {
                     self.active_session.title_source = *source;
                 }
             }
+            ServerEvent::AgentSessionIntendedModelChanged {
+                session_id,
+                model,
+                thinking,
+            } => {
+                if let Some(session) = self
+                    .sessions
+                    .iter_mut()
+                    .find(|session| session.id == *session_id)
+                {
+                    session.intended_model = model.clone();
+                    session.intended_thinking = *thinking;
+                }
+                if self.active_session.id == *session_id {
+                    self.active_session.intended_model = model.clone();
+                    self.active_session.intended_thinking = *thinking;
+                }
+            }
             ServerEvent::AgentSessionRenamed {
                 session_id,
                 name,
@@ -475,6 +493,18 @@ impl LoomView {
                     if !stale_for_active {
                         self.update_workspace_session(session_id, &|session| {
                             session.title_source = source;
+                        });
+                    }
+                }
+                ServerEvent::AgentSessionIntendedModelChanged {
+                    session_id,
+                    model,
+                    thinking,
+                } => {
+                    if !stale_for_active {
+                        self.update_workspace_session(session_id, &|session| {
+                            session.intended_model = model.clone();
+                            session.intended_thinking = thinking;
                         });
                     }
                 }
@@ -729,9 +759,14 @@ impl LoomView {
                 // frames.
                 self.conversation_opening = false;
             }
-            AgentEvent::ModelChanged { run_id, model } => {
+            AgentEvent::ModelChanged {
+                run_id,
+                model,
+                thinking,
+            } => {
                 if let Some(run) = self.active_run.as_mut().filter(|run| run.id == *run_id) {
                     run.model = model.clone();
+                    run.thinking = *thinking;
                 }
                 if self.active_run_id == Some(*run_id) {
                     self.model = model.clone();

@@ -1651,11 +1651,13 @@ pub(crate) struct SupervisorPolicyInputs {
     pub(crate) model_pref_fallback_choices: BTreeMap<String, ModelId>,
     pub(crate) model_pref_fallback_items: Vec<String>,
     pub(crate) model_pref_selected_fallback: Option<ModelId>,
+    pub(crate) model_pref_fallbacks: Vec<ModelId>,
     pub(crate) model_pref_thinking: Option<loom_protocol::ThinkingLevel>,
     pub(crate) synced_carry_on: Option<String>,
     pub(crate) pending_clear_tool: bool,
     pub(crate) pending_clear_command: bool,
     pub(crate) pending_clear_model_pref: bool,
+    pub(crate) pending_reset_fallback_select: bool,
 }
 
 /// A small uppercase section heading inside a settings pane.

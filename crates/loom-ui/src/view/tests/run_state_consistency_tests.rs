@@ -57,6 +57,7 @@ fn run_snapshot_with_times(
         task: "Harden loom-mcp against review findings".to_owned(),
         jev: None,
         model,
+        thinking: None,
         state,
         started_at,
         updated_at,
@@ -1742,7 +1743,8 @@ fn reopened_demo_run_preserves_completed_elapsed_across_workspace_feed_poll(
         RunRequest::StartSessionAgentRun {
             session_id: session.id,
             task: "say hello".to_owned(),
-            model: ModelId::new("deterministic/demo"),
+            model: Some(ModelId::new("deterministic/demo")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },

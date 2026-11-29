@@ -261,58 +261,7 @@ impl Default for UsageGuardPolicy {
     }
 }
 
-/// Optional reasoning / thinking level stored on a [`ModelPreference`].
-///
-/// Wire note: `loom-protocol` does not yet carry a thinking-level field on
-/// `ModelId`, `StartSessionAgentRun`, or `SetAgentRunModel`. The preference is
-/// validated, persisted, and displayed in CLI/UI so later provider wiring can
-/// consume it without a breaking protocol or schema migration.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThinkingLevel {
-    Off,
-    Low,
-    Medium,
-    High,
-    Max,
-}
-
-impl ThinkingLevel {
-    pub const ALL: [Self; 5] = [Self::Off, Self::Low, Self::Medium, Self::High, Self::Max];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Low => "low",
-            Self::Medium => "medium",
-            Self::High => "high",
-            Self::Max => "max",
-        }
-    }
-}
-
-impl fmt::Display for ThinkingLevel {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
-    }
-}
-
-impl FromStr for ThinkingLevel {
-    type Err = LoomError;
-
-    fn from_str(value: &str) -> Result<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "off" => Ok(Self::Off),
-            "low" => Ok(Self::Low),
-            "medium" => Ok(Self::Medium),
-            "high" => Ok(Self::High),
-            "max" => Ok(Self::Max),
-            other => Err(LoomError::invalid_request(format!(
-                "invalid thinking level '{other}'; expected one of: off, low, medium, high, max"
-            ))),
-        }
-    }
-}
+pub use loom_core::ThinkingLevel;
 
 /// Configured model preference for one free-text task kind (e.g. `plan`,
 /// `build`, `review`, `cheap`, or `default`).

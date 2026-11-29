@@ -236,7 +236,8 @@ fn start_task(connection: &ClientConnection, session_id: AgentSessionId, task: &
         RunRequest::StartSessionAgentRun {
             session_id,
             task: task.to_owned(),
-            model: ModelId::new("deterministic/demo"),
+            model: Some(ModelId::new("deterministic/demo")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },

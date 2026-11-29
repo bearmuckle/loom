@@ -508,6 +508,7 @@ impl ProjectCodeChildFixture {
                 task: "Make a committed code change".to_owned(),
                 jev: None,
                 model: ModelId::new("deterministic/demo"),
+                thinking: None,
                 state: run.state,
                 started_at,
                 updated_at: started_at,
@@ -686,6 +687,8 @@ pub(super) fn pending_project_code_child_fixture() -> ProjectCodeChildFixture {
         created_at,
         updated_at: created_at,
         title_source: loom_core::SessionTitleSource::Auto,
+        intended_model: None,
+        intended_thinking: None,
     };
     let task = loom_core::DelegatedTaskRecord {
         task_id,

@@ -6,10 +6,11 @@ use loom_core::{
     WorkspaceId, normalize_child_model_kind,
 };
 use loom_protocol::{
-    ActivityDetail, ClientRequest, EventsRequest, EventsResponse, MAX_MODEL_PREFERENCE_KINDS,
-    ServerResponse, SupervisorAction, SupervisorProposalResolutionOutcome, SupervisorRequest,
-    SupervisorResponse, SupervisorScope, ThinkingLevel, WorkspaceEvent, WorkspaceFeedEvent,
-    format_preference_model_id, matches_forbidden_extra_command,
+    ActivityDetail, ClientRequest, EventsRequest, EventsResponse, MAX_MODEL_PREFERENCE_FALLBACKS,
+    MAX_MODEL_PREFERENCE_KINDS, ServerResponse, SupervisorAction,
+    SupervisorProposalResolutionOutcome, SupervisorRequest, SupervisorResponse, SupervisorScope,
+    ThinkingLevel, WorkspaceEvent, WorkspaceFeedEvent, format_preference_model_id,
+    matches_forbidden_extra_command,
 };
 
 use crate::state::SupervisorScopeChoice;
@@ -182,6 +183,7 @@ impl LoomView {
             let inputs = self.supervisor_inputs_mut(surface);
             inputs.pending_clear_model_pref = false;
             inputs.model_pref_selected_fallback = None;
+            inputs.model_pref_fallbacks.clear();
             inputs.model_pref_thinking = None;
             if let Some(kind_input) = inputs.model_pref_kind.clone() {
                 kind_input.update(cx, |state, cx| state.set_value("", window, cx));
@@ -249,6 +251,13 @@ impl LoomView {
             inputs.model_pref_model_items = model_items;
         }
 
+        let pending_reset_fallback_select = self
+            .supervisor_inputs(surface)
+            .pending_reset_fallback_select;
+        if pending_reset_fallback_select {
+            self.supervisor_inputs_mut(surface)
+                .pending_reset_fallback_select = false;
+        }
         let fallback_items_changed =
             self.supervisor_inputs(surface).model_pref_fallback_items != fallback_items;
         let selected_fallback_label = self
@@ -263,7 +272,7 @@ impl LoomView {
             .model_pref_fallback_select
             .clone()
         {
-            if fallback_items_changed || pending_clear_model_pref {
+            if fallback_items_changed || pending_clear_model_pref || pending_reset_fallback_select {
                 select.update(cx, |state, cx| {
                     state.set_items(SearchableVec::new(fallback_items.clone()), window, cx);
                     state.set_selected_value(&selected_fallback_label, window, cx);
@@ -618,7 +627,7 @@ impl LoomView {
                         catalog,
                         ..
                     })) => {
-                        view.supervisor.apply_policy(
+                        let preserved_local = view.supervisor.apply_merged_policy_fragments(
                             returned_scope,
                             version,
                             stored,
@@ -627,7 +636,9 @@ impl LoomView {
                         );
                         view.supervisor.allowlist_error = None;
                         view.supervisor_inputs_mut(surface).pending_clear_tool = true;
-                        view.invalidate_carry_on_sync();
+                        if !preserved_local {
+                            view.invalidate_carry_on_sync();
+                        }
                         view.record_status(format!(
                             "Added extra read-only tool '{tool_for_status}' (v{version})"
                         ));
@@ -695,7 +706,7 @@ impl LoomView {
                         catalog,
                         ..
                     })) => {
-                        view.supervisor.apply_policy(
+                        let preserved_local = view.supervisor.apply_merged_policy_fragments(
                             returned_scope,
                             version,
                             stored,
@@ -703,7 +714,9 @@ impl LoomView {
                             *catalog,
                         );
                         view.supervisor.allowlist_error = None;
-                        view.invalidate_carry_on_sync();
+                        if !preserved_local {
+                            view.invalidate_carry_on_sync();
+                        }
                         view.record_status(format!(
                             "Removed extra read-only tool '{tool_for_status}' (v{version})"
                         ));
@@ -787,7 +800,7 @@ impl LoomView {
                         catalog,
                         ..
                     })) => {
-                        view.supervisor.apply_policy(
+                        let preserved_local = view.supervisor.apply_merged_policy_fragments(
                             returned_scope,
                             version,
                             stored,
@@ -796,7 +809,9 @@ impl LoomView {
                         );
                         view.supervisor.allowlist_error = None;
                         view.supervisor_inputs_mut(surface).pending_clear_command = true;
-                        view.invalidate_carry_on_sync();
+                        if !preserved_local {
+                            view.invalidate_carry_on_sync();
+                        }
                         view.record_status(format!(
                             "Added extra safe-shell program '{cmd_for_status}' (v{version})"
                         ));
@@ -868,7 +883,7 @@ impl LoomView {
                         catalog,
                         ..
                     })) => {
-                        view.supervisor.apply_policy(
+                        let preserved_local = view.supervisor.apply_merged_policy_fragments(
                             returned_scope,
                             version,
                             stored,
@@ -876,7 +891,9 @@ impl LoomView {
                             *catalog,
                         );
                         view.supervisor.allowlist_error = None;
-                        view.invalidate_carry_on_sync();
+                        if !preserved_local {
+                            view.invalidate_carry_on_sync();
+                        }
                         view.record_status(format!(
                             "Removed extra safe-shell program '{cmd_for_status}' (v{version})"
                         ));
@@ -915,6 +932,102 @@ impl LoomView {
         };
         self.supervisor_inputs_mut(surface).model_pref_thinking = next;
         cx.notify();
+    }
+
+    /// Appends the currently selected fallback model to the staged fallback
+    /// list (up to [`MAX_MODEL_PREFERENCE_FALLBACKS`]), rejecting unknown or
+    /// duplicate models.
+    pub(crate) fn add_supervisor_model_pref_fallback(
+        &mut self,
+        surface: SupervisorSettingsSurface,
+        cx: &mut Context<Self>,
+    ) {
+        if self.supervisor.policy_busy() {
+            self.supervisor.model_pref_error = Some(
+                "A supervisor policy update is already in progress; wait for it to finish before \
+                 editing model preferences."
+                    .to_owned(),
+            );
+            cx.notify();
+            return;
+        }
+        let Some(fallback_model) = self
+            .supervisor_inputs(surface)
+            .model_pref_selected_fallback
+            .clone()
+        else {
+            self.supervisor.model_pref_error =
+                Some("Select a fallback model from the live model list to add.".to_owned());
+            cx.notify();
+            return;
+        };
+        if !self.models.iter().any(|live| live == &fallback_model) {
+            self.supervisor.model_pref_error = Some(format!(
+                "Fallback model '{}' is not in the worker's live model catalog.",
+                format_preference_model_id(fallback_model.as_str())
+            ));
+            cx.notify();
+            return;
+        }
+        let inputs = self.supervisor_inputs(surface);
+        if inputs.model_pref_selected_model.as_ref() == Some(&fallback_model) {
+            self.supervisor.model_pref_error = Some(format!(
+                "Fallback model '{}' duplicates the preferred model.",
+                format_preference_model_id(fallback_model.as_str())
+            ));
+            cx.notify();
+            return;
+        }
+        if inputs
+            .model_pref_fallbacks
+            .iter()
+            .any(|existing| existing == &fallback_model)
+        {
+            self.supervisor.model_pref_error = Some(format!(
+                "Fallback model '{}' is already in the fallback list.",
+                format_preference_model_id(fallback_model.as_str())
+            ));
+            cx.notify();
+            return;
+        }
+        if inputs.model_pref_fallbacks.len() >= MAX_MODEL_PREFERENCE_FALLBACKS {
+            self.supervisor.model_pref_error = Some(format!(
+                "Model preferences may contain at most {MAX_MODEL_PREFERENCE_FALLBACKS} fallback \
+                 models."
+            ));
+            cx.notify();
+            return;
+        }
+        let inputs = self.supervisor_inputs_mut(surface);
+        inputs.model_pref_fallbacks.push(fallback_model);
+        inputs.model_pref_selected_fallback = None;
+        inputs.pending_reset_fallback_select = true;
+        self.supervisor.model_pref_error = None;
+        cx.notify();
+    }
+
+    /// Removes one staged fallback model by index before saving the preference.
+    pub(crate) fn remove_supervisor_model_pref_fallback(
+        &mut self,
+        surface: SupervisorSettingsSurface,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if self.supervisor.policy_busy() {
+            self.supervisor.model_pref_error = Some(
+                "A supervisor policy update is already in progress; wait for it to finish before \
+                 editing model preferences."
+                    .to_owned(),
+            );
+            cx.notify();
+            return;
+        }
+        let inputs = self.supervisor_inputs_mut(surface);
+        if index < inputs.model_pref_fallbacks.len() {
+            inputs.model_pref_fallbacks.remove(index);
+            self.supervisor.model_pref_error = None;
+            cx.notify();
+        }
     }
 
     /// Validates and merges one per-kind model preference via the server-side
@@ -965,12 +1078,16 @@ impl LoomView {
             cx.notify();
             return;
         }
-        let mut fallbacks = Vec::new();
-        if let Some(fallback_model) = self
+        let mut candidate_fallbacks = self.supervisor_inputs(surface).model_pref_fallbacks.clone();
+        if let Some(pending_fallback) = self
             .supervisor_inputs(surface)
             .model_pref_selected_fallback
             .clone()
         {
+            candidate_fallbacks.push(pending_fallback);
+        }
+        let mut fallbacks: Vec<String> = Vec::with_capacity(candidate_fallbacks.len());
+        for fallback_model in candidate_fallbacks {
             if !self.models.iter().any(|live| live == &fallback_model) {
                 self.supervisor.model_pref_error = Some(format!(
                     "Fallback model '{}' is not in the worker's live model catalog.",
@@ -979,9 +1096,34 @@ impl LoomView {
                 cx.notify();
                 return;
             }
-            if fallback_model != selected_model {
-                fallbacks.push(fallback_model.as_str().to_owned());
+            if fallback_model == selected_model {
+                self.supervisor.model_pref_error = Some(format!(
+                    "Fallback model '{}' duplicates the preferred model.",
+                    format_preference_model_id(fallback_model.as_str())
+                ));
+                cx.notify();
+                return;
             }
+            if fallbacks
+                .iter()
+                .any(|existing| existing == fallback_model.as_str())
+            {
+                self.supervisor.model_pref_error = Some(format!(
+                    "Fallback model '{}' is already in the fallback list.",
+                    format_preference_model_id(fallback_model.as_str())
+                ));
+                cx.notify();
+                return;
+            }
+            if fallbacks.len() >= MAX_MODEL_PREFERENCE_FALLBACKS {
+                self.supervisor.model_pref_error = Some(format!(
+                    "Model preferences may contain at most {MAX_MODEL_PREFERENCE_FALLBACKS} \
+                     fallback models."
+                ));
+                cx.notify();
+                return;
+            }
+            fallbacks.push(fallback_model.as_str().to_owned());
         }
         if !self.supervisor.policy.model_preferences.contains_key(&kind)
             && self.supervisor.policy.model_preferences.len() >= MAX_MODEL_PREFERENCE_KINDS
@@ -1030,7 +1172,7 @@ impl LoomView {
                         catalog,
                         ..
                     })) => {
-                        view.supervisor.apply_policy(
+                        let preserved_local = view.supervisor.apply_merged_policy_fragments(
                             returned_scope,
                             version,
                             stored,
@@ -1039,7 +1181,9 @@ impl LoomView {
                         );
                         view.supervisor.model_pref_error = None;
                         view.supervisor_inputs_mut(surface).pending_clear_model_pref = true;
-                        view.invalidate_carry_on_sync();
+                        if !preserved_local {
+                            view.invalidate_carry_on_sync();
+                        }
                         view.record_status(format!(
                             "Set model preference '{kind_for_status}' -> {model_display} \
                              (v{version})"
@@ -1112,7 +1256,7 @@ impl LoomView {
                         catalog,
                         ..
                     })) => {
-                        view.supervisor.apply_policy(
+                        let preserved_local = view.supervisor.apply_merged_policy_fragments(
                             returned_scope,
                             version,
                             stored,
@@ -1120,7 +1264,9 @@ impl LoomView {
                             *catalog,
                         );
                         view.supervisor.model_pref_error = None;
-                        view.invalidate_carry_on_sync();
+                        if !preserved_local {
+                            view.invalidate_carry_on_sync();
+                        }
                         view.record_status(format!(
                             "Removed model preference '{kind_for_status}' (v{version})"
                         ));
@@ -1193,12 +1339,6 @@ impl LoomView {
                  without paths or shell metacharacters."
             ));
         }
-        let lower = trimmed.to_ascii_lowercase();
-        let stem = lower
-            .strip_suffix(".exe")
-            .or_else(|| lower.strip_suffix(".cmd"))
-            .or_else(|| lower.strip_suffix(".bat"))
-            .unwrap_or(&lower);
         if self
             .supervisor
             .catalog
@@ -1216,7 +1356,7 @@ impl LoomView {
             .catalog
             .builtin_read_only_commands
             .iter()
-            .any(|name| name.eq_ignore_ascii_case(&lower) || name.eq_ignore_ascii_case(stem))
+            .any(|name| loom_core::command_matches_stem(trimmed, name))
         {
             return Err(format!(
                 "Command '{trimmed}' is already in the built-in safe-shell allowlist and cannot \

@@ -23,6 +23,7 @@ fn run_checkpoint_is_scoped_and_rolls_back_session_and_run_with_feed_failure() {
             task: task.to_owned(),
             jev: None,
             model: ModelId::new("deterministic-model"),
+            thinking: None,
             state: AgentRunState::Planning,
             started_at: Timestamp::from_unix_millis(1),
             updated_at: Timestamp::from_unix_millis(1),
@@ -478,6 +479,7 @@ fn run_interactions_round_trip_and_commit_atomically_with_the_feed() {
             task: "choose a branch".to_owned(),
             jev: None,
             model: ModelId::new("deterministic-model"),
+            thinking: None,
             state: AgentRunState::NeedsInput,
             started_at: created_at,
             updated_at: created_at,
@@ -760,6 +762,8 @@ fn reconnect_feed_is_indexed_bounded_and_atomic_with_catalog_writes() {
         created_at: Timestamp::from_unix_millis(10),
         updated_at: Timestamp::from_unix_millis(10),
         title_source: loom_core::SessionTitleSource::Auto,
+        intended_model: None,
+        intended_thinking: None,
     };
     let mut manager = SessionManager::default();
     manager
@@ -778,6 +782,8 @@ fn reconnect_feed_is_indexed_bounded_and_atomic_with_catalog_writes() {
         created_at: Timestamp::from_unix_millis(11),
         updated_at: Timestamp::from_unix_millis(11),
         title_source: loom_core::SessionTitleSource::Auto,
+        intended_model: None,
+        intended_thinking: None,
     };
     let sessions = manager.export_state();
     let feed = DurableFeedState {
@@ -874,6 +880,8 @@ fn reconnect_feed_is_indexed_bounded_and_atomic_with_catalog_writes() {
                         created_at: Timestamp::from_unix_millis(11),
                         updated_at: Timestamp::from_unix_millis(11),
                         title_source: loom_core::SessionTitleSource::Auto,
+                        intended_model: None,
+                        intended_thinking: None,
                     },
                 },
             },
@@ -950,6 +958,8 @@ fn workspace_reconnect_feed_is_isolated_indexed_and_tracks_pruning() {
         created_at: Timestamp::from_unix_millis(1),
         updated_at: Timestamp::from_unix_millis(1),
         title_source: loom_core::SessionTitleSource::Auto,
+        intended_model: None,
+        intended_thinking: None,
     };
     let event = |sequence, id, workspace_id| ServerEventEnvelope {
         protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
@@ -1186,6 +1196,8 @@ fn incremental_feed_rows_resolve_each_session_workspace_and_reject_unknown_sessi
                     created_at: Timestamp::from_unix_millis(1),
                     updated_at: Timestamp::from_unix_millis(1),
                     title_source: loom_core::SessionTitleSource::Auto,
+                    intended_model: None,
+                    intended_thinking: None,
                 },
             },
         }

@@ -454,6 +454,7 @@ fn choosing_a_choice_answers_the_question(cx: &mut TestAppContext) {
                 task: "cut the release".to_owned(),
                 jev: None,
                 model: ModelId::new("deterministic/demo"),
+                thinking: None,
                 state: loom_protocol::AgentRunState::NeedsInput,
                 started_at: Timestamp::from_unix_millis(1),
                 updated_at: Timestamp::from_unix_millis(2),

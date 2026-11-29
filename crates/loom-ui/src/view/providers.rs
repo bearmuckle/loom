@@ -559,6 +559,7 @@ impl LoomView {
                 ClientRequest::Run(RunRequest::SetAgentRunModel {
                     run_id,
                     model: requested.clone(),
+                    thinking: None,
                 }),
                 move |view, response, _| {
                     match response.result {

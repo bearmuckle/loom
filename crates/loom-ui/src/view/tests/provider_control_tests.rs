@@ -754,6 +754,7 @@ fn selecting_a_model_switches_the_active_run_and_reverts_a_refusal(cx: &mut Test
             task: "switch model".to_owned(),
             jev: None,
             model: first.clone(),
+            thinking: None,
             state: AgentRunState::Completed,
             started_at: Timestamp::now(),
             updated_at: Timestamp::now(),
@@ -774,6 +775,7 @@ fn selecting_a_model_switches_the_active_run_and_reverts_a_refusal(cx: &mut Test
     let ClientRequest::Run(RunRequest::SetAgentRunModel {
         run_id,
         model: requested,
+        thinking: None,
     }) = &pending.request.request
     else {
         panic!(
@@ -807,6 +809,7 @@ fn selecting_a_model_switches_the_active_run_and_reverts_a_refusal(cx: &mut Test
         view.consume_agent_event(&AgentEvent::ModelChanged {
             run_id,
             model: second.clone(),
+            thinking: None,
         });
     });
     view.read_with(cx, |view, _| {

@@ -21,7 +21,17 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- rename pins the title and stops automatic re-titling.
     title_source TEXT NOT NULL DEFAULT 'auto' CHECK(title_source IN ('auto', 'manual')),
     created_at INTEGER NOT NULL CHECK(created_at >= 0),
-    updated_at INTEGER NOT NULL CHECK(updated_at >= created_at)
+    updated_at INTEGER NOT NULL CHECK(updated_at >= created_at),
+    -- Optional next-run model and thinking level stored when ProposeModel is
+    -- accepted on a session with no active run.
+    intended_model TEXT CHECK(
+        intended_model IS NULL
+        OR (length(trim(intended_model)) > 0 AND length(CAST(intended_model AS BLOB)) <= 4096)
+    ),
+    intended_thinking TEXT CHECK(
+        intended_thinking IS NULL
+        OR intended_thinking IN ('off', 'low', 'medium', 'high', 'max')
+    )
 ) WITHOUT ROWID, STRICT;
 CREATE INDEX IF NOT EXISTS sessions_visible
     ON sessions(workspace_id, updated_at DESC, id DESC) WHERE state != 'archived';
@@ -110,6 +120,9 @@ CREATE TABLE IF NOT EXISTS run_summaries (
     decider_cached_input_tokens INTEGER NOT NULL DEFAULT 0
         CHECK(decider_cached_input_tokens >= 0),
     decider_model TEXT NOT NULL DEFAULT '' CHECK(length(CAST(decider_model AS BLOB)) <= 4096),
+    thinking TEXT CHECK(
+        thinking IS NULL OR thinking IN ('off', 'low', 'medium', 'high', 'max')
+    ),
     UNIQUE(run_id, session_id)
 ) WITHOUT ROWID, STRICT;
 CREATE INDEX IF NOT EXISTS runs_by_session_activity
@@ -1530,6 +1543,60 @@ fn migrate_schema_transaction(connection: &Connection, from_version: u32) -> Res
             // baseline schema batch below.
             23 => {
                 version = 24;
+            }
+            // v25 adds optional next-run model/thinking columns on `sessions`
+            // and optional `thinking` on `run_summaries`. Older rows read as
+            // `NULL` (`None`).
+            24 => {
+                if migration_table_exists(&transaction, "sessions")? {
+                    if !migration_column_exists(&transaction, "sessions", "intended_model")? {
+                        transaction
+                            .execute_batch(
+                                "ALTER TABLE sessions ADD COLUMN intended_model TEXT
+                                     CHECK(intended_model IS NULL OR (
+                                         length(trim(intended_model)) > 0
+                                         AND length(CAST(intended_model AS BLOB)) <= 4096
+                                     ));",
+                            )
+                            .map_err(|error| {
+                                persistence_error(
+                                    format!("could not migrate persistence schema to v25: {error}"),
+                                    true,
+                                )
+                            })?;
+                    }
+                    if !migration_column_exists(&transaction, "sessions", "intended_thinking")? {
+                        transaction
+                            .execute_batch(
+                                "ALTER TABLE sessions ADD COLUMN intended_thinking TEXT
+                                     CHECK(intended_thinking IS NULL
+                                         OR intended_thinking IN ('off', 'low', 'medium', 'high', 'max'));",
+                            )
+                            .map_err(|error| {
+                                persistence_error(
+                                    format!("could not migrate persistence schema to v25: {error}"),
+                                    true,
+                                )
+                            })?;
+                    }
+                }
+                if migration_table_exists(&transaction, "run_summaries")?
+                    && !migration_column_exists(&transaction, "run_summaries", "thinking")?
+                {
+                    transaction
+                        .execute_batch(
+                            "ALTER TABLE run_summaries ADD COLUMN thinking TEXT
+                                 CHECK(thinking IS NULL
+                                     OR thinking IN ('off', 'low', 'medium', 'high', 'max'));",
+                        )
+                        .map_err(|error| {
+                            persistence_error(
+                                format!("could not migrate persistence schema to v25: {error}"),
+                                true,
+                            )
+                        })?;
+                }
+                version = 25;
             }
             other => return Err(unsupported_database_error(other)),
         }

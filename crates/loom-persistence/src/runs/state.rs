@@ -217,9 +217,9 @@ pub(crate) fn save_run_summary_rows(
                     completed_at, task, model, summary,
                     input_tokens, output_tokens, cached_input_tokens, tool_calls, cost_micros, elapsed_ms,
                     decider_calls, decider_input_tokens, decider_output_tokens,
-                    decider_cached_input_tokens, decider_model
+                    decider_cached_input_tokens, decider_model, thinking
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                    ?18, ?19, ?20, ?21, ?22)
+                    ?18, ?19, ?20, ?21, ?22, ?23)
                  ON CONFLICT(run_id) DO UPDATE SET
                     session_id=excluded.session_id,
                     attempt_id=excluded.attempt_id,
@@ -241,7 +241,8 @@ pub(crate) fn save_run_summary_rows(
                     decider_input_tokens=excluded.decider_input_tokens,
                     decider_output_tokens=excluded.decider_output_tokens,
                     decider_cached_input_tokens=excluded.decider_cached_input_tokens,
-                    decider_model=excluded.decider_model
+                    decider_model=excluded.decider_model,
+                    thinking=excluded.thinking
                  WHERE run_summaries.session_id IS NOT excluded.session_id
                     OR run_summaries.attempt_id IS NOT excluded.attempt_id
                     OR run_summaries.control_revision IS NOT excluded.control_revision
@@ -262,7 +263,8 @@ pub(crate) fn save_run_summary_rows(
                     OR run_summaries.decider_input_tokens IS NOT excluded.decider_input_tokens
                     OR run_summaries.decider_output_tokens IS NOT excluded.decider_output_tokens
                     OR run_summaries.decider_cached_input_tokens IS NOT excluded.decider_cached_input_tokens
-                    OR run_summaries.decider_model IS NOT excluded.decider_model",
+                    OR run_summaries.decider_model IS NOT excluded.decider_model
+                    OR run_summaries.thinking IS NOT excluded.thinking",
                 params![
                     run_id_bytes.as_slice(),
                     session_id_bytes.as_slice(),
@@ -293,6 +295,7 @@ pub(crate) fn save_run_summary_rows(
                         "decider cached input tokens",
                     )?,
                     summary.usage.decider.model,
+                    summary.snapshot.thinking.map(thinking_level_name),
                 ],
             )
             .map_err(|error| {

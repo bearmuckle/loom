@@ -352,9 +352,10 @@ impl FilePersistence {
         transaction
             .execute(
                 "INSERT INTO sessions(
-                     id, workspace_id, name, goal, state, title_source, created_at, updated_at
+                     id, workspace_id, name, goal, state, title_source, created_at, updated_at,
+                     intended_model, intended_thinking
                  )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     child_snapshot.id.as_uuid().as_bytes().as_slice(),
                     child_snapshot.workspace_id.as_uuid().as_bytes().as_slice(),
@@ -364,6 +365,8 @@ impl FilePersistence {
                     session_title_source_name(child_snapshot.title_source),
                     created_at,
                     updated_at,
+                    child_snapshot.intended_model,
+                    child_snapshot.intended_thinking.map(thinking_level_name),
                 ],
             )
             .map_err(|error| {

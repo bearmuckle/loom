@@ -337,7 +337,8 @@ fn a_run_works_against_the_goal_and_reports_it_after_restart() {
             RunRequest::StartSessionAgentRunWithOptions {
                 session_id,
                 task: "create a demo file".to_owned(),
-                model: ModelId::new("deterministic/demo"),
+                model: Some(ModelId::new("deterministic/demo")),
+                thinking: None,
                 system_instructions: Some("Be concise.".to_owned()),
                 repository_instructions: None,
                 limits: loom_core::SessionLimits::default(),
@@ -385,7 +386,8 @@ fn a_run_task_is_not_promoted_into_a_goal() {
         RunRequest::StartSessionAgentRun {
             session_id,
             task: "create a demo file".to_owned(),
-            model: ModelId::new("deterministic/demo"),
+            model: Some(ModelId::new("deterministic/demo")),
+            thinking: None,
             system_instructions: Some("Be concise.".to_owned()),
             repository_instructions: None,
         },
@@ -441,7 +443,8 @@ fn a_goal_set_while_a_run_is_registered_reaches_its_next_turn() {
         RunRequest::StartSessionAgentRun {
             session_id,
             task: "create a demo file".to_owned(),
-            model: ModelId::new("deterministic/demo"),
+            model: Some(ModelId::new("deterministic/demo")),
+            thinking: None,
             system_instructions: Some("Be concise.".to_owned()),
             repository_instructions: None,
         },

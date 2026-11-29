@@ -344,9 +344,13 @@ impl RunHandle {
                 state.run = snapshot.clone();
                 sync_cached_run_attempt(&mut state);
             }
-            AgentEvent::ModelChanged { model, .. } => {
+            AgentEvent::ModelChanged {
+                model, thinking, ..
+            } => {
                 state.task.model = model.clone();
+                state.task.thinking = *thinking;
                 state.run.model = model.clone();
+                state.run.thinking = *thinking;
                 state.run.updated_at = Timestamp::now();
             }
             AgentEvent::RunStateChanged {

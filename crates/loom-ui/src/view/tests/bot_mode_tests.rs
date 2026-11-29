@@ -1346,3 +1346,447 @@ fn settings_and_bot_mode_model_preferences_use_live_catalog_validate_and_merge(
         other => panic!("expected UnsetModelPreference, got {other:?}"),
     }
 }
+
+#[cfg(not(target_family = "wasm"))]
+#[gpui_kit::test]
+fn allowlist_and_model_pref_merges_preserve_unsaved_general_policy_edits(cx: &mut TestAppContext) {
+    use crate::backend_host::{BackendWorker, Job};
+    use loom_model::{ModelId, ProviderId};
+    use loom_protocol::{
+        ModelPreference, SupervisorAllowlistCatalog, SupervisorPolicy,
+        normalize_preference_model_id,
+    };
+
+    fn recv_supervisor_job(requests: &std::sync::mpsc::Receiver<Job>) -> Job {
+        for _ in 0..16 {
+            let job = requests
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("expected supervisor request");
+            if matches!(job.request.request, ClientRequest::Supervisor(_)) {
+                return job;
+            }
+        }
+        panic!("did not receive a Supervisor request");
+    }
+
+    cx.update(gpui_kit::init);
+    let (backend, requests) = BackendWorker::deferred_for_test();
+    let claude = ModelId::for_provider(
+        &ProviderId::new("anthropic"),
+        &ModelId::new("claude-sonnet-4"),
+    );
+    let claude_init = claude.clone();
+    let saved_server_policy = SupervisorPolicy::default();
+    let saved_init = saved_server_policy.clone();
+
+    let (handle, view) = open_bot_mode_window(cx, move |view| {
+        view.backend = backend.clone();
+        view.node_backends.clear();
+        view.node_backends
+            .insert(view.default_backend_node_id.clone(), backend);
+        view.models = vec![claude_init.clone()];
+        let node_id = view.default_backend_node_id.clone();
+        view.node_model_provider_names.insert(
+            node_id,
+            std::collections::BTreeMap::from([(claude_init, "Anthropic".to_owned())]),
+        );
+        view.bot_mode = true;
+        let ws = view.active_session.workspace_id;
+        view.supervisor.apply_policy(
+            SupervisorScope::Workspace(ws),
+            1,
+            true,
+            saved_init,
+            SupervisorAllowlistCatalog::current(),
+        );
+    });
+    let scope = view.read_with(cx, |view, _| view.active_supervisor_scope());
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // Make unsaved general-policy edits WITHOUT clicking Save:
+        // toggle AFK enabled and hung_watch enabled, and edit carry-on input text.
+        view.update(cx, |view, cx| {
+            view.supervisor.policy.afk.enabled = true;
+            view.supervisor.policy.hung_watch.enabled = false;
+            view.supervisor.policy.afk.deny_after_secs = 123;
+            cx.notify();
+        });
+        let carry_on_input = view
+            .read_with(cx, |view, _| {
+                view.bot_mode_policy_inputs.carry_on_message.clone()
+            })
+            .expect("carry-on input");
+        carry_on_input.update(cx, |state, cx| {
+            state.set_value("Unsaved custom carry-on text", window, cx);
+        });
+        let tool_input = view
+            .read_with(cx, |view, _| view.bot_mode_policy_inputs.extra_tool.clone())
+            .expect("extra tool input");
+        tool_input.update(cx, |state, cx| {
+            state.set_value("custom_inspect", window, cx);
+        });
+        view.update(cx, |view, cx| {
+            view.bot_mode_scroll_handle
+                .set_offset(gpui_kit::point(px(0.), px(-1200.)));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click("bot-mode-extra-tool-add", cx);
+    })
+    .unwrap();
+
+    // Server replies to AllowExtraTool with the old saved general fields + new allowlist entry.
+    let tool_job = recv_supervisor_job(&requests);
+    let mut server_after_tool = saved_server_policy.clone();
+    server_after_tool
+        .afk
+        .extra_read_only_tools
+        .push("custom_inspect".to_owned());
+    tool_job
+        .reply
+        .send(ResponseEnvelope::success(
+            tool_job.request.request_id,
+            ServerResponse::Supervisor(SupervisorResponse::Policy {
+                scope,
+                version: 2,
+                stored: true,
+                policy: server_after_tool.clone(),
+                updated_at: Some(Timestamp::now()),
+                catalog: Box::new(SupervisorAllowlistCatalog::current()),
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    // Render again so sync_supervisor_policy_inputs runs; unsaved general edits
+    // AND unsaved carry-on text must still be intact, while extra_read_only_tools
+    // and version updated!
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.supervisor.version, 2);
+            assert_eq!(
+                view.supervisor.policy.afk.extra_read_only_tools,
+                vec!["custom_inspect".to_owned()]
+            );
+            assert!(
+                view.supervisor.policy.afk.enabled,
+                "unsaved AFK toggle must survive allowlist merge"
+            );
+            assert!(
+                !view.supervisor.policy.hung_watch.enabled,
+                "unsaved hung_watch toggle must survive allowlist merge"
+            );
+            assert_eq!(view.supervisor.policy.afk.deny_after_secs, 123);
+            let carry_on_val = view
+                .bot_mode_policy_inputs
+                .carry_on_message
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .value()
+                .to_string();
+            assert_eq!(
+                carry_on_val, "Unsaved custom carry-on text",
+                "unsaved carry-on input must survive allowlist merge"
+            );
+        });
+
+        // Now also perform a model-preference merge and verify unsaved edits STILL survive.
+        let kind_input = view
+            .read_with(cx, |view, _| {
+                view.bot_mode_policy_inputs.model_pref_kind.clone()
+            })
+            .expect("kind input");
+        kind_input.update(cx, |state, cx| {
+            state.set_value("plan", window, cx);
+        });
+        view.update(cx, |view, cx| {
+            view.bot_mode_policy_inputs.model_pref_selected_model = Some(claude.clone());
+            view.bot_mode_scroll_handle
+                .set_offset(gpui_kit::point(px(0.), px(-760.)));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click("bot-mode-model-pref-add", cx);
+    })
+    .unwrap();
+
+    let pref_job = recv_supervisor_job(&requests);
+    let mut server_after_pref = server_after_tool.clone();
+    server_after_pref.model_preferences.insert(
+        "plan".to_owned(),
+        ModelPreference {
+            model: normalize_preference_model_id(claude.as_str()).unwrap(),
+            thinking: None,
+            fallbacks: Vec::new(),
+        },
+    );
+    pref_job
+        .reply
+        .send(ResponseEnvelope::success(
+            pref_job.request.request_id,
+            ServerResponse::Supervisor(SupervisorResponse::Policy {
+                scope,
+                version: 3,
+                stored: true,
+                policy: server_after_pref,
+                updated_at: Some(Timestamp::now()),
+                catalog: Box::new(SupervisorAllowlistCatalog::current()),
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.supervisor.version, 3);
+            assert!(
+                view.supervisor
+                    .policy
+                    .model_preferences
+                    .contains_key("plan")
+            );
+            assert!(
+                view.supervisor.policy.afk.enabled,
+                "unsaved AFK toggle must survive model-pref merge"
+            );
+            assert!(
+                !view.supervisor.policy.hung_watch.enabled,
+                "unsaved hung_watch toggle must survive model-pref merge"
+            );
+            let carry_on_val = view
+                .bot_mode_policy_inputs
+                .carry_on_message
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .value()
+                .to_string();
+            assert_eq!(
+                carry_on_val, "Unsaved custom carry-on text",
+                "unsaved carry-on input must survive model-pref merge"
+            );
+        });
+    })
+    .unwrap();
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[gpui_kit::test]
+fn model_preferences_ui_supports_up_to_eight_fallbacks_and_rejects_ninth(cx: &mut TestAppContext) {
+    use crate::backend_host::{BackendWorker, Job};
+    use loom_model::{ModelId, ProviderId};
+    use loom_protocol::{SupervisorAllowlistCatalog, SupervisorPolicy};
+
+    fn recv_supervisor_job(requests: &std::sync::mpsc::Receiver<Job>) -> Job {
+        for _ in 0..16 {
+            let job = requests
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("expected supervisor request");
+            if matches!(job.request.request, ClientRequest::Supervisor(_)) {
+                return job;
+            }
+        }
+        panic!("did not receive a Supervisor request");
+    }
+
+    cx.update(gpui_kit::init);
+    let (backend, requests) = BackendWorker::deferred_for_test();
+
+    // 10 distinct live catalog models: 1 preferred + 8 fallbacks + 1 extra (9th).
+    let live_models: Vec<ModelId> = (0..10)
+        .map(|i| {
+            ModelId::for_provider(
+                &ProviderId::new("openai"),
+                &ModelId::new(format!("model-{i}")),
+            )
+        })
+        .collect();
+    let preferred = live_models[0].clone();
+    let unknown_model = ModelId::for_provider(&ProviderId::new("offline"), &ModelId::new("ghost"));
+    let models_init = live_models.clone();
+
+    let (handle, view) = open_bot_mode_window(cx, move |view| {
+        view.backend = backend.clone();
+        view.node_backends.clear();
+        view.node_backends
+            .insert(view.default_backend_node_id.clone(), backend);
+        view.models = models_init.clone();
+        let node_id = view.default_backend_node_id.clone();
+        view.node_model_provider_names.insert(
+            node_id,
+            models_init
+                .into_iter()
+                .map(|m| (m, "OpenAI".to_owned()))
+                .collect(),
+        );
+        view.bot_mode = true;
+        let ws = view.active_session.workspace_id;
+        view.supervisor.apply_policy(
+            SupervisorScope::Workspace(ws),
+            1,
+            true,
+            SupervisorPolicy::default(),
+            SupervisorAllowlistCatalog::current(),
+        );
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        view.update(cx, |view, cx| {
+            view.bot_mode_scroll_handle
+                .set_offset(gpui_kit::point(px(0.), px(-760.)));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let kind_input = view
+            .read_with(cx, |view, _| {
+                view.bot_mode_policy_inputs.model_pref_kind.clone()
+            })
+            .expect("kind input");
+        kind_input.update(cx, |state, cx| {
+            state.set_value("review", window, cx);
+        });
+        view.update(cx, |view, cx| {
+            view.bot_mode_policy_inputs.model_pref_selected_model = Some(preferred.clone());
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        // Unknown fallback is rejected cleanly.
+        view.update(cx, |view, cx| {
+            view.bot_mode_policy_inputs.model_pref_selected_fallback = Some(unknown_model.clone());
+            view.add_supervisor_model_pref_fallback(SupervisorSettingsSurface::BotMode, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            view.read_with(cx, |view, _| view.supervisor.model_pref_error.clone())
+                .is_some_and(|e| e.contains("live model catalog"))
+        );
+
+        // Duplicate of preferred model is rejected cleanly.
+        view.update(cx, |view, cx| {
+            view.bot_mode_policy_inputs.model_pref_selected_fallback = Some(preferred.clone());
+            view.add_supervisor_model_pref_fallback(SupervisorSettingsSurface::BotMode, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            view.read_with(cx, |view, _| view.supervisor.model_pref_error.clone())
+                .is_some_and(|e| e.contains("duplicates the preferred model"))
+        );
+
+        // Add 8 distinct fallbacks via the Add fallback button.
+        for fb in &live_models[1..=8] {
+            view.update(cx, |view, cx| {
+                view.bot_mode_policy_inputs.model_pref_selected_fallback = Some(fb.clone());
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click("bot-mode-model-pref-fallback-add", cx);
+            window.render_frame(cx);
+        }
+
+        // All 8 staged fallbacks render with stable IDs and no error.
+        assert_eq!(
+            view.read_with(cx, |view, _| {
+                view.bot_mode_policy_inputs.model_pref_fallbacks.len()
+            }),
+            8
+        );
+        assert!(window.find("bot-mode-model-pref-fallback-list").visible());
+        for idx in 0..8 {
+            assert!(
+                window
+                    .find(format!("bot-mode-model-pref-fallback-item-{idx}"))
+                    .visible(),
+                "expected fallback item {idx} visible"
+            );
+            assert!(
+                window
+                    .find(format!("bot-mode-model-pref-fallback-remove-{idx}"))
+                    .visible(),
+                "expected fallback remove {idx} visible"
+            );
+        }
+
+        // Duplicate of an already-staged fallback is rejected.
+        view.update(cx, |view, cx| {
+            view.bot_mode_policy_inputs.model_pref_selected_fallback = Some(live_models[1].clone());
+            view.add_supervisor_model_pref_fallback(SupervisorSettingsSurface::BotMode, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            view.read_with(cx, |view, _| view.supervisor.model_pref_error.clone())
+                .is_some_and(|e| e.contains("already in the fallback list"))
+        );
+
+        // Adding a 9th distinct fallback is rejected with a clear cap error
+        // (both via add_supervisor_model_pref_fallback and via Save kind).
+        view.update(cx, |view, cx| {
+            view.bot_mode_policy_inputs.model_pref_selected_fallback = Some(live_models[9].clone());
+            view.add_supervisor_model_pref_fallback(SupervisorSettingsSurface::BotMode, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            view.read_with(cx, |view, _| view.supervisor.model_pref_error.clone())
+                .is_some_and(|e| e.contains("at most 8 fallback"))
+        );
+        assert_eq!(
+            view.read_with(cx, |view, _| {
+                view.bot_mode_policy_inputs.model_pref_fallbacks.len()
+            }),
+            8
+        );
+        // Save kind while a 9th is also staged in the picker rejects cleanly.
+        window.click("bot-mode-model-pref-add", cx);
+        window.render_frame(cx);
+        assert!(
+            view.read_with(cx, |view, _| view.supervisor.model_pref_error.clone())
+                .is_some_and(|e| e.contains("at most 8 fallback"))
+        );
+
+        // Clear the 9th picker selection, remove fallback #0, and save the 7 remaining.
+        view.update(cx, |view, cx| {
+            view.bot_mode_policy_inputs.model_pref_selected_fallback = None;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("bot-mode-model-pref-fallback-remove-0", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            view.read_with(cx, |view, _| {
+                view.bot_mode_policy_inputs.model_pref_fallbacks.len()
+            }),
+            7
+        );
+        window.click("bot-mode-model-pref-add", cx);
+    })
+    .unwrap();
+
+    let set_job = recv_supervisor_job(&requests);
+    match &set_job.request.request {
+        ClientRequest::Supervisor(SupervisorRequest::SetModelPreference {
+            kind,
+            model,
+            fallbacks,
+            ..
+        }) => {
+            assert_eq!(kind, "review");
+            assert_eq!(model, preferred.as_str());
+            let expected: Vec<String> = live_models[2..=8]
+                .iter()
+                .map(|m| m.as_str().to_owned())
+                .collect();
+            assert_eq!(fallbacks, &expected);
+        }
+        other => panic!("expected SetModelPreference, got {other:?}"),
+    }
+}

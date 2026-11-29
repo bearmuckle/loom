@@ -219,6 +219,7 @@ fn durable_projection(
             task: "track the issue".to_owned(),
             jev: None,
             model: ModelId::new("deterministic/demo"),
+            thinking: None,
             state: AgentRunState::Completed,
             started_at: Timestamp::from_unix_millis(1),
             updated_at: Timestamp::from_unix_millis(2),

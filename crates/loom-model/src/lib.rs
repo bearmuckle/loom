@@ -48,6 +48,7 @@ pub use provider::{
 };
 pub use tool::{ToolResult, ToolResultKind, tool_result_kind};
 
+pub use loom_core::ThinkingLevel;
 use loom_core::ToolCallId;
 use serde::{Deserialize, Serialize};
 
@@ -204,6 +205,9 @@ pub struct CompletionOptions {
     pub temperature: Option<f32>,
     pub max_output_tokens: Option<u32>,
     pub stop_sequences: Vec<String>,
+    /// Optional reasoning/thinking effort level for providers that support it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ThinkingLevel>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

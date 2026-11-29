@@ -1246,7 +1246,8 @@ pub(crate) fn start_run(
         RunRequest::StartSessionAgentRun {
             session_id: session.id,
             task: task.to_owned(),
-            model: model.clone(),
+            model: Some(model.clone()),
+            thinking: None,
             system_instructions: Some(
                 "Work methodically, use the available tools, and report validation.".to_owned(),
             ),

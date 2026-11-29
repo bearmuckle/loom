@@ -340,7 +340,14 @@ pub enum RunRequest {
     StartSessionAgentRun {
         session_id: AgentSessionId,
         task: String,
-        model: ModelId,
+        /// Optional explicit model. When omitted or empty, uses the session's
+        /// stored next-run model (from an accepted `ProposeModel` proposal);
+        /// fails with `InvalidRequest` if neither is present.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<ModelId>,
+        /// Optional reasoning/thinking effort level for this run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thinking: Option<ThinkingLevel>,
         system_instructions: Option<String>,
         repository_instructions: Option<String>,
     },
@@ -348,7 +355,14 @@ pub enum RunRequest {
     StartSessionAgentRunWithOptions {
         session_id: AgentSessionId,
         task: String,
-        model: ModelId,
+        /// Optional explicit model. When omitted or empty, uses the session's
+        /// stored next-run model; fails with `InvalidRequest` if neither is
+        /// present.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<ModelId>,
+        /// Optional reasoning/thinking effort level for this run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thinking: Option<ThinkingLevel>,
         system_instructions: Option<String>,
         repository_instructions: Option<String>,
         limits: SessionLimits,
@@ -359,11 +373,14 @@ pub enum RunRequest {
         run_id: RunId,
     },
 
-    /// Continues `run_id` with `model` from its next turn. A switch asked for
-    /// while a turn is in flight applies at the turn boundary.
+    /// Continues `run_id` with `model` (and optional `thinking` level) from its
+    /// next turn. A switch asked for while a turn is in flight applies at the
+    /// turn boundary.
     SetAgentRunModel {
         run_id: RunId,
         model: ModelId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thinking: Option<ThinkingLevel>,
     },
 
     GetAgentRunMessagePage {

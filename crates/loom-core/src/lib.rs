@@ -77,7 +77,7 @@ pub use paths::{
 };
 pub use policy::{
     ActionKind, ApprovalPolicy, PolicyDecision, PolicyEvaluation, READ_ONLY_COMMANDS_ENV,
-    ReadOnlyCommandPolicy,
+    ReadOnlyCommandPolicy, ThinkingLevel, command_matches_stem, strip_windows_script_suffix,
 };
 pub use process::{
     TaskArtifact, TaskEvent, TaskEventRecord, TaskEvidenceLink, TaskKind, TaskSnapshot, TaskSpec,
@@ -99,6 +99,7 @@ pub use project::{
 pub use session::{
     AgentSessionSnapshot, AgentSessionState, MAX_AGENT_SESSION_GOAL_BYTES, SessionEvent,
     SessionEventRecord, SessionManagerState, normalize_session_goal,
+    normalize_session_intended_model,
 };
 pub use time::Timestamp;
 pub use title::{

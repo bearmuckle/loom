@@ -530,11 +530,35 @@ impl InProcessConnection {
                 false,
             ));
         }
+        let explicit_model = input
+            .model
+            .take()
+            .filter(|model| !model.as_str().trim().is_empty());
+        let (effective_model, effective_thinking) = match explicit_model {
+            Some(model) => (model, input.thinking),
+            None => {
+                let Some(stored_model) = session
+                    .intended_model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|model| !model.is_empty())
+                else {
+                    return Err(LoomError::invalid_request(
+                        "agent model must be specified when the session has no stored next-run \
+                         model",
+                    ));
+                };
+                (
+                    ModelId::new(stored_model.to_owned()),
+                    input.thinking.or(session.intended_thinking),
+                )
+            }
+        };
         let (credential_pin, mut provider) = self
             .backend
-            .provider_for_new_run(input.session_id, &input.model)?;
+            .provider_for_new_run(input.session_id, &effective_model)?;
         let (input_cost_micros_per_1k, output_cost_micros_per_1k) =
-            self.backend.providers.pricing(&input.model)?;
+            self.backend.providers.pricing(&effective_model)?;
         input.options.input_cost_micros_per_1k = input_cost_micros_per_1k;
         input.options.output_cost_micros_per_1k = output_cost_micros_per_1k;
         let workspace = self.session_filesystem(session.id)?;
@@ -747,7 +771,7 @@ impl InProcessConnection {
         let tools = self.backend.with_project_agent_tools(
             tools,
             session.id,
-            input.model.clone(),
+            effective_model.clone(),
             ProjectAgentToolGrants {
                 delegation: input.options.project_delegation_enabled,
                 messaging: input.options.project_messaging_enabled,
@@ -761,7 +785,8 @@ impl InProcessConnection {
         )?;
         let (tools, jev_policy) = self.backend.with_jev_tools(tools, session.id)?;
         let policy = self.policy(session.id)?;
-        let mut agent_task = AgentTask::new(input.task, input.model)?;
+        let mut agent_task = AgentTask::new(input.task, effective_model)?;
+        agent_task.thinking = effective_thinking;
         agent_task.system_instructions = input.system_instructions;
         agent_task.repository_instructions = input.repository_instructions;
         let mut runtime = AgentRuntime::new_with_policy_and_options(
@@ -800,6 +825,16 @@ impl InProcessConnection {
             handle.refresh(&runtime);
             progress?
         };
+        // Clear any stored next-run model once a run actually starts (whether
+        // it consumed the stored model or superseded it with an explicit one).
+        if (session.intended_model.is_some() || session.intended_thinking.is_some())
+            && let Some((_, record)) =
+                self.backend
+                    .sessions()?
+                    .set_intended_model(input.session_id, None, None)?
+        {
+            self.backend.journal()?.append_session(record);
+        }
         self.backend.persist_state()?;
         if progress.continues {
             self.backend.spawn_run_worker(Arc::clone(&handle))?;
@@ -845,12 +880,13 @@ impl InProcessConnection {
         &self,
         run_id: loom_core::RunId,
         model: ModelId,
+        thinking: Option<loom_core::ThinkingLevel>,
     ) -> Result<ServerResponse> {
         let handle = self.run_handle(run_id)?;
-        let current_model = handle.state().run.model;
-        if current_model == model {
-            // A queued switch back to the current model must not apply after a
-            // later request made it stale.
+        let current_run = handle.state().run;
+        if current_run.model == model && current_run.thinking == thinking {
+            // A queued switch back to the current model + thinking must not
+            // apply after a later request made it stale.
             handle.clear_model_switch();
             return Ok(ServerResponse::Run(RunResponse::AgentRun(
                 handle.snapshot(),
@@ -862,6 +898,7 @@ impl InProcessConnection {
                 .provider_for_model_switch(run_id, handle.session_id, &model)?;
             PendingModelSwitch {
                 model: model.clone(),
+                thinking,
                 provider,
                 pin,
                 input_cost_micros_per_1k,
@@ -878,6 +915,7 @@ impl InProcessConnection {
             let mut runtime = handle.runtime_for_entry()?;
             let changed = runtime.set_model(
                 switch.model.clone(),
+                switch.thinking,
                 switch.provider,
                 switch.input_cost_micros_per_1k,
                 switch.output_cost_micros_per_1k,
@@ -889,7 +927,11 @@ impl InProcessConnection {
             self.backend.pin_run_credential(run_id, switch.pin)?;
             self.backend.record_agent_event(
                 handle.session_id,
-                AgentEvent::ModelChanged { run_id, model },
+                AgentEvent::ModelChanged {
+                    run_id,
+                    model,
+                    thinking,
+                },
             )?;
             self.backend.persist_state()?;
         }

@@ -500,7 +500,8 @@ fn pause_resume_fork_and_provider_discovery_are_protocol_operations() {
         RunRequest::StartSessionAgentRun {
             session_id,
             task: "control".to_owned(),
-            model: ModelId::new("deterministic/demo"),
+            model: Some(ModelId::new("deterministic/demo")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },
@@ -694,7 +695,8 @@ fn a_started_run_pins_the_jev_switches_and_offers_the_tool() {
         RunRequest::StartSessionAgentRun {
             session_id: session.id,
             task: "Check the workspace.".to_owned(),
-            model: ModelId::new("deterministic/demo"),
+            model: Some(ModelId::new("deterministic/demo")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },
@@ -787,7 +789,8 @@ fn start_key_run(
         RunRequest::StartSessionAgentRun {
             session_id,
             task: "Inspect the workspace.".to_owned(),
-            model: model.clone(),
+            model: Some(model.clone()),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },

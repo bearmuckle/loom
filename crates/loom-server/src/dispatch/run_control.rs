@@ -11,6 +11,7 @@ impl InProcessConnection {
                 session_id,
                 task,
                 model,
+                thinking,
                 system_instructions,
                 repository_instructions,
             }) => self.start_run_with_options(StartRunInput {
@@ -18,6 +19,7 @@ impl InProcessConnection {
                 project_task_id: None,
                 task,
                 model,
+                thinking,
                 system_instructions,
                 repository_instructions,
                 options: AgentRuntimeOptions::default(),
@@ -26,6 +28,7 @@ impl InProcessConnection {
                 session_id,
                 task,
                 model,
+                thinking,
                 system_instructions,
                 repository_instructions,
                 limits,
@@ -35,6 +38,7 @@ impl InProcessConnection {
                 project_task_id: None,
                 task,
                 model,
+                thinking,
                 system_instructions,
                 repository_instructions,
                 options: AgentRuntimeOptions {
@@ -44,9 +48,11 @@ impl InProcessConnection {
                     ..Default::default()
                 },
             }),
-            ClientRequest::Run(RunRequest::SetAgentRunModel { run_id, model }) => {
-                self.set_run_model(run_id, model)
-            }
+            ClientRequest::Run(RunRequest::SetAgentRunModel {
+                run_id,
+                model,
+                thinking,
+            }) => self.set_run_model(run_id, model, thinking),
             ClientRequest::Run(RunRequest::ApproveAgentAction {
                 run_id,
                 attempt_id,

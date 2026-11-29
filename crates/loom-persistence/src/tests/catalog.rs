@@ -58,6 +58,63 @@ fn a_session_goal_round_trips_through_the_catalog() {
 }
 
 #[test]
+fn a_session_intended_model_and_thinking_round_trip_through_the_catalog() {
+    let path = std::env::temp_dir().join(format!("loom-persistence-{}.db", Uuid::new_v4()));
+    let persistence = FilePersistence::open(&path).unwrap();
+    let mut manager = SessionManager::default();
+    let (session, _) = manager
+        .create_in_workspace(WorkspaceId::new(), "Intended model session")
+        .unwrap();
+    let (other, _) = manager
+        .create_in_workspace(session.workspace_id, "Default session")
+        .unwrap();
+    let (updated, _) = manager
+        .set_intended_model(
+            session.id,
+            Some("loom:model:v1:[\"openai\",\"gpt-5\"]".to_owned()),
+            Some(loom_core::ThinkingLevel::High),
+        )
+        .unwrap()
+        .unwrap();
+
+    persistence
+        .save_state_with_sessions(&manager.export_state())
+        .unwrap();
+    let restored = persistence.load_sessions().unwrap().unwrap();
+
+    assert_eq!(restored, manager.export_state());
+    assert_eq!(
+        restored.sessions[&updated.id].intended_model.as_deref(),
+        Some("loom:model:v1:[\"openai\",\"gpt-5\"]")
+    );
+    assert_eq!(
+        restored.sessions[&updated.id].intended_thinking,
+        Some(loom_core::ThinkingLevel::High)
+    );
+    assert_eq!(restored.sessions[&other.id].intended_model, None);
+    assert_eq!(restored.sessions[&other.id].intended_thinking, None);
+
+    // Clearing removes both fields cleanly.
+    let (cleared, _) = manager
+        .set_intended_model(session.id, None, None)
+        .unwrap()
+        .unwrap();
+    persistence
+        .save_state_with_sessions(&manager.export_state())
+        .unwrap();
+    let restored_after_clear = persistence.load_sessions().unwrap().unwrap();
+    assert_eq!(
+        restored_after_clear.sessions[&cleared.id].intended_model,
+        None
+    );
+    assert_eq!(
+        restored_after_clear.sessions[&cleared.id].intended_thinking,
+        None
+    );
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn typed_session_catalog_round_trips_and_uses_the_picker_index() {
     let path = std::env::temp_dir().join(format!("loom-persistence-{}.db", Uuid::new_v4()));
     let persistence = FilePersistence::open(&path).unwrap();
@@ -361,6 +418,7 @@ fn session_and_workspace_settings_are_bounded_indexed_and_atomic() {
             task: "indexed run summary".to_owned(),
             jev: None,
             model: ModelId::new("deterministic-model"),
+            thinking: None,
             state: AgentRunState::Completed,
             started_at: Timestamp::from_unix_millis(1000),
             updated_at: Timestamp::from_unix_millis(2000),
@@ -1347,6 +1405,8 @@ fn child_snapshot(
         created_at: Timestamp::now(),
         updated_at: Timestamp::now(),
         title_source: loom_core::SessionTitleSource::Auto,
+        intended_model: None,
+        intended_thinking: None,
     }
 }
 
@@ -1586,6 +1646,7 @@ fn deleted_sessions_lose_their_rows_and_unused_content_in_one_transaction() {
                     task: "delete me".to_owned(),
                     jev: None,
                     model: ModelId::new("deterministic/demo"),
+                    thinking: None,
                     state: AgentRunState::Completed,
                     started_at: Timestamp::from_unix_millis(1_000),
                     updated_at: Timestamp::from_unix_millis(2_000),
@@ -1611,6 +1672,7 @@ fn deleted_sessions_lose_their_rows_and_unused_content_in_one_transaction() {
                     task: "keep me".to_owned(),
                     jev: None,
                     model: ModelId::new("deterministic/demo"),
+                    thinking: None,
                     state: AgentRunState::Completed,
                     started_at: Timestamp::from_unix_millis(1_000),
                     updated_at: Timestamp::from_unix_millis(2_000),

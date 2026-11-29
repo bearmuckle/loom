@@ -152,6 +152,46 @@ impl SupervisorState {
         self.error = None;
     }
 
+    /// Applies a server-side fragment merge response (allowlist or model
+    /// preferences) without clobbering unsaved local edits to general policy
+    /// fields (AFK toggles/thresholds, hung watch, usage guard, carry-on).
+    ///
+    /// Returns `true` if the response matched the currently loaded scope (so
+    /// local general-policy edits and carry-on input were preserved), or
+    /// `false` if the scope differed and a full [`Self::apply_policy`] replace
+    /// was performed instead.
+    pub(crate) fn apply_merged_policy_fragments(
+        &mut self,
+        scope: SupervisorScope,
+        version: u64,
+        stored: bool,
+        policy: SupervisorPolicy,
+        catalog: SupervisorAllowlistCatalog,
+    ) -> bool {
+        if self.scope != Some(scope) {
+            self.apply_policy(scope, version, stored, policy, catalog);
+            return false;
+        }
+        self.version = version;
+        self.stored = stored;
+        self.policy.afk.extra_read_only_tools = policy.afk.extra_read_only_tools;
+        self.policy.afk.extra_read_only_commands = policy.afk.extra_read_only_commands;
+        self.policy.model_preferences = policy.model_preferences;
+        if !catalog.builtin_read_only_tools.is_empty()
+            || !catalog.builtin_read_only_commands.is_empty()
+            || !catalog.forbidden_tools.is_empty()
+            || !catalog.forbidden_commands.is_empty()
+        {
+            self.catalog = catalog;
+        }
+        self.loading_policy = false;
+        self.saving_policy = false;
+        self.updating_allowlist = false;
+        self.updating_model_preferences = false;
+        self.error = None;
+        true
+    }
+
     pub(crate) fn apply_decisions(
         &mut self,
         decisions: Vec<SupervisorDecisionRecord>,

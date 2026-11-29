@@ -19,6 +19,7 @@ fn run_snapshot(view: &LoomView, state: AgentRunState) -> AgentRunSnapshot {
         task: "task".to_owned(),
         jev: None,
         model: ModelId::new("deterministic/demo"),
+        thinking: None,
         state,
         started_at: Timestamp::now(),
         updated_at: Timestamp::now(),

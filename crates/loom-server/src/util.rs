@@ -578,6 +578,7 @@ pub(crate) fn runtime_state_from_durable_config(
         task: AgentTask {
             task: summary.snapshot.task.clone(),
             model: summary.snapshot.model.clone(),
+            thinking: summary.snapshot.thinking,
             system_instructions: config.system_instructions,
             repository_instructions: config.repository_instructions,
         },

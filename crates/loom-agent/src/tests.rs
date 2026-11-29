@@ -867,6 +867,7 @@ fn switching_model_binds_the_new_provider_to_the_workspace() {
     let changed = runtime
         .set_model(
             ModelId::new("second/demo"),
+            None,
             Box::new(WorkspaceRecordingProvider {
                 descriptor: recording_descriptor("second/demo", "second"),
                 bound: Arc::clone(&bound),
@@ -4389,5 +4390,93 @@ fn replacing_the_provider_keeps_the_run_model_pricing_and_cursor() {
     assert_eq!(runtime.options.input_cost_micros_per_1k, 7);
     assert_eq!(runtime.options.output_cost_micros_per_1k, 11);
     assert!(published.lock().unwrap().is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn run_thinking_level_reaches_model_request_and_updates_on_set_model() {
+    struct CaptureThinkingProvider {
+        descriptor: loom_model::ModelDescriptor,
+        seen: Arc<Mutex<Vec<Option<loom_core::ThinkingLevel>>>>,
+    }
+
+    impl ModelProvider for CaptureThinkingProvider {
+        fn descriptor(&self) -> &loom_model::ModelDescriptor {
+            &self.descriptor
+        }
+
+        fn stream(
+            &mut self,
+            request: &ModelRequest,
+            _cancel: &CancellationToken,
+            sink: &mut dyn loom_model::ModelStreamSink,
+        ) -> Result<()> {
+            self.seen.lock().unwrap().push(request.options.thinking);
+            sink.emit(ModelStreamEvent::TextDelta {
+                text: "done".to_owned(),
+            })?;
+            sink.emit(ModelStreamEvent::Completed {
+                reason: loom_model::FinishReason::Stop,
+            })?;
+            Ok(())
+        }
+    }
+
+    let root = workspace();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let first_model = ModelId::new("openai/gpt-5");
+    let mut task = AgentTask::new("inspect code", first_model.clone()).unwrap();
+    task.thinking = Some(loom_core::ThinkingLevel::High);
+
+    let mut runtime = AgentRuntime::new(
+        AgentSessionId::new(),
+        task,
+        Box::new(CaptureThinkingProvider {
+            descriptor: recording_descriptor(first_model.as_str(), "openai"),
+            seen: Arc::clone(&seen),
+        }),
+        ToolExecutor::new(&root).unwrap(),
+    );
+    assert_eq!(
+        runtime.snapshot().thinking,
+        Some(loom_core::ThinkingLevel::High)
+    );
+    runtime.begin().unwrap();
+    runtime.run_step().unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![Some(loom_core::ThinkingLevel::High)]
+    );
+
+    // Switching model + thinking updates both snapshot and subsequent ModelRequest.
+    let second_model = ModelId::new("openai/o3");
+    let changed = runtime
+        .set_model(
+            second_model.clone(),
+            Some(loom_core::ThinkingLevel::Low),
+            Box::new(CaptureThinkingProvider {
+                descriptor: recording_descriptor(second_model.as_str(), "openai"),
+                seen: Arc::clone(&seen),
+            }),
+            0,
+            0,
+        )
+        .unwrap();
+    assert!(changed);
+    assert_eq!(runtime.snapshot().model, second_model);
+    assert_eq!(
+        runtime.snapshot().thinking,
+        Some(loom_core::ThinkingLevel::Low)
+    );
+    runtime.message_entry("follow up".to_owned()).unwrap();
+    runtime.run_step().unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![
+            Some(loom_core::ThinkingLevel::High),
+            Some(loom_core::ThinkingLevel::Low),
+        ]
+    );
+
     fs::remove_dir_all(root).unwrap();
 }

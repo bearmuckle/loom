@@ -1465,7 +1465,8 @@ async fn reconnect_resumes_journal_and_approves_a_run_after_disconnect() {
             RunRequest::StartSessionAgentRun {
                 session_id: session.id,
                 task: "remote durable task".to_owned(),
-                model: ModelId::new("deterministic/demo"),
+                model: Some(ModelId::new("deterministic/demo")),
+                thinking: None,
                 system_instructions: None,
                 repository_instructions: None,
             },
@@ -2426,7 +2427,8 @@ async fn the_demo_provider_choice_serves_a_deterministic_run_over_the_wire() {
             RunRequest::StartSessionAgentRun {
                 session_id: session.id,
                 task: "demo registry run".to_owned(),
-                model: ModelId::new("deterministic/demo"),
+                model: Some(ModelId::new("deterministic/demo")),
+                thinking: None,
                 system_instructions: None,
                 repository_instructions: None,
             },

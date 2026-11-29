@@ -96,7 +96,8 @@ fn start_run(
         ClientRequest::Run(RunRequest::StartSessionAgentRun {
             session_id,
             task: "hello".to_owned(),
-            model: deterministic_descriptor().id,
+            model: Some(deterministic_descriptor().id),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         }),

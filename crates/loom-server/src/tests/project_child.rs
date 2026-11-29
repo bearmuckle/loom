@@ -109,7 +109,8 @@ fn m5_session_projections_reconnect_and_archive_authoritatively() {
         RunRequest::StartSessionAgentRun {
             session_id: session.id,
             task: "inspect the workspace".to_owned(),
-            model: loom_model::ModelId::new("deterministic/demo"),
+            model: Some(loom_model::ModelId::new("deterministic/demo")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },
@@ -358,6 +359,8 @@ fn archiving_project_requires_terminal_children_then_archives_the_tree() {
         created_at,
         updated_at: created_at,
         title_source: loom_core::SessionTitleSource::Auto,
+        intended_model: None,
+        intended_thinking: None,
     };
     let task = loom_core::DelegatedTaskRecord {
         task_id: loom_core::TaskId::new(),
@@ -540,7 +543,8 @@ fn project_concurrency_limit_queues_additional_children() {
                 ClientRequest::Run(RunRequest::StartSessionAgentRun{
                     session_id: second.1.session_id,
                     task: "Bypass the project queue".into(),
-                    model: ModelId::new("slow/model"),
+                    model: Some(ModelId::new("slow/model")),
+                    thinking: None,
                     system_instructions: None,
                     repository_instructions: None,
                 }),
@@ -853,6 +857,8 @@ fn project_child_control_covers_lifecycle_and_parent_grants() {
         created_at,
         updated_at: created_at,
         title_source: loom_core::SessionTitleSource::Auto,
+        intended_model: None,
+        intended_thinking: None,
     };
     let task = loom_core::DelegatedTaskRecord {
         task_id,
@@ -964,6 +970,8 @@ fn project_child_control_covers_lifecycle_and_parent_grants() {
         created_at,
         updated_at: created_at,
         title_source: loom_core::SessionTitleSource::Auto,
+        intended_model: None,
+        intended_thinking: None,
     };
     persistence
         .create_project_child(
@@ -1224,6 +1232,8 @@ fn project_child_control_covers_lifecycle_and_parent_grants() {
         created_at,
         updated_at: created_at,
         title_source: loom_core::SessionTitleSource::Auto,
+        intended_model: None,
+        intended_thinking: None,
     };
     persistence
         .create_project_child(
@@ -1341,7 +1351,8 @@ fn cancelling_a_child_running_a_sleep_command_stops_promptly() {
             RunRequest::StartSessionAgentRun {
                 session_id: root,
                 task: "Delegate a long sleep task.".to_owned(),
-                model: model_id.clone(),
+                model: Some(model_id.clone()),
+                thinking: None,
                 system_instructions: None,
                 repository_instructions: None,
             },
@@ -2076,6 +2087,8 @@ fn a_terminal_wait_separates_parked_children_from_terminal_ones() {
         created_at,
         updated_at: created_at,
         title_source: loom_core::SessionTitleSource::Auto,
+        intended_model: None,
+        intended_thinking: None,
     };
     let parked_task = loom_core::DelegatedTaskRecord {
         task_id: parked_task_id,
@@ -2713,6 +2726,8 @@ fn a_child_state_change_journals_the_agent_record_to_its_parent() {
         created_at,
         updated_at: created_at,
         title_source: loom_core::SessionTitleSource::Auto,
+        intended_model: None,
+        intended_thinking: None,
     };
     let task = loom_core::DelegatedTaskRecord {
         task_id: loom_core::TaskId::new(),
@@ -2885,6 +2900,8 @@ fn auto_archive_policy_archives_a_completed_child_agent() {
             created_at,
             updated_at: created_at,
             title_source: loom_core::SessionTitleSource::Auto,
+            intended_model: None,
+            intended_thinking: None,
         };
         let task = loom_core::DelegatedTaskRecord {
             task_id: loom_core::TaskId::new(),
@@ -3092,6 +3109,8 @@ fn auto_archive_waits_for_code_integration() {
         created_at,
         updated_at: created_at,
         title_source: loom_core::SessionTitleSource::Auto,
+        intended_model: None,
+        intended_thinking: None,
     };
     let task = loom_core::DelegatedTaskRecord {
         task_id: loom_core::TaskId::new(),

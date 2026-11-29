@@ -135,6 +135,8 @@ fn add_code_child(
         created_at,
         updated_at: created_at,
         title_source: loom_core::SessionTitleSource::Auto,
+        intended_model: None,
+        intended_thinking: None,
     };
     let task = loom_core::DelegatedTaskRecord {
         task_id,
@@ -1604,7 +1606,8 @@ fn live_manager_project_fixture(
             RunRequest::StartSessionAgentRun {
                 session_id: root_id,
                 task: "Delegate one code task and wait for it.".to_owned(),
-                model: model_id.clone(),
+                model: Some(model_id.clone()),
+                thinking: None,
                 system_instructions: None,
                 repository_instructions: None,
             },
@@ -1947,6 +1950,7 @@ fn deleting_an_archived_session_with_a_stale_run_summary_succeeds() {
             task: "Interrupted by a crash before its checkpoint".to_owned(),
             jev: None,
             model: ModelId::new("fixture/stale-run"),
+            thinking: None,
             state: AgentRunState::Executing,
             started_at: created_at,
             updated_at: created_at,

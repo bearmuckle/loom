@@ -263,6 +263,7 @@ impl InProcessBackend {
                     if let Some(switch) = task_handle.take_model_switch() {
                         let PendingModelSwitch {
                             model,
+                            thinking,
                             provider,
                             pin,
                             input_cost_micros_per_1k,
@@ -275,6 +276,7 @@ impl InProcessBackend {
                                 .unwrap_or_else(PoisonError::into_inner);
                             let changed = runtime.set_model(
                                 model.clone(),
+                                thinking,
                                 provider,
                                 input_cost_micros_per_1k,
                                 output_cost_micros_per_1k,
@@ -293,6 +295,7 @@ impl InProcessBackend {
                                 let event = AgentEvent::ModelChanged {
                                     run_id: task_handle.run_id,
                                     model,
+                                    thinking,
                                 };
                                 if let Err(error) =
                                     backend.record_agent_event(task_handle.session_id, event)

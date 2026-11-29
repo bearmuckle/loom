@@ -178,6 +178,40 @@ mod tests {
             openai_request_payload(&request)["tools"][0]["function"]["name"],
             "search"
         );
+
+        // When thinking is absent, neither payload emits a reasoning/effort field.
+        assert!(
+            openai_request_payload(&request)
+                .get("reasoning_effort")
+                .is_none()
+        );
+        assert!(
+            responses_request_payload(&request)
+                .get("reasoning")
+                .is_none()
+        );
+
+        // When thinking is set, both OpenAI Chat Completions and Responses API
+        // payloads carry the mapped effort value.
+        for (level, expected_effort) in [
+            (loom_core::ThinkingLevel::Off, "none"),
+            (loom_core::ThinkingLevel::Low, "low"),
+            (loom_core::ThinkingLevel::Medium, "medium"),
+            (loom_core::ThinkingLevel::High, "high"),
+            (loom_core::ThinkingLevel::Max, "high"),
+        ] {
+            request.options.thinking = Some(level);
+            let chat_payload = openai_request_payload(&request);
+            assert_eq!(
+                chat_payload["reasoning_effort"], expected_effort,
+                "chat payload effort mismatch for {level}"
+            );
+            let resp_payload = responses_request_payload(&request);
+            assert_eq!(
+                resp_payload["reasoning"]["effort"], expected_effort,
+                "responses payload effort mismatch for {level}"
+            );
+        }
     }
 
     /// Regression: OpenCode Zen serves the claude models over an

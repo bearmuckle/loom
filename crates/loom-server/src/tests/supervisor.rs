@@ -145,7 +145,8 @@ fn without_saved_policy_supervisor_sends_zero_requests() {
         ClientRequest::Run(RunRequest::StartSessionAgentRun {
             session_id,
             task: "list files".to_owned(),
-            model: model_id,
+            model: Some(model_id),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         }),
@@ -420,7 +421,8 @@ async fn afk_approves_read_only_within_1s_and_rejects_write_after_deny_after() {
         ClientRequest::Run(RunRequest::StartSessionAgentRun {
             session_id,
             task: "inspect and edit".to_owned(),
-            model: model_id,
+            model: Some(model_id),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         }),
@@ -587,7 +589,8 @@ fn server_restart_during_pending_approval_gives_exactly_one_approval() {
             ClientRequest::Run(RunRequest::StartSessionAgentRun {
                 session_id,
                 task: "list files".to_owned(),
-                model: model_id.clone(),
+                model: Some(model_id.clone()),
+                thinking: None,
                 system_instructions: None,
                 repository_instructions: None,
             }),
@@ -758,7 +761,8 @@ fn user_approving_first_gives_bot_conflict_and_bot_sends_nothing_more() {
         ClientRequest::Run(RunRequest::StartSessionAgentRun {
             session_id,
             task: "read".to_owned(),
-            model: model_id,
+            model: Some(model_id),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         }),
@@ -907,7 +911,8 @@ fn hung_watch_notice_comes_exactly_once_per_tool_call_after_threshold() {
         ClientRequest::Run(RunRequest::StartSessionAgentRun {
             session_id,
             task: "long command".to_owned(),
-            model: model_id,
+            model: Some(model_id),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         }),
@@ -1216,6 +1221,7 @@ fn non_operator_persons_and_session_scoped_tokens_cannot_escalate_supervisor_req
                 session_id: session_a,
                 kind: "routine".to_owned(),
                 model_id: "fast".to_owned(),
+                thinking: None,
                 reason: "routine task".to_owned(),
             },
             outcome: SupervisorDecisionOutcome::Recorded,
@@ -1629,7 +1635,8 @@ fn project_scoped_usage_guard_fires_for_active_project_and_lists_under_project_s
         ClientRequest::Run(RunRequest::StartSessionAgentRun {
             session_id,
             task: "check project usage".to_owned(),
-            model: model_id,
+            model: Some(model_id),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         }),
@@ -2382,7 +2389,8 @@ fn resolve_propose_model_switches_run_model_handles_no_run_and_enforces_auth() {
         ClientRequest::Run(RunRequest::StartSessionAgentRun {
             session_id: session_with_run,
             task: "Say hi".to_owned(),
-            model: first_qualified.clone(),
+            model: Some(first_qualified.clone()),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         }),
@@ -2416,6 +2424,7 @@ fn resolve_propose_model_switches_run_model_handles_no_run_and_enforces_auth() {
                 session_id: target_session,
                 kind: "review".to_owned(),
                 model_id: model_id.as_str().to_owned(),
+                thinking: None,
                 reason: "Switch to model-beta for review".to_owned(),
             },
             outcome: SupervisorDecisionOutcome::Recorded,
@@ -2627,4 +2636,471 @@ fn resolve_propose_model_switches_run_model_handles_no_run_and_enforces_auth() {
                     && model_id == second_qualified.as_str()
             )
     }));
+}
+
+#[test]
+fn supervisor_bot_is_denied_set_agent_run_model_even_when_preference_stored() {
+    use loom_model::{ModelCapabilities, ModelDescriptor, ProviderConfig, ProviderId};
+    use loom_providers::ProviderRegistry;
+    use loom_supervisor::derive_proposal_id;
+
+    let endpoint = ScriptedOpenAiEndpoint::start();
+    let provider_id = ProviderId::new("scripted");
+    let first_raw = ModelId::new("model-alpha");
+    let second_raw = ModelId::new("model-beta");
+    let first_qualified = ModelId::for_provider(&provider_id, &first_raw);
+    let second_qualified = ModelId::for_provider(&provider_id, &second_raw);
+
+    let descriptor = |id: ModelId| ModelDescriptor {
+        id,
+        provider: provider_id.clone(),
+        display_name: "Scripted test model".to_owned(),
+        context_window: Some(16_384),
+        max_input_tokens: None,
+        max_output_tokens: None,
+        capabilities: ModelCapabilities {
+            streaming: false,
+            tool_calling: true,
+            vision: false,
+            json_mode: false,
+        },
+    };
+    let mut config = ProviderConfig::openai_compatible(
+        provider_id.clone(),
+        "Scripted",
+        &endpoint.endpoint,
+        descriptor(first_raw.clone()),
+        None,
+    );
+    config.models.push(descriptor(second_raw.clone()));
+    let registry = ProviderRegistry::default();
+    registry.register(config).unwrap();
+
+    let backend = InProcessBackend::with_provider_registry(registry);
+    let operator = backend.connect();
+    negotiate(&operator);
+    let bot = backend.connect_supervisor_bot();
+    negotiate(&bot);
+
+    let (workspace_id, session_id) = create_workspace_and_session(&operator, "bot-auth-model");
+    let scope = SupervisorScope::Workspace(workspace_id);
+
+    // Store a model preference referencing second_qualified so we prove the
+    // bot principal is still denied (fail-closed) even with a stored preference.
+    req(
+        &operator,
+        ClientRequest::Supervisor(SupervisorRequest::SetModelPreference {
+            scope,
+            expected_version: 0,
+            kind: "default".to_owned(),
+            model: second_qualified.as_str().to_owned(),
+            thinking: Some(loom_protocol::ThinkingLevel::High),
+            fallbacks: Vec::new(),
+        }),
+    )
+    .unwrap();
+
+    let ServerResponse::Run(RunResponse::AgentRunStarted(run)) = req(
+        &operator,
+        ClientRequest::Run(RunRequest::StartSessionAgentRun {
+            session_id,
+            task: "initial".to_owned(),
+            model: Some(first_qualified.clone()),
+            thinking: None,
+            system_instructions: None,
+            repository_instructions: None,
+        }),
+    )
+    .unwrap() else {
+        panic!("expected AgentRunStarted");
+    };
+    let run_id = run.id;
+    let turn = endpoint
+        .requests
+        .recv_timeout(Duration::from_secs(10))
+        .expect("scripted turn");
+    endpoint.respond_with_text(turn, "Hello");
+    let _ = await_settled_run(&operator, run_id);
+
+    // 1. Supervisor bot cannot switch to an arbitrary or preference-backed model.
+    for target in [ModelId::new("deterministic/demo"), second_qualified.clone()] {
+        let err = req(
+            &bot,
+            ClientRequest::Run(RunRequest::SetAgentRunModel {
+                run_id,
+                model: target,
+                thinking: Some(loom_protocol::ThinkingLevel::High),
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::AuthorizationDenied);
+    }
+
+    // Run model remains untouched.
+    let ServerResponse::Run(RunResponse::AgentRun(unchanged)) = req(
+        &operator,
+        ClientRequest::Run(RunRequest::GetAgentRun { run_id }),
+    )
+    .unwrap() else {
+        panic!("expected AgentRun");
+    };
+    assert_eq!(unchanged.model, first_qualified);
+    assert_eq!(unchanged.thinking, None);
+
+    // 2. Operator accepting a ProposeModel proposal (with thinking) still applies.
+    let decision_id = derive_decision_id(scope, 1, "propose-model:with-thinking");
+    let proposal_id = derive_proposal_id(decision_id);
+    let decision = SupervisorDecisionRecord {
+        id: decision_id,
+        scope,
+        workspace_id,
+        project_id: None,
+        session_id: Some(session_id),
+        run_id: Some(run_id),
+        tool_call_id: None,
+        policy_version: 1,
+        action: SupervisorAction::ProposeModel {
+            session_id,
+            kind: "default".to_owned(),
+            model_id: second_qualified.as_str().to_owned(),
+            thinking: Some(loom_protocol::ThinkingLevel::High),
+            reason: "Apply default model preference with high thinking.".to_owned(),
+        },
+        outcome: SupervisorDecisionOutcome::Recorded,
+        dedupe_key: Some("propose-model:with-thinking".to_owned()),
+        created_at: Timestamp::now(),
+    };
+    req(
+        &operator,
+        ClientRequest::Supervisor(SupervisorRequest::RecordDecision {
+            decision: Box::new(decision),
+        }),
+    )
+    .unwrap();
+    let ServerResponse::Supervisor(SupervisorResponse::ProposalResolved { proposal }) = req(
+        &operator,
+        ClientRequest::Supervisor(SupervisorRequest::ResolveProposal {
+            proposal_id,
+            accept: true,
+        }),
+    )
+    .unwrap() else {
+        panic!("expected ProposalResolved");
+    };
+    assert_eq!(proposal.status, SupervisorProposalStatus::Accepted);
+    let ServerResponse::Run(RunResponse::AgentRun(switched)) = req(
+        &operator,
+        ClientRequest::Run(RunRequest::GetAgentRun { run_id }),
+    )
+    .unwrap() else {
+        panic!("expected AgentRun");
+    };
+    assert_eq!(switched.model, second_qualified);
+    assert_eq!(switched.thinking, Some(loom_protocol::ThinkingLevel::High));
+}
+
+#[test]
+fn accept_propose_model_on_idle_session_persists_intended_model_and_consumes_on_start() {
+    use loom_model::{ModelCapabilities, ModelDescriptor, ProviderConfig, ProviderId};
+    use loom_protocol::SupervisorProposalResolutionOutcome;
+    use loom_providers::ProviderRegistry;
+    use loom_supervisor::derive_proposal_id;
+
+    let endpoint = ScriptedOpenAiEndpoint::start();
+    let provider_id = ProviderId::new("scripted");
+    let first_raw = ModelId::new("model-alpha");
+    let second_raw = ModelId::new("model-beta");
+    let first_qualified = ModelId::for_provider(&provider_id, &first_raw);
+    let second_qualified = ModelId::for_provider(&provider_id, &second_raw);
+
+    let descriptor = |id: ModelId| ModelDescriptor {
+        id,
+        provider: provider_id.clone(),
+        display_name: "Scripted test model".to_owned(),
+        context_window: Some(16_384),
+        max_input_tokens: None,
+        max_output_tokens: None,
+        capabilities: ModelCapabilities {
+            streaming: false,
+            tool_calling: true,
+            vision: false,
+            json_mode: false,
+        },
+    };
+    let mut config = ProviderConfig::openai_compatible(
+        provider_id.clone(),
+        "Scripted",
+        &endpoint.endpoint,
+        descriptor(first_raw.clone()),
+        None,
+    );
+    config.models.push(descriptor(second_raw.clone()));
+    let registry = ProviderRegistry::default();
+    registry.register(config).unwrap();
+
+    let backend = InProcessBackend::with_provider_registry(registry);
+    let operator = backend.connect();
+    negotiate(&operator);
+
+    let (workspace_id, session_consume) =
+        create_workspace_and_session(&operator, "Idle consume session");
+    let scope = SupervisorScope::Workspace(workspace_id);
+
+    let create_session = |name: &str| {
+        let ServerResponse::Session(SessionResponse::AgentSessionCreated(s)) = req(
+            &operator,
+            ClientRequest::Workspace(WorkspaceRequest::CreateAgentSessionInWorkspace {
+                workspace_id,
+                name: name.to_owned(),
+            }),
+        )
+        .unwrap() else {
+            panic!("expected AgentSessionCreated");
+        };
+        s.id
+    };
+
+    let record_model_proposal =
+        |session_id: AgentSessionId,
+         key: &str,
+         model: &ModelId,
+         thinking: Option<loom_protocol::ThinkingLevel>| {
+            let decision_id = derive_decision_id(scope, 1, key);
+            let proposal_id = derive_proposal_id(decision_id);
+            let decision = SupervisorDecisionRecord {
+                id: decision_id,
+                scope,
+                workspace_id,
+                project_id: None,
+                session_id: Some(session_id),
+                run_id: None,
+                tool_call_id: None,
+                policy_version: 1,
+                action: SupervisorAction::ProposeModel {
+                    session_id,
+                    kind: "review".to_owned(),
+                    model_id: model.as_str().to_owned(),
+                    thinking,
+                    reason: "Propose model for next run".to_owned(),
+                },
+                outcome: SupervisorDecisionOutcome::Recorded,
+                dedupe_key: Some(key.to_owned()),
+                created_at: Timestamp::now(),
+            };
+            req(
+                &operator,
+                ClientRequest::Supervisor(SupervisorRequest::RecordDecision {
+                    decision: Box::new(decision),
+                }),
+            )
+            .unwrap();
+            proposal_id
+        };
+
+    // 1. Starting without model on a fresh session (no intended_model) fails with InvalidRequest.
+    for missing in [None, Some(ModelId::new("   "))] {
+        let err = req(
+            &operator,
+            ClientRequest::Run(RunRequest::StartSessionAgentRun {
+                session_id: session_consume,
+                task: "needs model".to_owned(),
+                model: missing,
+                thinking: None,
+                system_instructions: None,
+                repository_instructions: None,
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidRequest);
+    }
+
+    // 2. Unauthorized accept (Participant role) fails and does NOT set intended_model.
+    let tokens = AuthTokenStore::new();
+    let participant_identity = ParticipantIdentity {
+        id: ParticipantId::new(),
+        display_name: "viewer-2".to_owned(),
+    };
+    let issued = tokens
+        .issue_for_participant(AuthorizationScope::all(), participant_identity.clone())
+        .unwrap();
+    let participant = backend.connect_authenticated(tokens.authenticate(&issued.token).unwrap());
+    negotiate(&participant);
+    req(
+        &operator,
+        ClientRequest::Access(AccessRequest::GrantSessionAccess {
+            session_id: session_consume,
+            participant_id: participant_identity.id,
+        }),
+    )
+    .unwrap();
+    req(
+        &operator,
+        ClientRequest::Access(AccessRequest::SetSessionRole {
+            session_id: session_consume,
+            participant_id: participant_identity.id,
+            role: SessionRole::Participant,
+        }),
+    )
+    .unwrap();
+    let proposal_id = record_model_proposal(
+        session_consume,
+        "idle-propose:consume",
+        &second_qualified,
+        Some(loom_protocol::ThinkingLevel::High),
+    );
+    assert_eq!(
+        req(
+            &participant,
+            ClientRequest::Supervisor(SupervisorRequest::ResolveProposal {
+                proposal_id,
+                accept: true,
+            }),
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::AuthorizationDenied
+    );
+    let ServerResponse::Session(SessionResponse::AgentSession(before_accept)) = req(
+        &operator,
+        ClientRequest::Session(SessionRequest::GetAgentSession {
+            session_id: session_consume,
+        }),
+    )
+    .unwrap() else {
+        panic!("expected AgentSession");
+    };
+    assert_eq!(before_accept.intended_model, None);
+    assert_eq!(before_accept.intended_thinking, None);
+
+    // 3. Operator accept persists intended_model + intended_thinking and journals Accepted / RecordedNoActiveRun.
+    let ServerResponse::Supervisor(SupervisorResponse::ProposalResolved { proposal }) = req(
+        &operator,
+        ClientRequest::Supervisor(SupervisorRequest::ResolveProposal {
+            proposal_id,
+            accept: true,
+        }),
+    )
+    .unwrap() else {
+        panic!("expected ProposalResolved");
+    };
+    assert_eq!(proposal.status, SupervisorProposalStatus::Accepted);
+    assert!(matches!(
+        proposal.resolution_outcome,
+        Some(SupervisorProposalResolutionOutcome::RecordedNoActiveRun {
+            ref model_id,
+            ref detail,
+        }) if model_id == second_qualified.as_str() && detail.contains("next-run model")
+    ));
+    let ServerResponse::Session(SessionResponse::AgentSession(after_accept)) = req(
+        &operator,
+        ClientRequest::Session(SessionRequest::GetAgentSession {
+            session_id: session_consume,
+        }),
+    )
+    .unwrap() else {
+        panic!("expected AgentSession");
+    };
+    assert_eq!(
+        after_accept.intended_model.as_deref(),
+        Some(second_qualified.as_str())
+    );
+    assert_eq!(
+        after_accept.intended_thinking,
+        Some(loom_protocol::ThinkingLevel::High)
+    );
+
+    // 4. Later StartSessionAgentRun without `model` consumes intended_model + intended_thinking,
+    //    sends reasoning_effort="high" to the OpenAI-compatible provider, and clears them.
+    let ServerResponse::Run(RunResponse::AgentRunStarted(started)) = req(
+        &operator,
+        ClientRequest::Run(RunRequest::StartSessionAgentRun {
+            session_id: session_consume,
+            task: "run with stored model".to_owned(),
+            model: None,
+            thinking: None,
+            system_instructions: None,
+            repository_instructions: None,
+        }),
+    )
+    .unwrap() else {
+        panic!("expected AgentRunStarted");
+    };
+    assert_eq!(started.model, second_qualified);
+    assert_eq!(started.thinking, Some(loom_protocol::ThinkingLevel::High));
+    let turn = endpoint
+        .requests
+        .recv_timeout(Duration::from_secs(10))
+        .expect("scripted turn");
+    assert_eq!(turn.request["model"], "model-beta");
+    assert_eq!(turn.request["reasoning_effort"], "high");
+    endpoint.respond_with_text(turn, "Done");
+    let _ = await_settled_run(&operator, started.id);
+
+    let ServerResponse::Session(SessionResponse::AgentSession(after_start)) = req(
+        &operator,
+        ClientRequest::Session(SessionRequest::GetAgentSession {
+            session_id: session_consume,
+        }),
+    )
+    .unwrap() else {
+        panic!("expected AgentSession");
+    };
+    assert_eq!(after_start.intended_model, None);
+    assert_eq!(after_start.intended_thinking, None);
+
+    // 5. Explicit client model ALWAYS wins over stored intended_model and clears it.
+    let session_override = create_session("Idle override session");
+    let override_proposal = record_model_proposal(
+        session_override,
+        "idle-propose:override",
+        &second_qualified,
+        Some(loom_protocol::ThinkingLevel::High),
+    );
+    req(
+        &operator,
+        ClientRequest::Supervisor(SupervisorRequest::ResolveProposal {
+            proposal_id: override_proposal,
+            accept: true,
+        }),
+    )
+    .unwrap();
+    let ServerResponse::Run(RunResponse::AgentRunStarted(explicit_run)) = req(
+        &operator,
+        ClientRequest::Run(RunRequest::StartSessionAgentRun {
+            session_id: session_override,
+            task: "explicit model wins".to_owned(),
+            model: Some(first_qualified.clone()),
+            thinking: Some(loom_protocol::ThinkingLevel::Low),
+            system_instructions: None,
+            repository_instructions: None,
+        }),
+    )
+    .unwrap() else {
+        panic!("expected AgentRunStarted");
+    };
+    assert_eq!(explicit_run.model, first_qualified);
+    assert_eq!(
+        explicit_run.thinking,
+        Some(loom_protocol::ThinkingLevel::Low)
+    );
+    let turn = endpoint
+        .requests
+        .recv_timeout(Duration::from_secs(10))
+        .expect("scripted override turn");
+    assert_eq!(turn.request["model"], "model-alpha");
+    assert_eq!(turn.request["reasoning_effort"], "low");
+    endpoint.respond_with_text(turn, "Explicit won");
+    let _ = await_settled_run(&operator, explicit_run.id);
+
+    let ServerResponse::Session(SessionResponse::AgentSession(after_override)) = req(
+        &operator,
+        ClientRequest::Session(SessionRequest::GetAgentSession {
+            session_id: session_override,
+        }),
+    )
+    .unwrap() else {
+        panic!("expected AgentSession");
+    };
+    assert_eq!(after_override.intended_model, None);
+    assert_eq!(after_override.intended_thinking, None);
 }

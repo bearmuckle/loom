@@ -352,6 +352,20 @@ pub(crate) fn parse_session_title_source(source: &str) -> Result<SessionTitleSou
     }
 }
 
+pub(crate) fn thinking_level_name(level: loom_core::ThinkingLevel) -> &'static str {
+    level.as_str()
+}
+
+pub(crate) fn parse_thinking_level(raw: &str) -> Result<loom_core::ThinkingLevel> {
+    raw.parse::<loom_core::ThinkingLevel>().map_err(|_| {
+        LoomError::new(
+            ErrorCode::MalformedPayload,
+            format!("persisted row has an unknown thinking level '{raw}'"),
+            false,
+        )
+    })
+}
+
 pub(crate) fn encode_timestamp(timestamp: Timestamp) -> Result<i64> {
     i64::try_from(timestamp.as_unix_millis()).map_err(|_| {
         LoomError::new(

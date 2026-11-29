@@ -969,6 +969,7 @@ mod tests {
             task: "task".to_owned(),
             jev: None,
             model: loom_model::ModelId::new("deterministic/demo"),
+            thinking: None,
             state,
             started_at: Timestamp::now(),
             updated_at: Timestamp::now(),

@@ -544,32 +544,44 @@ impl InProcessConnection {
                 SupervisorAction::ProposeModel {
                     session_id,
                     model_id,
+                    thinking,
                     ..
                 } => {
                     // Verify the target session still exists before resolving.
                     self.backend.sessions()?.get(*session_id)?;
+                    let thinking_suffix = thinking
+                        .map(|level| format!(" (thinking: {level})"))
+                        .unwrap_or_default();
                     if let Some(run_id) = self.latest_applicable_run_for_session(*session_id)? {
                         let model = ModelId::new(model_id.clone());
                         let set_model_req = ClientRequest::Run(RunRequest::SetAgentRunModel {
                             run_id,
                             model: model.clone(),
+                            thinking: *thinking,
                         });
                         self.authorize_request_access(&set_model_req)?;
-                        self.set_run_model(run_id, model)?;
+                        self.set_run_model(run_id, model, *thinking)?;
                         SupervisorProposalResolutionOutcome::Applied {
                             run_id: Some(run_id),
                             model_id: Some(model_id.clone()),
                             detail: format!(
-                                "Switched run {run_id} to model {}.",
+                                "Switched run {run_id} to model {}{thinking_suffix}.",
                                 format_preference_model_id(model_id)
                             ),
                         }
                     } else {
+                        if let Some((_, record)) = self.backend.sessions()?.set_intended_model(
+                            *session_id,
+                            Some(model_id.clone()),
+                            *thinking,
+                        )? {
+                            self.backend.journal()?.append_session(record);
+                        }
                         SupervisorProposalResolutionOutcome::RecordedNoActiveRun {
                             model_id: model_id.clone(),
                             detail: format!(
-                                "Session {session_id} has no run yet; recorded accepted model {} \
-                                 in the journal (select it when starting the next run).",
+                                "Session {session_id} has no run yet; stored {}{thinking_suffix} \
+                                 as the session's next-run model.",
                                 format_preference_model_id(model_id)
                             ),
                         }

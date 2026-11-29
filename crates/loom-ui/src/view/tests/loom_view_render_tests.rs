@@ -197,6 +197,8 @@ pub(super) fn nested_project_view(focus_handle: gpui_kit::FocusHandle) -> LoomVi
             created_at: timestamp,
             updated_at: timestamp,
             title_source: loom_core::SessionTitleSource::Auto,
+            intended_model: None,
+            intended_thinking: None,
         })
         .collect::<Vec<_>>();
     let mut view = LoomView::new_for_test(focus_handle);
@@ -604,6 +606,7 @@ fn run_projection_maps_messages_plan_and_completion_evidence(cx: &mut TestAppCon
                 task: "inspect the repository".to_owned(),
                 jev: None,
                 model: ModelId::new("deterministic/demo"),
+                thinking: None,
                 state: loom_protocol::AgentRunState::Completed,
                 started_at: Timestamp::from_unix_millis(1),
                 updated_at: Timestamp::from_unix_millis(2),
@@ -662,6 +665,7 @@ fn run_projection_keeps_existing_timeline_and_suppresses_redundant_summary(
                 task: "task".to_owned(),
                 jev: None,
                 model: ModelId::new("deterministic/demo"),
+                thinking: None,
                 state: loom_protocol::AgentRunState::Completed,
                 started_at: Timestamp::from_unix_millis(1),
                 updated_at: Timestamp::from_unix_millis(2),
@@ -730,6 +734,8 @@ fn session_activation_resets_projection_and_resolves_backend_ownership(cx: &mut 
             created_at: Timestamp::from_unix_millis(1),
             updated_at: Timestamp::from_unix_millis(1),
             title_source: loom_core::SessionTitleSource::Auto,
+            intended_model: None,
+            intended_thinking: None,
         });
 
         assert_eq!(view.model, model);
@@ -2672,6 +2678,7 @@ fn a_failed_run_status_row_names_its_reason(cx: &mut TestAppContext) {
             task: "explain the failure".to_owned(),
             jev: None,
             model: ModelId::new("deterministic/demo"),
+            thinking: None,
             state: loom_protocol::AgentRunState::Failed,
             started_at: Timestamp::from_unix_millis(1),
             updated_at: Timestamp::from_unix_millis(2),
@@ -2725,6 +2732,7 @@ fn agent_event_projection_handles_the_run_lifecycle_and_tool_fallback(cx: &mut T
                 task: "update the app".to_owned(),
                 jev: None,
                 model: ModelId::new("deterministic/demo"),
+                thinking: None,
                 state: loom_protocol::AgentRunState::Executing,
                 started_at: Timestamp::from_unix_millis(1),
                 updated_at: Timestamp::from_unix_millis(2),
@@ -2938,7 +2946,8 @@ fn startup_session_load_restores_snapshot_and_source_lists(cx: &mut TestAppConte
                 RunRequest::StartSessionAgentRun {
                     session_id: session.id,
                     task: "startup transcript page".to_owned(),
-                    model: ModelId::new("deterministic/demo"),
+                    model: Some(ModelId::new("deterministic/demo")),
+                    thinking: None,
                     system_instructions: None,
                     repository_instructions: None,
                 },
@@ -2983,6 +2992,7 @@ fn async_session_load_falls_back_to_run_projection_and_ignores_stale_responses(
                 task: "recover the transcript".to_owned(),
                 jev: None,
                 model: ModelId::new("deterministic/demo"),
+                thinking: None,
                 state: loom_protocol::AgentRunState::Completed,
                 started_at: Timestamp::from_unix_millis(1),
                 updated_at: Timestamp::from_unix_millis(2),
@@ -4516,6 +4526,7 @@ fn inspector_renders_the_consolidated_run_tab(cx: &mut TestAppContext) {
             task: "review the right pane".to_owned(),
             jev: None,
             model: ModelId::new("deterministic/demo"),
+            thinking: None,
             state: loom_protocol::AgentRunState::Executing,
             started_at: Timestamp::from_unix_millis(1),
             updated_at: Timestamp::from_unix_millis(2),
@@ -4851,6 +4862,7 @@ fn plan_progress_tracks_steps_and_resets_with_a_new_run(cx: &mut TestAppContext)
                 task: "next".to_owned(),
                 jev: None,
                 model: ModelId::new("deterministic/demo"),
+                thinking: None,
                 state: loom_protocol::AgentRunState::Planning,
                 started_at: Timestamp::from_unix_millis(1),
                 updated_at: Timestamp::from_unix_millis(1),

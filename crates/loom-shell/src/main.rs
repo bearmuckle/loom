@@ -717,7 +717,8 @@ async fn m4_demo_remote(
             RunRequest::StartSessionAgentRun {
                 session_id: session.id,
                 task,
-                model: ModelId::new("deterministic/demo"),
+                model: Some(ModelId::new("deterministic/demo")),
+                thinking: None,
                 system_instructions: Some(
                     "Use the available tools and report validation.".to_owned(),
                 ),
@@ -1322,7 +1323,8 @@ fn start_run(
         RunRequest::StartSessionAgentRun {
             session_id,
             task: options.task.clone(),
-            model: options.model.clone(),
+            model: Some(options.model.clone()),
+            thinking: None,
             system_instructions: Some(
                 "Work methodically, use the available tools, and report validation.".to_owned(),
             ),
@@ -1549,6 +1551,12 @@ fn render_event(envelope: &loom_protocol::ServerEventEnvelope) {
         ServerEvent::AgentSessionTitleSourceChanged { source, .. } => {
             println!("session title source -> {source:?}");
         }
+        ServerEvent::AgentSessionIntendedModelChanged {
+            model, thinking, ..
+        } => match model {
+            Some(model) => println!("session intended model -> {model} (thinking: {thinking:?})"),
+            None => println!("session intended model cleared"),
+        },
         ServerEvent::AgentSessionArchived { .. } => {
             println!("session archived");
         }

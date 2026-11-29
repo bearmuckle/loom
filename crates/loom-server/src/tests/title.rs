@@ -86,7 +86,8 @@ impl AutoTitleFixture {
                 RunRequest::StartSessionAgentRun {
                     session_id: self.session_id,
                     task: task.to_owned(),
-                    model: self.model_id.clone(),
+                    model: Some(self.model_id.clone()),
+                    thinking: None,
                     system_instructions: None,
                     repository_instructions: None,
                 },

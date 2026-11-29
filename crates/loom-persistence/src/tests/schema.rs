@@ -1265,6 +1265,76 @@ fn migrates_a_v22_database_by_adding_the_decider_usage_columns() {
 }
 
 #[test]
+fn migrates_a_v24_database_by_adding_intended_model_and_thinking_columns() {
+    let path = std::env::temp_dir().join(format!("loom-persistence-{}.db", Uuid::new_v4()));
+    let session_id = AgentSessionId::new();
+    let workspace_id = WorkspaceId::new();
+    let run_id = RunId::new();
+    {
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch(DATABASE_SCHEMA).unwrap();
+        // Recreate pre-v25 sessions and run_summaries without the v25 columns.
+        connection
+            .execute_batch(
+                "ALTER TABLE sessions DROP COLUMN intended_model;
+                 ALTER TABLE sessions DROP COLUMN intended_thinking;
+                 ALTER TABLE run_summaries DROP COLUMN thinking;",
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_store_meta(singleton, next_sequence) VALUES (1, 1)",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO sessions(id, workspace_id, name, state, created_at, updated_at)
+                 VALUES (?1, ?2, 'v24 session', 'idle', 1, 1)",
+                params![
+                    session_id.as_uuid().as_bytes().as_slice(),
+                    workspace_id.as_uuid().as_bytes().as_slice(),
+                ],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO run_summaries(
+                     run_id, session_id, attempt_id, control_revision, state, started_at,
+                     updated_at, task, model, input_tokens, output_tokens, cached_input_tokens,
+                     tool_calls, cost_micros, elapsed_ms
+                 ) VALUES (?1, ?2, ?3, 0, 'completed', 1, 2, 't', 'demo/m', 1, 1, 0, 0, 0, 1)",
+                params![
+                    run_id.as_uuid().as_bytes().as_slice(),
+                    session_id.as_uuid().as_bytes().as_slice(),
+                    RunAttemptId::new().as_uuid().as_bytes().as_slice(),
+                ],
+            )
+            .unwrap();
+        connection.pragma_update(None, "user_version", 24).unwrap();
+    }
+
+    let store = FilePersistence::open(&path).unwrap();
+    let restored_sessions = store.load_sessions().unwrap().unwrap();
+    assert_eq!(restored_sessions.sessions[&session_id].intended_model, None);
+    assert_eq!(
+        restored_sessions.sessions[&session_id].intended_thinking,
+        None
+    );
+    let restored_run = store.load_run_summary(run_id).unwrap().unwrap();
+    assert_eq!(restored_run.snapshot.thinking, None);
+    drop(store);
+
+    let connection = Connection::open(&path).unwrap();
+    let version: u32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, DATABASE_SCHEMA_VERSION);
+    drop(connection);
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn schema_status_detects_incompatible_state_and_resets_only_on_request() {
     let path = std::env::temp_dir().join(format!("loom-persistence-{}.db", Uuid::new_v4()));
     assert_eq!(

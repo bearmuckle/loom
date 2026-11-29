@@ -329,7 +329,8 @@ impl LoomView {
             ClientRequest::Run(RunRequest::StartSessionAgentRun {
                 session_id: self.active_session.id,
                 task: message.clone(),
-                model: self.model.clone(),
+                model: Some(self.model.clone()),
+                thinking: None,
                 system_instructions: Some(
                     "Work methodically, use the available tools, and report validation.".to_owned(),
                 ),

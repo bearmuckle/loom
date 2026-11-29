@@ -324,6 +324,7 @@ struct RunHandle {
 /// A resolved model switch waiting for the run to reach its next turn.
 struct PendingModelSwitch {
     model: ModelId,
+    thinking: Option<loom_core::ThinkingLevel>,
     provider: Box<dyn ModelProvider>,
     pin: loom_core::RunCredentialPin,
     input_cost_micros_per_1k: u64,
@@ -405,7 +406,8 @@ struct StartRunInput {
     session_id: AgentSessionId,
     project_task_id: Option<loom_core::TaskId>,
     task: String,
-    model: ModelId,
+    model: Option<ModelId>,
+    thinking: Option<loom_core::ThinkingLevel>,
     system_instructions: Option<String>,
     repository_instructions: Option<String>,
     options: AgentRuntimeOptions,

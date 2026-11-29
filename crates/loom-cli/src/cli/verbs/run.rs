@@ -207,7 +207,8 @@ pub(super) async fn run<C: Client>(
             ClientRequest::Run(RunRequest::StartSessionAgentRunWithOptions {
                 session_id,
                 task: args.task.clone(),
-                model: model.clone(),
+                model: Some(model.clone()),
+                thinking: None,
                 system_instructions: None,
                 repository_instructions: None,
                 limits: SessionLimits::default(),

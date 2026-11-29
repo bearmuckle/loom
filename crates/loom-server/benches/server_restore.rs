@@ -65,6 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             session_id,
             task: format!("Archived benchmark run {index}"),
             model: ModelId::new("restore-benchmark"),
+            thinking: None,
             state: AgentRunState::Completed,
             started_at: now,
             updated_at: now,

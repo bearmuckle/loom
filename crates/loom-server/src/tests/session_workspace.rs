@@ -609,7 +609,8 @@ fn persistent_backend_recovers_transcript_workspace_and_pending_approval() {
             RunRequest::StartSessionAgentRunWithOptions {
                 session_id,
                 task: "create a demo file".to_owned(),
-                model: ModelId::new("deterministic/demo"),
+                model: Some(ModelId::new("deterministic/demo")),
+                thinking: None,
                 system_instructions: Some("Be concise.".to_owned()),
                 repository_instructions: Some("Keep changes focused.".to_owned()),
                 limits: loom_core::SessionLimits {
@@ -2017,7 +2018,8 @@ impl SessionCheckoutFixture {
                 RunRequest::StartSessionAgentRun {
                     session_id: self.session_id,
                     task: "report the base".to_owned(),
-                    model: ModelId::new("deterministic/demo"),
+                    model: Some(ModelId::new("deterministic/demo")),
+                    thinking: None,
                     system_instructions: None,
                     repository_instructions: Some("Keep changes focused.".to_owned()),
                 },
@@ -2679,7 +2681,8 @@ fn workspace_lifecycle_feed_omits_run_content() {
         RunRequest::StartSessionAgentRun {
             session_id: first,
             task: "say something".to_owned(),
-            model: ModelId::new("deterministic/demo"),
+            model: Some(ModelId::new("deterministic/demo")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },

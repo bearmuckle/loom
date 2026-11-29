@@ -592,7 +592,8 @@ fn streamed_message_fragments_batch_until_the_time_threshold() {
         RunRequest::StartSessionAgentRun {
             session_id,
             task: "stream a response".to_owned(),
-            model: ModelId::new("slow/model"),
+            model: Some(ModelId::new("slow/model")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },
@@ -717,7 +718,8 @@ fn run_message_page_flushes_a_live_run_s_buffered_tail() {
         RunRequest::StartSessionAgentRun {
             session_id,
             task: "stream a response".to_owned(),
-            model: ModelId::new("slow/model"),
+            model: Some(ModelId::new("slow/model")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },
@@ -842,7 +844,8 @@ fn a_completed_run_serves_the_same_message_page_without_a_live_handle() {
         RunRequest::StartSessionAgentRun {
             session_id,
             task: "stream a response".to_owned(),
-            model: ModelId::new("slow/model"),
+            model: Some(ModelId::new("slow/model")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },
@@ -945,7 +948,8 @@ fn streamed_message_fragments_flush_at_the_byte_threshold_without_splitting_utf8
         RunRequest::StartSessionAgentRun {
             session_id,
             task: "stream a large response".to_owned(),
-            model: ModelId::new("slow/model"),
+            model: Some(ModelId::new("slow/model")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },

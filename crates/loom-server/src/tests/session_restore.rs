@@ -337,7 +337,8 @@ fn a_restored_session_starts_a_new_run() {
             RunRequest::StartSessionAgentRun {
                 session_id: session.id,
                 task: "Continue after the restore.".to_owned(),
-                model: model_id.clone(),
+                model: Some(model_id.clone()),
+                thinking: None,
                 system_instructions: None,
                 repository_instructions: None,
             },

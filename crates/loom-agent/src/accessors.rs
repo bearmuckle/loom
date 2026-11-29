@@ -62,20 +62,22 @@ impl AgentRuntime {
         self.usage.clone()
     }
 
-    /// Continues this run with `model` from its next turn.
+    /// Continues this run with `model` (and optional `thinking` level) from
+    /// its next turn.
     ///
     /// The provider is replaced together with the task and run model so the
     /// next request is assembled and priced for the model it actually calls.
-    /// Returns whether the model changed, so the caller journals only a real
-    /// switch.
+    /// Returns whether the model or thinking level changed, so the caller
+    /// journals only a real switch.
     pub fn set_model(
         &mut self,
         model: ModelId,
+        thinking: Option<loom_core::ThinkingLevel>,
         provider: Box<dyn ModelProvider>,
         input_cost_micros_per_1k: u64,
         output_cost_micros_per_1k: u64,
     ) -> Result<bool> {
-        if model == self.task.model {
+        if model == self.task.model && thinking == self.task.thinking {
             return Ok(false);
         }
         if provider.descriptor().id != model {
@@ -86,10 +88,12 @@ impl AgentRuntime {
             )));
         }
         log::info!(
-            "run {} switches from model {} to {}",
+            "run {} switches from model {} (thinking={:?}) to {} (thinking={:?})",
             self.run.id,
             self.task.model.as_str(),
-            model.as_str()
+            self.task.thinking,
+            model.as_str(),
+            thinking,
         );
         // The tools follow the model: a model served elsewhere cannot act on a
         // Claude Code permission decision, so that call stops being executable.
@@ -101,7 +105,9 @@ impl AgentRuntime {
         let mut provider = provider;
         super::lifecycle::bind_provider(provider.as_mut(), &self.tools);
         self.task.model = model.clone();
+        self.task.thinking = thinking;
         self.run.model = model;
+        self.run.thinking = thinking;
         self.run.updated_at = Timestamp::now();
         self.options.input_cost_micros_per_1k = input_cost_micros_per_1k;
         self.options.output_cost_micros_per_1k = output_cost_micros_per_1k;

@@ -1,7 +1,7 @@
 use loom_core::{
     AgentSessionId, ApprovalPolicy, CheckpointId, ContextInspection, EvidenceLink, InteractionId,
-    JevPolicy, LimitStatus, LoomError, PolicyEvaluation, RunAttemptId, RunId, StepId, Timestamp,
-    ToolCallId, UsageSnapshot,
+    JevPolicy, LimitStatus, LoomError, PolicyEvaluation, RunAttemptId, RunId, StepId,
+    ThinkingLevel, Timestamp, ToolCallId, UsageSnapshot,
 };
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +39,9 @@ pub struct AgentRunSnapshot {
     pub session_id: AgentSessionId,
     pub task: String,
     pub model: ModelId,
+    /// Optional reasoning/thinking effort level requested for this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ThinkingLevel>,
     pub state: AgentRunState,
     pub started_at: Timestamp,
     pub updated_at: Timestamp,
@@ -209,11 +212,14 @@ pub enum AgentEvent {
     RunStarted {
         snapshot: AgentRunSnapshot,
     },
-    /// The run continues with a different model from its next turn. A switch
-    /// asked for while a turn is in flight is applied at the turn boundary.
+    /// The run continues with a different model (and optional thinking level)
+    /// from its next turn. A switch asked for while a turn is in flight is
+    /// applied at the turn boundary.
     ModelChanged {
         run_id: RunId,
         model: ModelId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thinking: Option<ThinkingLevel>,
     },
     PlanProposed {
         run_id: RunId,

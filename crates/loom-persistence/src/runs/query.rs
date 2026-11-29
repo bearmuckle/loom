@@ -452,7 +452,7 @@ impl FilePersistence {
                 "SELECT run_id, session_id, attempt_id, control_revision, state, started_at, updated_at, completed_at,
                         task, model, summary, input_tokens, output_tokens, cached_input_tokens,
                         tool_calls, cost_micros, elapsed_ms, decider_calls, decider_input_tokens,
-                        decider_output_tokens, decider_cached_input_tokens, decider_model
+                        decider_output_tokens, decider_cached_input_tokens, decider_model, thinking
                  FROM run_summaries {predicate}
                  ORDER BY updated_at DESC, run_id DESC {limit}"
             ))
@@ -476,6 +476,7 @@ impl FilePersistence {
                         row.get::<_, String>(8)?,
                         row.get::<_, String>(9)?,
                         row.get::<_, Option<String>>(10)?,
+                        row.get::<_, Option<String>>(22)?,
                     ),
                     (
                         row.get::<_, i64>(11)?,
@@ -510,7 +511,7 @@ impl FilePersistence {
                     updated,
                     completed,
                 ),
-                (task, model, summary),
+                (task, model, summary, thinking),
                 (
                     input_tokens,
                     output_tokens,
@@ -538,6 +539,7 @@ impl FilePersistence {
                 control_revision: decode_counter(control_revision, "run control revision")?,
                 task,
                 model: ModelId::new(model),
+                thinking: thinking.as_deref().map(parse_thinking_level).transpose()?,
                 state: parse_run_state(&state)?,
                 started_at: decode_timestamp(started)?,
                 updated_at: decode_timestamp(updated)?,

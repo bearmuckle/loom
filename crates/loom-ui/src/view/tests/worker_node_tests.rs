@@ -446,6 +446,8 @@ fn session(id: AgentSessionId, name: &str) -> AgentSessionSnapshot {
         created_at: Timestamp::from_unix_millis(1),
         updated_at: Timestamp::from_unix_millis(1),
         title_source: loom_core::SessionTitleSource::Auto,
+        intended_model: None,
+        intended_thinking: None,
     }
 }
 
@@ -868,14 +870,16 @@ fn session_request_routing_covers_explicit_active_and_non_session_requests() {
         ClientRequest::Run(RunRequest::StartSessionAgentRun {
             session_id: session,
             task: "task".into(),
-            model: ModelId::new("model"),
+            model: Some(ModelId::new("model")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         }),
         ClientRequest::Run(RunRequest::StartSessionAgentRunWithOptions {
             session_id: session,
             task: "task".into(),
-            model: ModelId::new("model"),
+            model: Some(ModelId::new("model")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
             limits: loom_core::SessionLimits::default(),

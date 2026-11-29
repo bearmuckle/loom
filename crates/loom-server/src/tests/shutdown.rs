@@ -44,7 +44,8 @@ fn shutdown_completes_teardown_after_a_failed_run() {
         RunRequest::StartSessionAgentRun {
             session_id,
             task: "stream for a long time".to_owned(),
-            model: model_id,
+            model: Some(model_id),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },

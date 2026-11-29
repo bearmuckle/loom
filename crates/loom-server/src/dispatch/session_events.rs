@@ -426,6 +426,7 @@ fn session_lifecycle_event(event: &ServerEvent) -> bool {
             | ServerEvent::AgentSessionRenamed { .. }
             | ServerEvent::AgentSessionGoalChanged { .. }
             | ServerEvent::AgentSessionTitleSourceChanged { .. }
+            | ServerEvent::AgentSessionIntendedModelChanged { .. }
             | ServerEvent::AgentSessionArchived { .. }
             | ServerEvent::AgentSessionRestored { .. }
             | ServerEvent::ProjectAgentCreated { .. }

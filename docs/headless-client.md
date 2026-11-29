@@ -1383,5 +1383,23 @@ loom-cli supervisor decisions --workspace <workspace-id> --json
 loom-cli supervisor resolve <proposal-id> --accept
 ```
 
+Protocol notes for headless clients driving supervisor proposals and runs:
+
+- `RunRequest::StartSessionAgentRun`, `RunRequest::StartSessionAgentRunWithOptions`, and
+  `RunRequest::SetAgentRunModel` carry an optional `thinking` field (`off`, `low`,
+  `medium`, `high`, or `max`), omitted when unset for backward compatibility. OpenAI
+  Chat Completions and Responses API backends translate it to `reasoning_effort` /
+  `reasoning.effort` (`off` → `"none"`, `low` → `"low"`, `medium` → `"medium"`,
+  `high`/`max` → `"high"`); backends without a hook ignore it without failing the run.
+- Accepting a `ProposeModel` proposal on a session with an active run switches the run's
+  model and thinking level immediately (`SetAgentRunModel`). Accepting it on an idle
+  session with no run yet stores `intended_model` (and `intended_thinking`, if set) on the
+  session (`AgentSessionSnapshot`).
+- `model` on `StartSessionAgentRun` and `StartSessionAgentRunWithOptions` is optional: an
+  explicit non-empty `model` always wins, while omitting `model` consumes the session's
+  stored `intended_model` (and `intended_thinking` unless overridden) and clears both once
+  the run starts. Omitting `model` when the session has no stored `intended_model` fails
+  with `ErrorCode::InvalidRequest`.
+
 See [`docs/supervisor.md`](supervisor.md) for the full supervisor policy schema,
 safety invariants, and protocol reference.

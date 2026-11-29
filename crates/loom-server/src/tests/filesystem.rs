@@ -2248,7 +2248,8 @@ fn a_run_works_inside_the_attached_directory() {
         RunRequest::StartSessionAgentRun {
             session_id: session.id,
             task: "create a demo file".to_owned(),
-            model: ModelId::new("deterministic/demo"),
+            model: Some(ModelId::new("deterministic/demo")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: Some("Keep changes focused.".to_owned()),
         },

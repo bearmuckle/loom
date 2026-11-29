@@ -1304,28 +1304,34 @@ impl InProcessConnection {
     ///
     /// The bot is strictly restricted to [`supervisor_bot_capabilities()`] and
     /// is unconditionally denied `ArchiveAgentSession`, `DeleteAgentSession`,
-    /// worktree integration/merge, policy configuration, proposal resolution,
-    /// worker credential admin, and every `Owner`-role request.
+    /// `SetAgentRunModel`, worktree integration/merge, policy configuration,
+    /// proposal resolution, worker credential admin, and every `Owner`-role
+    /// request. Direct model application stays on the child-spawn path and
+    /// human/operator acceptance of `ProposeModel`.
     fn authorize_supervisor_bot_request(&self, request: &ClientRequest) -> Result<()> {
         if matches!(
             request,
-            ClientRequest::Session(
-                SessionRequest::ArchiveAgentSession { .. }
-                    | SessionRequest::DeleteAgentSession { .. }
-                    | SessionRequest::RestoreAgentSession { .. }
-            ) | ClientRequest::Project(
-                ProjectRequest::IntegrateProjectChild { .. }
-                    | ProjectRequest::CleanupProjectChildWorktree { .. }
-            ) | ClientRequest::Supervisor(
-                loom_protocol::SupervisorRequest::SetPolicy { .. }
-                    | loom_protocol::SupervisorRequest::AllowExtraTool { .. }
-                    | loom_protocol::SupervisorRequest::RemoveExtraTool { .. }
-                    | loom_protocol::SupervisorRequest::AllowExtraCommand { .. }
-                    | loom_protocol::SupervisorRequest::RemoveExtraCommand { .. }
-                    | loom_protocol::SupervisorRequest::SetModelPreference { .. }
-                    | loom_protocol::SupervisorRequest::UnsetModelPreference { .. }
-                    | loom_protocol::SupervisorRequest::ResolveProposal { .. }
-            ) | ClientRequest::Control(ControlRequest::SetArchiveRetentionPolicy { .. })
+            ClientRequest::Run(RunRequest::SetAgentRunModel { .. })
+                | ClientRequest::Session(
+                    SessionRequest::ArchiveAgentSession { .. }
+                        | SessionRequest::DeleteAgentSession { .. }
+                        | SessionRequest::RestoreAgentSession { .. }
+                )
+                | ClientRequest::Project(
+                    ProjectRequest::IntegrateProjectChild { .. }
+                        | ProjectRequest::CleanupProjectChildWorktree { .. }
+                )
+                | ClientRequest::Supervisor(
+                    loom_protocol::SupervisorRequest::SetPolicy { .. }
+                        | loom_protocol::SupervisorRequest::AllowExtraTool { .. }
+                        | loom_protocol::SupervisorRequest::RemoveExtraTool { .. }
+                        | loom_protocol::SupervisorRequest::AllowExtraCommand { .. }
+                        | loom_protocol::SupervisorRequest::RemoveExtraCommand { .. }
+                        | loom_protocol::SupervisorRequest::SetModelPreference { .. }
+                        | loom_protocol::SupervisorRequest::UnsetModelPreference { .. }
+                        | loom_protocol::SupervisorRequest::ResolveProposal { .. }
+                )
+                | ClientRequest::Control(ControlRequest::SetArchiveRetentionPolicy { .. })
                 | ClientRequest::Workspace(
                     WorkspaceRequest::CreateWorkspace { .. }
                         | WorkspaceRequest::RegisterWorkspace { .. }
@@ -1337,8 +1343,8 @@ impl InProcessConnection {
         {
             return Err(LoomError::new(
                 ErrorCode::AuthorizationDenied,
-                "supervisor bot is not permitted to perform administrative, archival, or merge \
-                 requests",
+                "supervisor bot is not permitted to perform administrative, archival, model \
+                 switch, or merge requests",
                 false,
             ));
         }

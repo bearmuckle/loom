@@ -726,12 +726,43 @@ fn extra_read_only_commands_classifier_and_validation_fail_closed() {
         &[],
     ));
 
-    // Policy validation rejects forbidden commands, built-in commands (including git),
-    // paths, metacharacters, empty strings, and >64 entries.
+    // Policy validation rejects forbidden commands, built-in commands (including
+    // git with .exe/.cmd/.bat and version suffixes), paths, metacharacters,
+    // empty strings, and >64 entries.
     for rejected in [
-        "python", "python3", "bash", "sh", "rm", "curl", "find", "git", "GIT", "git.exe",
-        "bash.exe", "ls", "cat", "rg", "/bin/jq", "./jq", "..", ".", "", "   ", "jq;sh",
-        "jq | cat", "-jq", "jq\n",
+        "python",
+        "python3",
+        "bash",
+        "sh",
+        "rm",
+        "curl",
+        "find",
+        "git",
+        "GIT",
+        "git.exe",
+        "git.cmd",
+        "git.bat",
+        "GIT.CMD",
+        "GIT.BAT",
+        "git2",
+        "git-2.40",
+        "git-2.40.cmd",
+        "bash.exe",
+        "ls",
+        "cat",
+        "cat.cmd",
+        "rg",
+        "rg.bat",
+        "/bin/jq",
+        "./jq",
+        "..",
+        ".",
+        "",
+        "   ",
+        "jq;sh",
+        "jq | cat",
+        "-jq",
+        "jq\n",
     ] {
         let mut policy = SupervisorPolicy::default();
         policy.afk.extra_read_only_commands = vec![rejected.to_owned()];
@@ -740,6 +771,40 @@ fn extra_read_only_commands_classifier_and_validation_fail_closed() {
             "expected extra_read_only_commands to reject '{rejected}'"
         );
     }
+
+    // Even if `git.cmd` or `git.bat` is forced into the extra allowlist in
+    // memory, mutating subcommands like `git.cmd push` are never classified
+    // read-only, while safe extras (`jq`) and built-ins (`rg`) keep working.
+    let poisoned_git_wrappers = vec![
+        "git.cmd".to_owned(),
+        "git.bat".to_owned(),
+        "git.exe".to_owned(),
+        "git-2.40.cmd".to_owned(),
+        "jq".to_owned(),
+    ];
+    for wrapper in ["git.cmd", "git.bat", "git.exe", "git-2.40.cmd"] {
+        assert!(
+            !is_read_only_tool_call(
+                "run_command",
+                &json!({"command": wrapper, "args": ["push"]}),
+                &[],
+                &poisoned_git_wrappers,
+            ),
+            "'{wrapper} push' must never be classified read-only"
+        );
+    }
+    assert!(is_read_only_tool_call(
+        "run_command",
+        &json!({"command": "jq", "args": [".", "file.json"]}),
+        &[],
+        &poisoned_git_wrappers,
+    ));
+    assert!(is_read_only_tool_call(
+        "run_command",
+        &json!({"command": "rg", "args": ["needle", "crates"]}),
+        &[],
+        &[],
+    ));
 
     // Too many entries (> 64) fail validation for both tools and commands.
     let mut too_many_cmds = SupervisorPolicy::default();
@@ -1226,12 +1291,14 @@ fn engine_model_selection_applies_or_proposes_and_never_overrides_explicit() {
                 session_id: sid,
                 kind,
                 model_id,
+                thinking,
                 reason,
             },
         ] => {
             assert_eq!(*sid, session_id);
             assert_eq!(kind, "review");
             assert_eq!(model_id, &claude);
+            assert_eq!(*thinking, Some(ThinkingLevel::High));
             assert!(reason.contains("thinking: high"));
         }
         other => panic!("expected ApplyModel(claude), got {other:?}"),

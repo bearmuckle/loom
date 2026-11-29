@@ -81,6 +81,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             task: format!("Representative run {index}"),
             jev: None,
             model: ModelId::new("scale-benchmark"),
+            thinking: None,
             state,
             started_at: now,
             updated_at: now,
@@ -286,6 +287,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         created_at: now,
                         updated_at: now,
                         title_source: loom_core::SessionTitleSource::Auto,
+                        intended_model: None,
+                        intended_thinking: None,
                     };
                     Ok(ServerEventEnvelope {
                         protocol_version: CURRENT_PROTOCOL_VERSION,

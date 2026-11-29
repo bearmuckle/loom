@@ -199,6 +199,7 @@ fn completed_run_projection(
             task: task.to_owned(),
             jev: None,
             model: ModelId::new("deterministic/demo"),
+            thinking: None,
             state: AgentRunState::Completed,
             started_at: Timestamp::from_unix_millis(1),
             updated_at: Timestamp::from_unix_millis(2),
@@ -574,7 +575,8 @@ fn session_event_snapshot_resync_keeps_the_conversation(cx: &mut TestAppContext)
         RunRequest::StartSessionAgentRun {
             session_id: session.id,
             task: TASK.to_owned(),
-            model: ModelId::new("deterministic/demo"),
+            model: Some(ModelId::new("deterministic/demo")),
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         },

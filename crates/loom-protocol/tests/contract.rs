@@ -279,6 +279,8 @@ fn event_json_round_trip_preserves_sequence_and_session() {
         created_at: Timestamp::from_unix_millis(1),
         updated_at: Timestamp::from_unix_millis(1),
         title_source: loom_core::SessionTitleSource::Auto,
+        intended_model: None,
+        intended_thinking: None,
     };
     let event = ServerEventEnvelope {
         protocol_version: ProtocolVersion::new(1, 0),
@@ -358,6 +360,7 @@ fn agent_event_json_round_trip_preserves_run_identity() {
         task: "inspect the workspace".to_owned(),
         jev: None,
         model: ModelId::new("deterministic/demo"),
+        thinking: None,
         state: AgentRunState::Executing,
         started_at: Timestamp::from_unix_millis(2),
         updated_at: Timestamp::from_unix_millis(3),
@@ -506,7 +509,8 @@ fn m3_run_options_provider_and_context_contracts_round_trip() {
         RunRequest::StartSessionAgentRunWithOptions {
             session_id: AgentSessionId::new(),
             task: "durable task".to_owned(),
-            model: ModelId::new("deterministic/demo"),
+            model: Some(ModelId::new("deterministic/demo")),
+            thinking: None,
             system_instructions: Some("system".to_owned()),
             repository_instructions: Some("repository".to_owned()),
             limits: SessionLimits {
@@ -663,6 +667,8 @@ fn archived_session_restore_contract_round_trips() {
         created_at: Timestamp::from_unix_millis(1),
         updated_at: Timestamp::from_unix_millis(2),
         title_source: loom_core::SessionTitleSource::Auto,
+        intended_model: None,
+        intended_thinking: None,
     };
     let response = ResponseEnvelope::success(
         loom_core::RequestId::new(),
@@ -720,6 +726,8 @@ fn session_goal_contract_carries_a_durable_text_field() {
         created_at: Timestamp::from_unix_millis(1),
         updated_at: Timestamp::from_unix_millis(1),
         title_source: loom_core::SessionTitleSource::Auto,
+        intended_model: None,
+        intended_thinking: None,
     };
     let response = ResponseEnvelope::success(
         loom_core::RequestId::new(),
@@ -891,6 +899,7 @@ fn m5_session_run_review_and_evidence_contracts_round_trip() {
         task: "review".to_owned(),
         jev: None,
         model: ModelId::new("deterministic/demo"),
+        thinking: None,
         state: AgentRunState::Completed,
         started_at: Timestamp::from_unix_millis(6),
         updated_at: Timestamp::from_unix_millis(7),
@@ -949,6 +958,7 @@ fn a_run_snapshot_without_an_approval_policy_still_decodes() {
         task: "older snapshot".to_owned(),
         jev: None,
         model: ModelId::new("deterministic/demo"),
+        thinking: None,
         state: AgentRunState::Executing,
         started_at: Timestamp::from_unix_millis(1),
         updated_at: Timestamp::from_unix_millis(2),

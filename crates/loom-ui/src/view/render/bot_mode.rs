@@ -898,11 +898,68 @@ impl LoomView {
         let kind_input = inputs.model_pref_kind.as_ref();
         let model_select = inputs.model_pref_model_select.as_ref();
         let fallback_select = inputs.model_pref_fallback_select.as_ref();
+        let staged_fallbacks = inputs.model_pref_fallbacks.clone();
+        let can_add_fallback = !busy
+            && inputs.model_pref_selected_fallback.is_some()
+            && staged_fallbacks.len() < loom_protocol::MAX_MODEL_PREFERENCE_FALLBACKS;
         let thinking_label = match inputs.model_pref_thinking {
             Some(level) => format!("Thinking: {level}"),
             None => "Thinking: none".to_owned(),
         };
         let has_live_models = !self.models.is_empty();
+
+        let staged_fallbacks_summary = staged_fallbacks
+            .iter()
+            .map(|model| format_preference_model_id(model.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut staged_fallbacks_row = div()
+            .id(format!("{prefix}-model-pref-fallback-list"))
+            .test_support()
+            .role(Role::Group)
+            .aria_label("Staged fallback models")
+            .aria_value(staged_fallbacks_summary)
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1p5();
+        for (idx, fb_model) in staged_fallbacks.iter().enumerate() {
+            let label = format_preference_model_id(fb_model.as_str());
+            staged_fallbacks_row = staged_fallbacks_row.child(
+                div()
+                    .id(format!("{prefix}-model-pref-fallback-item-{idx}"))
+                    .test_support()
+                    .role(Role::Group)
+                    .aria_label(format!("Fallback {}: {label}", idx + 1))
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .bg(rgb(0x1e293b))
+                    .border_1()
+                    .border_color(rgb(0x334155))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0xcbd5e1))
+                            .child(format!("{}. {label}", idx + 1)),
+                    )
+                    .child(
+                        Button::new(format!("{prefix}-model-pref-fallback-remove-{idx}"))
+                            .label("×")
+                            .ghost()
+                            .xsmall()
+                            .accessibility_label(format!("Remove fallback {label}"))
+                            .disabled(busy)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.remove_supervisor_model_pref_fallback(surface, idx, cx);
+                            })),
+                    ),
+            );
+        }
 
         let summary_value = prefs
             .iter()
@@ -1197,11 +1254,28 @@ impl LoomView {
                                                         .accessibility_label(
                                                             "Optional fallback model",
                                                         )
-                                                        .placeholder("No fallback")
+                                                        .placeholder("Add fallback…")
                                                         .search_placeholder("Search fallback"),
                                                 ),
                                         )
-                                    }),
+                                    })
+                                    .child(
+                                        Button::new(format!("{prefix}-model-pref-fallback-add"))
+                                            .label(format!(
+                                                "+ Fallback ({}/{})",
+                                                staged_fallbacks.len(),
+                                                loom_protocol::MAX_MODEL_PREFERENCE_FALLBACKS
+                                            ))
+                                            .ghost()
+                                            .small()
+                                            .accessibility_label("Add fallback model")
+                                            .disabled(!can_add_fallback)
+                                            .on_click(cx.listener(move |view, _, _, cx| {
+                                                view.add_supervisor_model_pref_fallback(
+                                                    surface, cx,
+                                                );
+                                            })),
+                                    ),
                             )
                             .child(
                                 Button::new(format!("{prefix}-model-pref-add"))
@@ -1214,7 +1288,10 @@ impl LoomView {
                                         view.save_supervisor_model_preference(surface, cx);
                                     })),
                             ),
-                    ),
+                    )
+                    .when(!staged_fallbacks.is_empty(), |el| {
+                        el.child(staged_fallbacks_row)
+                    }),
             )
     }
 

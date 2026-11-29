@@ -49,6 +49,7 @@ impl AgentRuntime {
             session_id,
             task: task.task.clone(),
             model: task.model.clone(),
+            thinking: task.thinking,
             state: AgentRunState::Planning,
             started_at: now,
             updated_at: now,

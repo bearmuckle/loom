@@ -4,6 +4,9 @@ use super::*;
 pub struct AgentTask {
     pub task: String,
     pub model: ModelId,
+    /// Optional reasoning/thinking effort level for this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<loom_core::ThinkingLevel>,
     pub system_instructions: Option<String>,
     pub repository_instructions: Option<String>,
 }
@@ -97,6 +100,7 @@ impl AgentTask {
         Ok(Self {
             task,
             model,
+            thinking: None,
             system_instructions: None,
             repository_instructions: None,
         })

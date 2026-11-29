@@ -304,6 +304,18 @@ pub(crate) fn render(event: &ServerEvent, budget: usize) -> Rendered {
         ServerEvent::AgentSessionTitleSourceChanged { source, .. } => {
             body("session_title_source", [source_name(*source).to_owned()])
         }
+        ServerEvent::AgentSessionIntendedModelChanged {
+            model, thinking, ..
+        } => match model {
+            Some(model) => {
+                let mut fields = vec![model.clone()];
+                if let Some(level) = thinking {
+                    fields.push(format!("thinking={level}"));
+                }
+                body("session_intended_model", fields)
+            }
+            None => body("session_intended_model", ["cleared".to_owned()]),
+        },
         ServerEvent::AgentSessionArchived { .. } => body("session_archived", []),
         ServerEvent::AgentSessionRestored { .. } => body("session_restored", []),
         ServerEvent::Agent { event } => render_agent(event, budget),
@@ -680,6 +692,9 @@ pub(crate) const fn server_event_name(event: &ServerEvent) -> &'static str {
         ServerEvent::AgentSessionRenamed { .. } => "agent_session_renamed",
         ServerEvent::AgentSessionGoalChanged { .. } => "agent_session_goal_changed",
         ServerEvent::AgentSessionTitleSourceChanged { .. } => "agent_session_title_source_changed",
+        ServerEvent::AgentSessionIntendedModelChanged { .. } => {
+            "agent_session_intended_model_changed"
+        }
         ServerEvent::AgentSessionArchived { .. } => "agent_session_archived",
         ServerEvent::AgentSessionRestored { .. } => "agent_session_restored",
         ServerEvent::Agent { .. } => "agent",

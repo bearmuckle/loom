@@ -1358,6 +1358,7 @@ impl AgentRuntime {
         );
         let completion = CompletionOptions {
             max_output_tokens: Some(reserve as u32),
+            thinking: self.task.thinking,
             ..Default::default()
         };
         let tool_tokens = provider.count_tokens(&ModelRequest {

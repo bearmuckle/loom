@@ -1956,6 +1956,8 @@ mod run_message_protocol_tests {
                 created_at: loom_core::Timestamp::from_unix_millis(1),
                 updated_at: loom_core::Timestamp::from_unix_millis(1),
                 title_source: loom_core::SessionTitleSource::Auto,
+                intended_model: None,
+                intended_thinking: None,
             }),
         });
         let encoded = encode_response(&ResponseEnvelope::success(
@@ -2579,5 +2581,128 @@ mod run_message_protocol_tests {
         );
         let decoded = decode_response(&encode_response(&response).unwrap()).unwrap();
         assert_eq!(decoded, response);
+    }
+
+    #[test]
+    fn start_run_and_set_model_optional_model_and_thinking_serde_is_backward_compatible() {
+        let session_id = AgentSessionId::new();
+        let run_id = RunId::new();
+
+        // 1. Legacy StartSessionAgentRun JSON with explicit model and no thinking field.
+        let legacy_start = serde_json::json!({
+            "type": "run",
+            "data": {
+                "type": "start_session_agent_run",
+                "data": {
+                    "session_id": session_id,
+                    "task": "hello",
+                    "model": "openai/gpt-5",
+                    "system_instructions": null,
+                    "repository_instructions": null
+                }
+            }
+        });
+        let parsed: ClientRequest = serde_json::from_value(legacy_start).unwrap();
+        assert_eq!(
+            parsed,
+            ClientRequest::Run(RunRequest::StartSessionAgentRun {
+                session_id,
+                task: "hello".to_owned(),
+                model: Some(ModelId::new("openai/gpt-5")),
+                thinking: None,
+                system_instructions: None,
+                repository_instructions: None,
+            })
+        );
+
+        // 2. New StartSessionAgentRun JSON omitting `model` and supplying `thinking`.
+        let omit_model = serde_json::json!({
+            "type": "run",
+            "data": {
+                "type": "start_session_agent_run",
+                "data": {
+                    "session_id": session_id,
+                    "task": "use intended model",
+                    "thinking": "high",
+                    "system_instructions": null,
+                    "repository_instructions": null
+                }
+            }
+        });
+        let parsed_omit: ClientRequest = serde_json::from_value(omit_model).unwrap();
+        assert_eq!(
+            parsed_omit,
+            ClientRequest::Run(RunRequest::StartSessionAgentRun {
+                session_id,
+                task: "use intended model".to_owned(),
+                model: None,
+                thinking: Some(ThinkingLevel::High),
+                system_instructions: None,
+                repository_instructions: None,
+            })
+        );
+        let serialized_omit = serde_json::to_value(&parsed_omit).unwrap();
+        assert!(serialized_omit["data"]["data"].get("model").is_none());
+        assert_eq!(serialized_omit["data"]["data"]["thinking"], "high");
+
+        // 3. StartSessionAgentRunWithOptions round-trips optional model + thinking.
+        let with_opts = ClientRequest::Run(RunRequest::StartSessionAgentRunWithOptions {
+            session_id,
+            task: "bounded".to_owned(),
+            model: None,
+            thinking: Some(ThinkingLevel::Medium),
+            system_instructions: None,
+            repository_instructions: None,
+            limits: SessionLimits::default(),
+            context: ContextAssemblyOptions::default(),
+        });
+        let round_trip: ClientRequest =
+            serde_json::from_value(serde_json::to_value(&with_opts).unwrap()).unwrap();
+        assert_eq!(round_trip, with_opts);
+
+        // 4. Legacy SetAgentRunModel JSON without thinking still deserializes,
+        //    and new SetAgentRunModel with thinking round-trips.
+        let legacy_switch = serde_json::json!({
+            "type": "run",
+            "data": {
+                "type": "set_agent_run_model",
+                "data": {
+                    "run_id": run_id,
+                    "model": "openai/gpt-5"
+                }
+            }
+        });
+        let parsed_switch: ClientRequest = serde_json::from_value(legacy_switch).unwrap();
+        assert_eq!(
+            parsed_switch,
+            ClientRequest::Run(RunRequest::SetAgentRunModel {
+                run_id,
+                model: ModelId::new("openai/gpt-5"),
+                thinking: None,
+            })
+        );
+        let switch_with_thinking = ClientRequest::Run(RunRequest::SetAgentRunModel {
+            run_id,
+            model: ModelId::new("openai/gpt-5"),
+            thinking: Some(ThinkingLevel::Max),
+        });
+        let switch_json = serde_json::to_value(&switch_with_thinking).unwrap();
+        assert_eq!(switch_json["data"]["data"]["thinking"], "max");
+        let parsed_switch_thinking: ClientRequest = serde_json::from_value(switch_json).unwrap();
+        assert_eq!(parsed_switch_thinking, switch_with_thinking);
+
+        // 5. Legacy AgentSessionSnapshot without intended_model / intended_thinking
+        //    deserializes cleanly with both fields None.
+        let legacy_session = serde_json::json!({
+            "id": session_id,
+            "workspace_id": WorkspaceId::new(),
+            "name": "legacy",
+            "state": "idle",
+            "created_at": 1,
+            "updated_at": 1
+        });
+        let session_snap: AgentSessionSnapshot = serde_json::from_value(legacy_session).unwrap();
+        assert_eq!(session_snap.intended_model, None);
+        assert_eq!(session_snap.intended_thinking, None);
     }
 }

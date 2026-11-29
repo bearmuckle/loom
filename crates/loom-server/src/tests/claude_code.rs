@@ -63,7 +63,8 @@ fn start_claude_run(
             RunRequest::StartSessionAgentRun {
                 session_id: session.id,
                 task: task.to_owned(),
-                model: ModelId::new(model),
+                model: Some(ModelId::new(model)),
+                thinking: None,
                 system_instructions: None,
                 repository_instructions: None,
             },
