@@ -559,7 +559,7 @@ impl LoomView {
                 ClientRequest::Run(RunRequest::SetAgentRunModel {
                     run_id,
                     model: requested.clone(),
-                    thinking: None,
+                    thinking: self.composer_thinking,
                 }),
                 move |view, response, _| {
                     match response.result {
@@ -588,6 +588,35 @@ impl LoomView {
             );
         }
         cx.notify();
+    }
+
+    /// Sets the composer's standalone thinking-effort selection for the active
+    /// session without starting a run.
+    pub(crate) fn set_composer_thinking(
+        &mut self,
+        thinking: Option<loom_protocol::ThinkingLevel>,
+        cx: &mut Context<Self>,
+    ) {
+        self.composer_thinking = thinking;
+        self.session_thinking
+            .insert(self.active_session.id, thinking);
+        cx.notify();
+    }
+
+    /// Cycles the composer's standalone thinking-effort selection
+    /// (`none` -> `off` -> `low` -> `medium` -> `high` -> `max` -> `none`)
+    /// without starting a run.
+    pub(crate) fn cycle_composer_thinking(&mut self, cx: &mut Context<Self>) {
+        use loom_protocol::ThinkingLevel;
+        let next = match self.composer_thinking {
+            None => Some(ThinkingLevel::Off),
+            Some(ThinkingLevel::Off) => Some(ThinkingLevel::Low),
+            Some(ThinkingLevel::Low) => Some(ThinkingLevel::Medium),
+            Some(ThinkingLevel::Medium) => Some(ThinkingLevel::High),
+            Some(ThinkingLevel::High) => Some(ThinkingLevel::Max),
+            Some(ThinkingLevel::Max) => None,
+        };
+        self.set_composer_thinking(next, cx);
     }
 
     pub(crate) fn toggle_auto_approve_actions(&mut self, cx: &mut Context<Self>) {

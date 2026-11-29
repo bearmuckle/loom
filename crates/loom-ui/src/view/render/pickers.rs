@@ -86,6 +86,27 @@ impl LoomView {
         picker
     }
 
+    pub(crate) fn render_thinking_picker(
+        &self,
+        phone: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let label = match self.composer_thinking {
+            Some(level) => format!("Thinking: {level}"),
+            None => "Thinking: none".to_owned(),
+        };
+        Button::new("composer-thinking")
+            .label(label)
+            .ghost()
+            .when(phone, |button| button.small().h(px(44.)))
+            .when(!phone, |button| button.xsmall())
+            .accessibility_label("Cycle composer thinking effort")
+            .tooltip("Cycle thinking effort (none, off, low, medium, high, max)")
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.cycle_composer_thinking(cx);
+            }))
+    }
+
     /// The screen the browser client shows while it has no workspace to show:
     /// one centred card, either the startup progress while it connects and
     /// opens its landing project, or the reconnect state once it has no worker

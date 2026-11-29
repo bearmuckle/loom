@@ -275,6 +275,7 @@ impl LoomView {
                                         })
                                     })
                                     .child(self.render_model_picker(layout.phone, cx))
+                                    .child(self.render_thinking_picker(layout.phone, cx))
                                     .child(
                                         Button::new("open-command-palette")
                                             .icon(Icon::new(command_palette_icon()))

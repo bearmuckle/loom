@@ -1390,7 +1390,11 @@ Protocol notes for headless clients driving supervisor proposals and runs:
   `medium`, `high`, or `max`), omitted when unset for backward compatibility. OpenAI
   Chat Completions and Responses API backends translate it to `reasoning_effort` /
   `reasoning.effort` (`off` → `"none"`, `low` → `"low"`, `medium` → `"medium"`,
-  `high`/`max` → `"high"`); backends without a hook ignore it without failing the run.
+  `high` → `"high"`, `max` → `"max"`; compatible gateways that only accept
+  `none`/`low`/`medium`/`high` may reject `"max"`). `ClaudeCodeProvider` translates
+  `low`/`medium`/`high`/`max` to `--effort <level>` and omits `--effort` for `off`/unset.
+  `DeterministicProvider` records the last observed level and echoes a short reasoning delta
+  when set without changing its scripted tool calls.
 - Accepting a `ProposeModel` proposal on a session with an active run switches the run's
   model and thinking level immediately (`SetAgentRunModel`). Accepting it on an idle
   session with no run yet stores `intended_model` (and `intended_thinking`, if set) on the

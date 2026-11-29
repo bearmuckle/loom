@@ -42,6 +42,11 @@ impl LoomView {
             .cloned()
             .or(intended_model)
             .unwrap_or_else(|| self.default_model.clone());
+        self.composer_thinking = self
+            .session_thinking
+            .get(&self.active_session.id)
+            .copied()
+            .unwrap_or(self.active_session.intended_thinking);
         self.reset_projection();
         self.review.selected_file = None;
         self.review.selected_path = None;
@@ -109,7 +114,10 @@ impl LoomView {
                 if event_cursor.is_none() {
                     event_cursor = Some(projection.latest_sequence);
                 }
-                let previous_intended = self.active_session.intended_model.clone();
+                let previous_intended = (
+                    self.active_session.intended_model.clone(),
+                    self.active_session.intended_thinking,
+                );
                 self.active_session = projection.session.clone();
                 self.session_state = self.active_session.state;
                 self.auto_approve_actions = projection.auto_approve_actions;
@@ -121,9 +129,15 @@ impl LoomView {
                     .insert(self.active_session.id, self.ask_before_destructive_actions);
                 if let Some(run) = &projection.active_run {
                     self.model = run.run.model.clone();
+                    self.composer_thinking = run.run.thinking;
+                    self.session_thinking
+                        .insert(self.active_session.id, run.run.thinking);
                     self.session_task_cache
                         .insert(self.active_session.id, run.run.task.clone());
-                } else if self.active_session.intended_model != previous_intended
+                } else if (
+                    self.active_session.intended_model.as_ref(),
+                    self.active_session.intended_thinking,
+                ) != (previous_intended.0.as_ref(), previous_intended.1)
                     && let Some(intended) = self
                         .active_session
                         .intended_model
@@ -134,7 +148,12 @@ impl LoomView {
                     let intended = ModelId::new(intended.to_owned());
                     let adopted = resolve_model_choice(&self.models, &intended).unwrap_or(intended);
                     self.model = adopted.clone();
+                    self.composer_thinking = self.active_session.intended_thinking;
                     self.session_models.insert(self.active_session.id, adopted);
+                    self.session_thinking.insert(
+                        self.active_session.id,
+                        self.active_session.intended_thinking,
+                    );
                 }
                 Some(projection)
             }
@@ -466,6 +485,7 @@ impl LoomView {
             self.session_task_cache.remove(session_id);
             self.transcript_cache.forget_session(*session_id);
             self.session_models.remove(session_id);
+            self.session_thinking.remove(session_id);
             self.session_auto_approve_actions.remove(session_id);
             self.session_ask_before_destructive_actions
                 .remove(session_id);
@@ -781,7 +801,10 @@ impl LoomView {
         let timeline_before = self.timeline.len();
         let fallback_projection = match snapshot_response.result {
             Ok(ServerResponse::Session(SessionResponse::AgentSessionSnapshot(projection))) => {
-                let previous_intended = self.active_session.intended_model.clone();
+                let previous_intended = (
+                    self.active_session.intended_model.clone(),
+                    self.active_session.intended_thinking,
+                );
                 self.active_session = projection.session.clone();
                 self.session_state = self.active_session.state;
                 self.auto_approve_actions = projection.auto_approve_actions;
@@ -795,7 +818,12 @@ impl LoomView {
                     self.session_task_cache
                         .insert(session_id, run.run.task.clone());
                     self.model = run.run.model.clone();
-                } else if self.active_session.intended_model != previous_intended
+                    self.composer_thinking = run.run.thinking;
+                    self.session_thinking.insert(session_id, run.run.thinking);
+                } else if (
+                    self.active_session.intended_model.as_ref(),
+                    self.active_session.intended_thinking,
+                ) != (previous_intended.0.as_ref(), previous_intended.1)
                     && let Some(intended) = self
                         .active_session
                         .intended_model
@@ -806,7 +834,10 @@ impl LoomView {
                     let intended = ModelId::new(intended.to_owned());
                     let adopted = resolve_model_choice(&self.models, &intended).unwrap_or(intended);
                     self.model = adopted.clone();
+                    self.composer_thinking = self.active_session.intended_thinking;
                     self.session_models.insert(session_id, adopted);
+                    self.session_thinking
+                        .insert(session_id, self.active_session.intended_thinking);
                 }
                 Some(projection)
             }

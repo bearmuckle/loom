@@ -237,6 +237,9 @@ impl LoomView {
             self.session_models
                 .insert(self.active_session.id, run.model.clone());
         }
+        self.composer_thinking = run.thinking;
+        self.session_thinking
+            .insert(self.active_session.id, run.thinking);
         self.active_run = Some(run);
         self.set_run_state(state);
     }
@@ -326,16 +329,16 @@ impl LoomView {
                 );
                 return;
             }
-            let model = if self.should_use_session_intended_model() {
-                None
+            let (model, thinking) = if self.should_use_session_intended_model() {
+                (None, None)
             } else {
-                Some(self.model.clone())
+                (Some(self.model.clone()), self.composer_thinking)
             };
             ClientRequest::Run(RunRequest::StartSessionAgentRun {
                 session_id: self.active_session.id,
                 task: message.clone(),
                 model,
-                thinking: None,
+                thinking,
                 system_instructions: Some(
                     "Work methodically, use the available tools, and report validation.".to_owned(),
                 ),
@@ -374,9 +377,10 @@ impl LoomView {
         self.send_composer_text(answer, cx);
     }
 
-    /// Returns whether the composer model picker still matches the active
-    /// session's pending `intended_model`, so starting a run should omit
-    /// `model` and `thinking` and let the server consume (and clear) them.
+    /// Returns whether the composer model and thinking pickers still match the
+    /// active session's pending `intended_model` and `intended_thinking`, so
+    /// starting a run should omit `model` and `thinking` and let the server
+    /// consume (and clear) them.
     pub(crate) fn should_use_session_intended_model(&self) -> bool {
         self.active_session
             .intended_model
@@ -390,6 +394,7 @@ impl LoomView {
                 let resolved_selected = resolve_model_choice(&self.models, &self.model)
                     .unwrap_or_else(|| self.model.clone());
                 resolved_selected == resolved_intended
+                    && self.composer_thinking == self.active_session.intended_thinking
             })
     }
 

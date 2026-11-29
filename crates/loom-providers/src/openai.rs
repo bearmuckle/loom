@@ -228,18 +228,18 @@ impl ModelProvider for OllamaProvider {
 /// Maps Loom's neutral [`loom_core::ThinkingLevel`] to the OpenAI
 /// `reasoning_effort` / Responses `reasoning.effort` wire value.
 ///
-/// `ThinkingLevel::Max` maps to `"high"` because `"none"`, `"low"`, `"medium"`,
-/// and `"high"` are the portable effort levels accepted across OpenAI Chat
-/// Completions, OpenAI Responses, and OpenAI-compatible gateways. Backends
-/// without a reasoning-effort hook (such as `ClaudeCodeProvider` and
-/// `DeterministicProvider`) ignore `CompletionOptions::thinking` without
-/// failing the run.
+/// OpenAI Chat Completions (`reasoning_effort`) and OpenAI Responses
+/// (`reasoning.effort`) accept `none`, `minimal`, `low`, `medium`, `high`,
+/// `xhigh`, and `max`. Loom maps [`loom_core::ThinkingLevel::Max`] to `"max"`
+/// (the strongest supported effort). OpenAI-compatible gateways that only
+/// accept `none`/`low`/`medium`/`high` may reject `"max"`.
 pub const fn openai_reasoning_effort(level: loom_core::ThinkingLevel) -> &'static str {
     match level {
         loom_core::ThinkingLevel::Off => "none",
         loom_core::ThinkingLevel::Low => "low",
         loom_core::ThinkingLevel::Medium => "medium",
-        loom_core::ThinkingLevel::High | loom_core::ThinkingLevel::Max => "high",
+        loom_core::ThinkingLevel::High => "high",
+        loom_core::ThinkingLevel::Max => "max",
     }
 }
 

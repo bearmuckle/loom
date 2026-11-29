@@ -65,6 +65,9 @@ pub struct ClaudeCodeOptions {
     pub cwd: PathBuf,
     /// A model alias or full name; `None` keeps the CLI's own default.
     pub model: Option<String>,
+    /// Reasoning effort passed via `--effort` (`low`, `medium`, `high`, `xhigh`,
+    /// `max`); `None` omits the flag and keeps the CLI default.
+    pub effort: Option<String>,
     /// A session id to continue, so the CLI restores its own conversation.
     pub resume: Option<String>,
     pub permission_mode: PermissionMode,
@@ -90,6 +93,7 @@ impl ClaudeCodeOptions {
             binary: PathBuf::from("claude"),
             cwd: cwd.into(),
             model: None,
+            effort: None,
             resume: None,
             permission_mode: PermissionMode::Default,
             tools: None,
@@ -127,6 +131,7 @@ impl ClaudeCodeOptions {
             }
         };
         option("--model", &self.model);
+        option("--effort", &self.effort);
         option("--resume", &self.resume);
         option("--append-system-prompt", &self.append_system_prompt);
         option("--mcp-config", &self.mcp_config);

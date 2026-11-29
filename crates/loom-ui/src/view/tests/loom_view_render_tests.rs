@@ -3532,6 +3532,7 @@ fn phone_composer_and_settings_render_at_mobile_width(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.find("send-message").visible());
         assert!(window.find("open-command-palette").visible());
+        assert!(window.find("composer-thinking").visible());
         // The send action shares the pickers' row instead of wrapping onto a
         // second, mostly empty row.
         let send = window.find("send-message").bounds();

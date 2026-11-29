@@ -1348,3 +1348,47 @@ fn discovery_reports_the_declared_aliases_without_an_endpoint() {
         .unwrap();
     assert_eq!(found, declared);
 }
+
+#[test]
+fn thinking_level_maps_to_claude_code_effort_flag() {
+    let provider = ClaudeCodeProvider::new(descriptor("sonnet"), "claude");
+    for (thinking, expected_effort) in [
+        (None, None),
+        (Some(loom_core::ThinkingLevel::Off), None),
+        (Some(loom_core::ThinkingLevel::Low), Some("low")),
+        (Some(loom_core::ThinkingLevel::Medium), Some("medium")),
+        (Some(loom_core::ThinkingLevel::High), Some("high")),
+        (Some(loom_core::ThinkingLevel::Max), Some("max")),
+    ] {
+        let options = provider.options(PathBuf::from("/work"), None, thinking);
+        let args = options.args();
+        match expected_effort {
+            Some(effort) => {
+                assert_eq!(options.effort.as_deref(), Some(effort));
+                assert!(
+                    args.windows(2).any(|window| window == ["--effort", effort]),
+                    "expected --effort {effort} in args {args:?}"
+                );
+            }
+            None => {
+                assert_eq!(options.effort, None);
+                assert!(
+                    !args.contains(&"--effort".to_owned()),
+                    "expected no --effort flag in args {args:?}"
+                );
+            }
+        }
+    }
+
+    // Distinct effort levels produce distinct launch keys so a kept process
+    // started at one effort level is not reused for another.
+    let cwd = Path::new("/work");
+    assert_ne!(
+        provider.launch(cwd, claude_code_effort(loom_core::ThinkingLevel::Low)),
+        provider.launch(cwd, claude_code_effort(loom_core::ThinkingLevel::Max))
+    );
+    assert_eq!(
+        provider.launch(cwd, None),
+        provider.launch(cwd, claude_code_effort(loom_core::ThinkingLevel::Off))
+    );
+}

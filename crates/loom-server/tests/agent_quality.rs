@@ -190,6 +190,7 @@ fn run_fixture(
         descriptor: deterministic_descriptor(),
         steps,
         cursor: 0,
+        last_thinking: None,
     };
     let mut runtime = AgentRuntime::new_with_policy(
         loom_core::AgentSessionId::new(),

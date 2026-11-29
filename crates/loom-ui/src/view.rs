@@ -610,6 +610,8 @@ pub(crate) struct LoomView {
     pub(crate) model: ModelId,
     pub(crate) default_model: ModelId,
     pub(crate) session_models: BTreeMap<AgentSessionId, ModelId>,
+    pub(crate) composer_thinking: Option<loom_protocol::ThinkingLevel>,
+    pub(crate) session_thinking: BTreeMap<AgentSessionId, Option<loom_protocol::ThinkingLevel>>,
     pub(crate) auto_approve_actions: bool,
     session_auto_approve_actions: BTreeMap<AgentSessionId, bool>,
     /// Whether destructive actions pause for approval in this session. Off by
@@ -2265,6 +2267,8 @@ impl LoomView {
             context_inspection: None,
             default_model: model.clone(),
             session_models: BTreeMap::new(),
+            composer_thinking: None,
+            session_thinking: BTreeMap::new(),
             auto_approve_actions: true,
             session_auto_approve_actions: BTreeMap::new(),
             ask_before_destructive_actions: false,

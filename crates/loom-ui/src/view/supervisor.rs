@@ -8,9 +8,9 @@ use loom_core::{
 use loom_protocol::{
     ActivityDetail, ClientRequest, EventsRequest, EventsResponse, MAX_MODEL_PREFERENCE_FALLBACKS,
     MAX_MODEL_PREFERENCE_KINDS, ServerResponse, SupervisorAction,
-    SupervisorProposalResolutionOutcome, SupervisorRequest, SupervisorResponse, SupervisorScope,
-    ThinkingLevel, WorkspaceEvent, WorkspaceFeedEvent, format_preference_model_id,
-    matches_forbidden_extra_command,
+    SupervisorProposalResolutionOutcome, SupervisorProposalStatus, SupervisorRequest,
+    SupervisorResponse, SupervisorScope, ThinkingLevel, WorkspaceEvent, WorkspaceFeedEvent,
+    format_preference_model_id, matches_forbidden_extra_command,
 };
 
 use crate::state::SupervisorScopeChoice;
@@ -931,9 +931,6 @@ impl LoomView {
         cx.notify();
     }
 
-    /// Appends the currently selected fallback model to the staged fallback
-    /// list (up to [`MAX_MODEL_PREFERENCE_FALLBACKS`]), rejecting unknown or
-    /// duplicate models.
     /// Applies a confirmed preferred-model selection in the model-preferences
     /// form and immediately flags a duplicate when the chosen model matches any
     /// staged fallback or the pending fallback selection.
@@ -962,6 +959,9 @@ impl LoomView {
         cx.notify();
     }
 
+    /// Appends the currently selected fallback model to the staged fallback
+    /// list (up to [`MAX_MODEL_PREFERENCE_FALLBACKS`]), rejecting unknown or
+    /// duplicate models.
     pub(crate) fn add_supervisor_model_pref_fallback(
         &mut self,
         surface: SupervisorSettingsSurface,
@@ -1620,6 +1620,44 @@ impl LoomView {
                                 }
                             }
                         };
+                        if accept
+                            && proposal.status == SupervisorProposalStatus::Accepted
+                            && let SupervisorAction::ProposeModel {
+                                session_id,
+                                model_id,
+                                thinking,
+                                ..
+                            } = &proposal.action
+                        {
+                            let target_session = proposal.session_id.unwrap_or(*session_id);
+                            match &proposal.resolution_outcome {
+                                Some(
+                                    SupervisorProposalResolutionOutcome::RecordedNoActiveRun {
+                                        ..
+                                    },
+                                )
+                                | None => {
+                                    view.apply_session_intended_model(
+                                        target_session,
+                                        Some(model_id.clone()),
+                                        *thinking,
+                                    );
+                                }
+                                Some(SupervisorProposalResolutionOutcome::Applied {
+                                    run_id,
+                                    ..
+                                }) => {
+                                    view.apply_accepted_run_model_proposal(
+                                        target_session,
+                                        *run_id,
+                                        model_id,
+                                        *thinking,
+                                    );
+                                }
+                                Some(SupervisorProposalResolutionOutcome::Deferred { .. })
+                                | Some(SupervisorProposalResolutionOutcome::Rejected) => {}
+                            }
+                        }
                         view.supervisor.apply_proposal_resolved(*proposal);
                         view.record_status(status_message);
                         view.refresh_supervisor_decisions_live(cx);

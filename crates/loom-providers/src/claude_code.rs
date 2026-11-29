@@ -66,6 +66,25 @@ const SHELL_CWD_ARGUMENT: &str = "shell_cwd";
 /// result it reports after an approval is matched to that approval.
 const CLAUDE_TOOL_USE_ARGUMENT: &str = "claude_tool_use";
 
+/// Maps Loom's neutral [`loom_core::ThinkingLevel`] to the Claude Code CLI
+/// `--effort` flag value, or `None` when `--effort` should be omitted.
+///
+/// Claude Code accepts `low`, `medium`, `high`, `xhigh`, and `max` (plus
+/// `ultracode`, which enables a separate workflow feature and is not used
+/// here). It has no portable `"off"`/`"none"` effort flag, so
+/// [`loom_core::ThinkingLevel::Off`] omits `--effort`. Older Claude Code
+/// binaries that predate `--effort` may reject the flag when a thinking level
+/// is requested.
+pub const fn claude_code_effort(level: loom_core::ThinkingLevel) -> Option<&'static str> {
+    match level {
+        loom_core::ThinkingLevel::Off => None,
+        loom_core::ThinkingLevel::Low => Some("low"),
+        loom_core::ThinkingLevel::Medium => Some("medium"),
+        loom_core::ThinkingLevel::High => Some("high"),
+        loom_core::ThinkingLevel::Max => Some("max"),
+    }
+}
+
 pub struct ClaudeCodeProvider {
     descriptor: ModelDescriptor,
     binary: PathBuf,
@@ -309,12 +328,13 @@ impl ClaudeCodeProvider {
 
     /// What a process is started with, apart from its prompt; a kept process
     /// started differently is not reused.
-    fn launch(&self, cwd: &Path) -> String {
+    fn launch(&self, cwd: &Path, effort: Option<&str>) -> String {
         format!(
-            "{}|{}|{:?}|{:?}",
+            "{}|{}|{:?}|{:?}|{:?}",
             self.binary.display(),
             cwd.display(),
             self.alias(),
+            effort,
             self.build_env()
         )
     }
@@ -388,10 +408,16 @@ impl ClaudeCodeProvider {
         }
     }
 
-    fn options(&self, cwd: PathBuf, system: Option<String>) -> ClaudeCodeOptions {
+    fn options(
+        &self,
+        cwd: PathBuf,
+        system: Option<String>,
+        thinking: Option<loom_core::ThinkingLevel>,
+    ) -> ClaudeCodeOptions {
         let mut options = ClaudeCodeOptions::new(cwd);
         options.binary = self.binary.clone();
         options.model = self.alias();
+        options.effort = thinking.and_then(claude_code_effort).map(str::to_owned);
         options.resume = self.claude_session.clone();
         options.permission_mode = PermissionMode::AcceptEdits;
         options.append_system_prompt = system;
@@ -917,7 +943,8 @@ impl ModelProvider for ClaudeCodeProvider {
         }
         let approved = approved_inputs(&request.messages);
         let key = self.pool_key(&cwd);
-        let launch = self.launch(&cwd);
+        let effort = request.options.thinking.and_then(claude_code_effort);
+        let launch = self.launch(&cwd, effort);
         let kept = live::take(&key).and_then(|live| {
             let delivered = live.fits(&launch, &request.messages);
             if delivered.is_none() {
@@ -971,8 +998,11 @@ impl ModelProvider for ClaudeCodeProvider {
                         "there is no new user message to send to Claude Code",
                     ));
                 }
-                let session =
-                    ClaudeCodeSession::spawn(&self.options(self.spawn_cwd(&cwd), system))?;
+                let session = ClaudeCodeSession::spawn(&self.options(
+                    self.spawn_cwd(&cwd),
+                    system,
+                    request.options.thinking,
+                ))?;
                 (
                     live::Live::new(session, launch),
                     Opening::Prompt(prompt),

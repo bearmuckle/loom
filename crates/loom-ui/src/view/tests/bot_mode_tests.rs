@@ -1866,6 +1866,7 @@ fn composer_adopts_intended_model_omits_on_match_and_sends_explicit_on_override(
 
         view.read_with(cx, |view, _| {
             assert_eq!(view.model, gpt);
+            assert_eq!(view.composer_thinking, Some(ThinkingLevel::High));
             assert_eq!(
                 view.active_session.intended_model.as_deref(),
                 Some(gpt.as_str())
@@ -1934,8 +1935,9 @@ fn composer_adopts_intended_model_omits_on_match_and_sends_explicit_on_override(
             assert_eq!(view.model, gpt);
         });
 
-        // 2. Return to idle, receive another intended model (`gpt`), then change the
-        //    composer picker to `claude`: starting must send explicit `Some(claude)`.
+        // 2. Return to idle, receive another intended model (`gpt`, thinking: Medium),
+        //    then change the composer model picker to `claude`: starting must send
+        //    explicit `Some(claude)` along with the composer thinking picker's value.
         view.update(cx, |view, cx| {
             view.active_run_id = None;
             view.active_run = None;
@@ -1946,6 +1948,7 @@ fn composer_adopts_intended_model_omits_on_match_and_sends_explicit_on_override(
                 thinking: Some(ThinkingLevel::Medium),
             });
             assert_eq!(view.model, gpt);
+            assert_eq!(view.composer_thinking, Some(ThinkingLevel::Medium));
             view.select_model(claude.clone(), cx);
             assert_eq!(view.model, claude);
             view.send_composer_text("Override with claude".to_owned(), cx);
@@ -1963,7 +1966,7 @@ fn composer_adopts_intended_model_omits_on_match_and_sends_explicit_on_override(
         }) => {
             assert_eq!(*req_session, session_id);
             assert_eq!(model.as_ref(), Some(&claude));
-            assert_eq!(*thinking, None);
+            assert_eq!(*thinking, Some(ThinkingLevel::Medium));
         }
         other => panic!("expected StartSessionAgentRun, got {other:?}"),
     }
@@ -2173,4 +2176,482 @@ fn model_pref_preferred_select_flags_duplicate_fallback_immediately_on_both_surf
             "duplicate preferred/fallback must never submit SetModelPreference"
         );
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[gpui_kit::test]
+fn composer_thinking_picker_cycles_adopts_and_overrides_intended_model(cx: &mut TestAppContext) {
+    use crate::backend_host::{BackendWorker, Job};
+    use loom_model::{ModelId, ProviderId};
+    use loom_protocol::{RunRequest, ServerEvent, ThinkingLevel};
+
+    fn recv_start_job(requests: &std::sync::mpsc::Receiver<Job>) -> Job {
+        for _ in 0..16 {
+            let job = requests
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("expected StartSessionAgentRun request");
+            if matches!(
+                job.request.request,
+                ClientRequest::Run(RunRequest::StartSessionAgentRun { .. })
+            ) {
+                return job;
+            }
+        }
+        panic!("did not receive a StartSessionAgentRun request");
+    }
+
+    cx.update(gpui_kit::init);
+    let (backend, requests) = BackendWorker::deferred_for_test();
+    let claude = ModelId::for_provider(
+        &ProviderId::new("anthropic"),
+        &ModelId::new("claude-sonnet-4"),
+    );
+    let gpt = ModelId::for_provider(&ProviderId::new("openai"), &ModelId::new("gpt-5"));
+    let claude_init = claude.clone();
+    let gpt_init = gpt.clone();
+
+    let (handle, view) = open_bot_mode_window(cx, move |view| {
+        view.demo_workspace = false;
+        view.backend = backend.clone();
+        view.node_backends.clear();
+        let node_id = view.default_backend_node_id.clone();
+        view.node_backends.insert(node_id.clone(), backend);
+        view.session_node_ids
+            .insert(view.active_session.id, node_id.clone());
+        let catalog = vec![claude_init.clone(), gpt_init.clone()];
+        view.models = catalog.clone();
+        view.model = claude_init.clone();
+        view.node_model_catalogs.insert(node_id.clone(), catalog);
+        view.model_catalog_node_id = Some(node_id.clone());
+        view.node_model_provider_names.insert(
+            node_id,
+            std::collections::BTreeMap::from([
+                (claude_init, "Anthropic".to_owned()),
+                (gpt_init, "OpenAI".to_owned()),
+            ]),
+        );
+        view.active_run_id = None;
+        view.active_run = None;
+    });
+
+    let session_id = view.read_with(cx, |view, _| view.active_session.id);
+
+    // (a) Picker is visible in the composer and cycles through all levels back to None,
+    // without starting a run.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("composer-thinking").visible());
+        assert_eq!(view.read_with(cx, |view, _| view.composer_thinking), None);
+
+        let expected_cycle = [
+            Some(ThinkingLevel::Off),
+            Some(ThinkingLevel::Low),
+            Some(ThinkingLevel::Medium),
+            Some(ThinkingLevel::High),
+            Some(ThinkingLevel::Max),
+            None,
+        ];
+        for expected in expected_cycle {
+            window.click("composer-thinking", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                view.read_with(cx, |view, _| view.composer_thinking),
+                expected
+            );
+        }
+    })
+    .unwrap();
+
+    // Cycling the picker must never start a run.
+    while let Ok(job) = requests.try_recv() {
+        assert!(
+            !matches!(
+                job.request.request,
+                ClientRequest::Run(RunRequest::StartSessionAgentRun { .. })
+            ),
+            "cycling composer thinking must not start a run"
+        );
+    }
+
+    // (b) Intended-model adopt fills both model and thinking pickers, and (c) sending
+    // while both match omits model and thinking.
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.consume_event(&ServerEvent::AgentSessionIntendedModelChanged {
+                session_id,
+                model: Some(gpt.as_str().to_owned()),
+                thinking: Some(ThinkingLevel::High),
+            });
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.model, gpt);
+            assert_eq!(view.composer_thinking, Some(ThinkingLevel::High));
+            assert!(view.should_use_session_intended_model());
+        });
+
+        view.update(cx, |view, cx| {
+            view.send_composer_text("Match both".to_owned(), cx);
+        });
+    })
+    .unwrap();
+
+    let matched = recv_start_job(&requests);
+    match &matched.request.request {
+        ClientRequest::Run(RunRequest::StartSessionAgentRun {
+            model, thinking, ..
+        }) => {
+            assert_eq!(*model, None);
+            assert_eq!(*thinking, None);
+        }
+        other => panic!("expected StartSessionAgentRun, got {other:?}"),
+    }
+
+    // (d) Changing ONLY the thinking picker (keeping model == intended_model) causes
+    // explicit model + thinking to be sent so explicit wins.
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.sending_message = false;
+            view.set_composer_thinking(Some(ThinkingLevel::Low), cx);
+        });
+        window.render_frame(cx);
+
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.model, gpt);
+            assert_eq!(view.composer_thinking, Some(ThinkingLevel::Low));
+            assert!(!view.should_use_session_intended_model());
+        });
+
+        view.update(cx, |view, cx| {
+            view.send_composer_text("Override thinking only".to_owned(), cx);
+        });
+    })
+    .unwrap();
+
+    let override_thinking = recv_start_job(&requests);
+    match &override_thinking.request.request {
+        ClientRequest::Run(RunRequest::StartSessionAgentRun {
+            model, thinking, ..
+        }) => {
+            assert_eq!(model.as_ref(), Some(&gpt));
+            assert_eq!(*thinking, Some(ThinkingLevel::Low));
+        }
+        other => panic!("expected StartSessionAgentRun, got {other:?}"),
+    }
+
+    // Absent intended_thinking matches composer_thinking == None (still omits both).
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.sending_message = false;
+            view.consume_event(&ServerEvent::AgentSessionIntendedModelChanged {
+                session_id,
+                model: Some(gpt.as_str().to_owned()),
+                thinking: None,
+            });
+            assert_eq!(view.composer_thinking, None);
+            assert!(view.should_use_session_intended_model());
+            view.send_composer_text("Match absent thinking".to_owned(), cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    let matched_none = recv_start_job(&requests);
+    match &matched_none.request.request {
+        ClientRequest::Run(RunRequest::StartSessionAgentRun {
+            model, thinking, ..
+        }) => {
+            assert_eq!(*model, None);
+            assert_eq!(*thinking, None);
+        }
+        other => panic!("expected StartSessionAgentRun, got {other:?}"),
+    }
+
+    // Also verify idle snapshot activation adopts intended_thinking into composer_thinking.
+    cx.update_window(handle.into(), |_, _, cx| {
+        view.update(cx, |view, _| {
+            let mut snapshot = view.active_session.clone();
+            snapshot.id = AgentSessionId::new();
+            snapshot.intended_model = Some(gpt.as_str().to_owned());
+            snapshot.intended_thinking = Some(ThinkingLevel::Max);
+            view.activate_session(snapshot);
+            assert_eq!(view.model, gpt);
+            assert_eq!(view.composer_thinking, Some(ThinkingLevel::Max));
+        });
+    })
+    .unwrap();
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[gpui_kit::test]
+fn proposal_resolved_eagerly_adopts_propose_model_for_active_session_only(cx: &mut TestAppContext) {
+    use crate::backend_host::{BackendWorker, Job};
+    use loom_core::{RunAttemptId, RunId};
+    use loom_model::{AgentRunSnapshot, AgentRunState, ModelId, ProviderId};
+    use loom_protocol::{SupervisorProposalResolutionOutcome, ThinkingLevel};
+
+    fn recv_resolve_job(requests: &std::sync::mpsc::Receiver<Job>) -> Job {
+        for _ in 0..16 {
+            let job = requests
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("expected ResolveProposal request");
+            if matches!(
+                job.request.request,
+                ClientRequest::Supervisor(SupervisorRequest::ResolveProposal { .. })
+            ) {
+                return job;
+            }
+        }
+        panic!("did not receive a ResolveProposal request");
+    }
+
+    cx.update(gpui_kit::init);
+    let (backend, requests) = BackendWorker::deferred_for_test();
+    let claude = ModelId::for_provider(
+        &ProviderId::new("anthropic"),
+        &ModelId::new("claude-sonnet-4"),
+    );
+    let gpt = ModelId::for_provider(&ProviderId::new("openai"), &ModelId::new("gpt-5"));
+    let claude_init = claude.clone();
+    let gpt_init = gpt.clone();
+
+    let (handle, view) = open_bot_mode_window(cx, move |view| {
+        view.demo_workspace = false;
+        view.backend = backend.clone();
+        view.node_backends.clear();
+        let node_id = view.default_backend_node_id.clone();
+        view.node_backends.insert(node_id.clone(), backend);
+        view.session_node_ids
+            .insert(view.active_session.id, node_id.clone());
+        let catalog = vec![claude_init.clone(), gpt_init.clone()];
+        view.models = catalog.clone();
+        view.model = claude_init.clone();
+        view.node_model_catalogs.insert(node_id.clone(), catalog);
+        view.model_catalog_node_id = Some(node_id.clone());
+        view.node_model_provider_names.insert(
+            node_id,
+            std::collections::BTreeMap::from([
+                (claude_init, "Anthropic".to_owned()),
+                (gpt_init, "OpenAI".to_owned()),
+            ]),
+        );
+        view.active_run_id = None;
+        view.active_run = None;
+    });
+
+    let (workspace_id, active_session_id, other_session_id) = view.read_with(cx, |view, _| {
+        (
+            view.active_session.workspace_id,
+            view.active_session.id,
+            view.sessions[1].id,
+        )
+    });
+
+    let make_proposal =
+        |target_session: AgentSessionId,
+         model: &ModelId,
+         thinking: Option<ThinkingLevel>,
+         status: SupervisorProposalStatus,
+         outcome: Option<SupervisorProposalResolutionOutcome>| {
+            let now = Timestamp::now();
+            SupervisorProposalRecord {
+                id: SupervisorProposalId::new(),
+                decision_id: SupervisorDecisionId::new(),
+                scope: SupervisorScope::Workspace(workspace_id),
+                workspace_id,
+                session_id: Some(target_session),
+                action: SupervisorAction::ProposeModel {
+                    session_id: target_session,
+                    kind: "default".to_owned(),
+                    model_id: model.as_str().to_owned(),
+                    thinking,
+                    reason: "Apply default model preference".to_owned(),
+                },
+                status,
+                created_at: now,
+                resolved_at: (status != SupervisorProposalStatus::Pending).then_some(now),
+                resolution_outcome: outcome,
+            }
+        };
+
+    // 1. Accepting an idle-session ProposeModel (RecordedNoActiveRun) immediately adopts
+    //    both model and thinking into the active composer without any injected
+    //    AgentSessionIntendedModelChanged event.
+    let idle_proposal = make_proposal(
+        active_session_id,
+        &gpt,
+        Some(ThinkingLevel::High),
+        SupervisorProposalStatus::Accepted,
+        Some(SupervisorProposalResolutionOutcome::RecordedNoActiveRun {
+            model_id: gpt.as_str().to_owned(),
+            detail: "Stored next-run model.".to_owned(),
+        }),
+    );
+    let idle_proposal_id = idle_proposal.id;
+    cx.update_window(handle.into(), |_, _, cx| {
+        view.update(cx, |view, cx| {
+            view.resolve_supervisor_proposal(idle_proposal_id, true, cx);
+        });
+    })
+    .unwrap();
+    let job = recv_resolve_job(&requests);
+    job.reply
+        .send(ResponseEnvelope::success(
+            job.request.request_id,
+            ServerResponse::Supervisor(SupervisorResponse::ProposalResolved {
+                proposal: Box::new(idle_proposal),
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.model, gpt);
+        assert_eq!(view.composer_thinking, Some(ThinkingLevel::High));
+        assert_eq!(
+            view.active_session.intended_model.as_deref(),
+            Some(gpt.as_str())
+        );
+        assert_eq!(
+            view.active_session.intended_thinking,
+            Some(ThinkingLevel::High)
+        );
+    });
+
+    // 2. Rejecting a ProposeModel must NOT change the active composer.
+    let rejected_proposal = make_proposal(
+        active_session_id,
+        &claude,
+        Some(ThinkingLevel::Low),
+        SupervisorProposalStatus::Rejected,
+        Some(SupervisorProposalResolutionOutcome::Rejected),
+    );
+    let rejected_id = rejected_proposal.id;
+    cx.update_window(handle.into(), |_, _, cx| {
+        view.update(cx, |view, cx| {
+            view.resolve_supervisor_proposal(rejected_id, false, cx);
+        });
+    })
+    .unwrap();
+    let job = recv_resolve_job(&requests);
+    job.reply
+        .send(ResponseEnvelope::success(
+            job.request.request_id,
+            ServerResponse::Supervisor(SupervisorResponse::ProposalResolved {
+                proposal: Box::new(rejected_proposal),
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.model, gpt);
+        assert_eq!(view.composer_thinking, Some(ThinkingLevel::High));
+    });
+
+    // 3. Accepting a ProposeModel for a DIFFERENT session must NOT change the active composer.
+    let other_session_proposal = make_proposal(
+        other_session_id,
+        &claude,
+        Some(ThinkingLevel::Low),
+        SupervisorProposalStatus::Accepted,
+        Some(SupervisorProposalResolutionOutcome::RecordedNoActiveRun {
+            model_id: claude.as_str().to_owned(),
+            detail: "Stored for other session.".to_owned(),
+        }),
+    );
+    let other_id = other_session_proposal.id;
+    cx.update_window(handle.into(), |_, _, cx| {
+        view.update(cx, |view, cx| {
+            view.resolve_supervisor_proposal(other_id, true, cx);
+        });
+    })
+    .unwrap();
+    let job = recv_resolve_job(&requests);
+    job.reply
+        .send(ResponseEnvelope::success(
+            job.request.request_id,
+            ServerResponse::Supervisor(SupervisorResponse::ProposalResolved {
+                proposal: Box::new(other_session_proposal),
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.model, gpt);
+        assert_eq!(view.composer_thinking, Some(ThinkingLevel::High));
+        assert_eq!(view.session_models.get(&other_session_id), Some(&claude));
+        assert_eq!(
+            view.session_thinking.get(&other_session_id),
+            Some(&Some(ThinkingLevel::Low))
+        );
+    });
+
+    // 4. Accepting a ProposeModel with Applied outcome on an active run immediately
+    //    updates the active composer model, composer thinking, and active run snapshot.
+    let active_run_id = RunId::new();
+    let now = Timestamp::now();
+    cx.update_window(handle.into(), |_, _, cx| {
+        view.update(cx, |view, _| {
+            view.active_run_id = Some(active_run_id);
+            view.active_run = Some(AgentRunSnapshot {
+                id: active_run_id,
+                session_id: active_session_id,
+                attempt_id: RunAttemptId::new(),
+                control_revision: 0,
+                state: AgentRunState::Executing,
+                task: "active run".to_owned(),
+                jev: None,
+                model: gpt.clone(),
+                thinking: Some(ThinkingLevel::High),
+                started_at: now,
+                updated_at: now,
+                completed_at: None,
+                summary: None,
+                evidence: Vec::new(),
+                approval_policy: None,
+            });
+        });
+    })
+    .unwrap();
+
+    let applied_proposal = make_proposal(
+        active_session_id,
+        &claude,
+        Some(ThinkingLevel::Max),
+        SupervisorProposalStatus::Accepted,
+        Some(SupervisorProposalResolutionOutcome::Applied {
+            run_id: Some(active_run_id),
+            model_id: Some(claude.as_str().to_owned()),
+            detail: "Switched active run.".to_owned(),
+        }),
+    );
+    let applied_id = applied_proposal.id;
+    cx.update_window(handle.into(), |_, _, cx| {
+        view.update(cx, |view, cx| {
+            view.resolve_supervisor_proposal(applied_id, true, cx);
+        });
+    })
+    .unwrap();
+    let job = recv_resolve_job(&requests);
+    job.reply
+        .send(ResponseEnvelope::success(
+            job.request.request_id,
+            ServerResponse::Supervisor(SupervisorResponse::ProposalResolved {
+                proposal: Box::new(applied_proposal),
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.model, claude);
+        assert_eq!(view.composer_thinking, Some(ThinkingLevel::Max));
+        let run = view.active_run.as_ref().expect("active run remains");
+        assert_eq!(run.model, claude);
+        assert_eq!(run.thinking, Some(ThinkingLevel::Max));
+    });
 }

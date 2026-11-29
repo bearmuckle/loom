@@ -1030,6 +1030,7 @@ fn a_decide_call_is_counted_in_its_own_bucket_and_published() {
             ],
         ],
         cursor: 0,
+        last_thinking: None,
     };
     let task = AgentTask::new("ask Jev", ModelId::new("deterministic/demo")).unwrap();
     let mut runtime = AgentRuntime::new(AgentSessionId::new(), task, Box::new(provider), tools);
@@ -1170,6 +1171,7 @@ fn decide_runtime(root: &Path, calls: usize) -> AgentRuntime {
             ],
         ],
         cursor: 0,
+        last_thinking: None,
     };
     let task = AgentTask::new("ask Jev", ModelId::new("deterministic/demo")).unwrap();
     AgentRuntime::new(AgentSessionId::new(), task, Box::new(provider), tools)
@@ -1356,6 +1358,7 @@ fn destructive_tool_runtime(destructive: loom_core::PolicyDecision) -> (AgentRun
             ],
         ],
         cursor: 0,
+        last_thinking: None,
     };
     let runtime = AgentRuntime::new_with_policy(
         AgentSessionId::new(),
@@ -1494,6 +1497,7 @@ fn an_allowed_call_before_a_gated_call_leaves_the_run_awaiting_approval() {
             ],
         ],
         cursor: 0,
+        last_thinking: None,
     };
     let mut runtime = AgentRuntime::new_with_policy(
         AgentSessionId::new(),
@@ -1560,6 +1564,7 @@ fn an_allowed_call_before_ask_user_leaves_the_run_needs_input() {
             },
         ]],
         cursor: 0,
+        last_thinking: None,
     };
     let mut runtime = AgentRuntime::new_with_policy(
         AgentSessionId::new(),
@@ -2987,6 +2992,7 @@ fn goal_runtime(
         descriptor: loom_providers::deterministic_descriptor(),
         steps,
         cursor: 0,
+        last_thinking: None,
     }));
     runtime.set_goal(goal.map(str::to_owned));
     runtime
@@ -3789,6 +3795,7 @@ fn model_advertising_output_as_large_as_the_context_can_start_a_turn() {
             reason: loom_model::FinishReason::Stop,
         }]],
         cursor: 0,
+        last_thinking: None,
     }));
 
     let events = runtime.start().unwrap();
@@ -3939,6 +3946,7 @@ fn read_only_tool_calls_overlap_and_keep_model_order() {
             ],
         ],
         cursor: 0,
+        last_thinking: None,
     };
     let task = AgentTask::new("read two things", ModelId::new("gpt-6-luna")).unwrap();
     let mut runtime = AgentRuntime::new(AgentSessionId::new(), task, Box::new(provider), tools);
@@ -4037,6 +4045,7 @@ fn read_only_tool_calls_respect_the_bounded_pool_limit() {
             ],
         ],
         cursor: 0,
+        last_thinking: None,
     };
     let task = AgentTask::new("read many things", ModelId::new("gpt-6-luna")).unwrap();
     let mut runtime = AgentRuntime::new(AgentSessionId::new(), task, Box::new(provider), tools);
@@ -4293,6 +4302,7 @@ fn a_running_tool_is_published_as_executing_before_it_completes() {
             ],
         ],
         cursor: 0,
+        last_thinking: None,
     };
     let task = AgentTask::new("run a blocking tool", ModelId::new("gpt-6-luna")).unwrap();
     let mut runtime = AgentRuntime::new(AgentSessionId::new(), task, Box::new(provider), tools);

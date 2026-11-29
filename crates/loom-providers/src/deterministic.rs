@@ -4,6 +4,10 @@ pub struct DeterministicProvider {
     pub descriptor: ModelDescriptor,
     pub steps: Vec<Vec<ModelStreamEvent>>,
     pub cursor: usize,
+    /// Last [`loom_core::ThinkingLevel`] observed on a [`ModelRequest`] passed
+    /// to [`ModelProvider::stream`], recorded so callers and tests can assert
+    /// thinking propagation without changing the demo script's tool sequence.
+    pub last_thinking: Option<loom_core::ThinkingLevel>,
 }
 
 impl DeterministicProvider {
@@ -82,11 +86,16 @@ impl DeterministicProvider {
                 ],
             ],
             cursor: 0,
+            last_thinking: None,
         }
     }
 
     pub fn cursor(&self) -> usize {
         self.cursor
+    }
+
+    pub fn last_thinking(&self) -> Option<loom_core::ThinkingLevel> {
+        self.last_thinking
     }
 
     pub fn with_cursor(mut self, cursor: usize) -> Self {
@@ -102,16 +111,26 @@ impl ModelProvider for DeterministicProvider {
 
     fn stream(
         &mut self,
-        _request: &ModelRequest,
+        request: &ModelRequest,
         cancel: &CancellationToken,
         sink: &mut dyn ModelStreamSink,
     ) -> Result<()> {
+        self.last_thinking = request.options.thinking;
         let events = self.steps.get(self.cursor).cloned().unwrap_or_else(|| {
             vec![ModelStreamEvent::Completed {
                 reason: FinishReason::Stop,
             }]
         });
         self.cursor = self.cursor.saturating_add(1);
+        if let Some(level) = request.options.thinking {
+            cancel.check()?;
+            if sink.emit(ModelStreamEvent::ReasoningDelta {
+                text: format!("Thinking level: {level}\n"),
+            })? == StreamFlow::Stop
+            {
+                return Ok(());
+            }
+        }
         for event in events {
             cancel.check()?;
             if sink.emit(event)? == StreamFlow::Stop {
@@ -123,5 +142,6 @@ impl ModelProvider for DeterministicProvider {
 
     fn reset(&mut self) {
         self.cursor = 0;
+        self.last_thinking = None;
     }
 }

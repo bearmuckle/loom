@@ -237,9 +237,11 @@ fn the_command_line_asks_for_streaming_json_with_host_permissions() {
     }
     assert!(args.contains(&"--include-partial-messages".to_owned()));
     assert!(!args.contains(&"--model".to_owned()));
+    assert!(!args.contains(&"--effort".to_owned()));
     assert!(!args.contains(&"--tools".to_owned()));
 
     options.model = Some("opus".into());
+    options.effort = Some("high".into());
     options.resume = Some("s-1".into());
     options.permission_mode = PermissionMode::AcceptEdits;
     options.tools = Some(vec![]);
@@ -249,6 +251,7 @@ fn the_command_line_asks_for_streaming_json_with_host_permissions() {
     let args = options.args();
     for pair in [
         ["--model", "opus"],
+        ["--effort", "high"],
         ["--resume", "s-1"],
         ["--permission-mode", "acceptEdits"],
         ["--tools", ""],

@@ -585,8 +585,8 @@ impl LoomView {
     /// open pane would disagree. Returns whether anything changed.
     /// Applies a session's stored next-run model and thinking level to the
     /// session snapshots and, when a non-empty intended model is set for an
-    /// idle session, adopts it into the composer picker so the user sees what
-    /// the next run will use.
+    /// idle session, adopts both into the composer pickers so the user sees
+    /// what the next run will use.
     pub(crate) fn apply_session_intended_model(
         &mut self,
         session_id: AgentSessionId,
@@ -605,8 +605,40 @@ impl LoomView {
             let intended_id = ModelId::new(intended.to_owned());
             let adopted = resolve_model_choice(&self.models, &intended_id).unwrap_or(intended_id);
             self.session_models.insert(session_id, adopted.clone());
+            self.session_thinking.insert(session_id, thinking);
             if self.active_session.id == session_id && self.active_run_id.is_none() {
                 self.model = adopted;
+                self.composer_thinking = thinking;
+            }
+        }
+    }
+
+    /// Eagerly adopts an accepted `ProposeModel` proposal that the server
+    /// applied to an existing run, updating the active composer and matching
+    /// run snapshot without waiting for a later `ModelChanged` event.
+    pub(crate) fn apply_accepted_run_model_proposal(
+        &mut self,
+        session_id: AgentSessionId,
+        run_id: Option<RunId>,
+        model_id: &str,
+        thinking: Option<loom_protocol::ThinkingLevel>,
+    ) {
+        let trimmed = model_id.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let proposed_id = ModelId::new(trimmed.to_owned());
+        let adopted = resolve_model_choice(&self.models, &proposed_id).unwrap_or(proposed_id);
+        self.session_models.insert(session_id, adopted.clone());
+        self.session_thinking.insert(session_id, thinking);
+        if self.active_session.id == session_id {
+            self.model = adopted.clone();
+            self.composer_thinking = thinking;
+            if let Some(active_run) = self.active_run.as_mut()
+                && run_id.is_none_or(|id| active_run.id == id)
+            {
+                active_run.model = adopted;
+                active_run.thinking = thinking;
             }
         }
     }
@@ -784,8 +816,11 @@ impl LoomView {
                 }
                 if self.active_run_id == Some(*run_id) {
                     self.model = model.clone();
+                    self.composer_thinking = *thinking;
                     self.session_models
                         .insert(self.active_session.id, model.clone());
+                    self.session_thinking
+                        .insert(self.active_session.id, *thinking);
                 }
             }
             AgentEvent::PlanProposed { run_id, plan } => {

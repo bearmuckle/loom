@@ -42,7 +42,7 @@ mod response;
 mod retry;
 mod tool_arguments;
 
-pub use claude_code::ClaudeCodeProvider;
+pub use claude_code::{ClaudeCodeProvider, claude_code_effort};
 pub use credential::*;
 pub use decider::*;
 pub use deterministic::*;
@@ -198,7 +198,7 @@ mod tests {
             (loom_core::ThinkingLevel::Low, "low"),
             (loom_core::ThinkingLevel::Medium, "medium"),
             (loom_core::ThinkingLevel::High, "high"),
-            (loom_core::ThinkingLevel::Max, "high"),
+            (loom_core::ThinkingLevel::Max, "max"),
         ] {
             request.options.thinking = Some(level);
             let chat_payload = openai_request_payload(&request);
@@ -1320,6 +1320,67 @@ mod tests {
                 }
             )
         }));
+    }
+
+    #[test]
+    fn deterministic_provider_records_and_echoes_thinking_level_without_altering_script() {
+        let mut provider = DeterministicProvider::demo();
+        assert_eq!(provider.last_thinking(), None);
+
+        // Stream without thinking: leaves last_thinking unset and emits no reasoning delta.
+        let plain_request = ModelRequest {
+            model: ModelId::new("deterministic/demo"),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            options: Default::default(),
+        };
+        let plain_events = collect(&mut provider, &plain_request);
+        assert_eq!(provider.last_thinking(), None);
+        assert_eq!(provider.cursor(), 1);
+        assert!(
+            !plain_events
+                .iter()
+                .any(|event| matches!(event, ModelStreamEvent::ReasoningDelta { .. }))
+        );
+        assert!(plain_events.iter().any(|event| matches!(
+            event,
+            ModelStreamEvent::ToolCallDelta { call } if call.name == "list_files"
+        )));
+
+        // Stream with thinking: records the level, echoes a reasoning delta, and
+        // preserves the demo script's tool call and cursor progression.
+        let thinking_request = ModelRequest {
+            model: ModelId::new("deterministic/demo"),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            options: loom_model::CompletionOptions {
+                thinking: Some(loom_core::ThinkingLevel::High),
+                ..Default::default()
+            },
+        };
+        let thinking_events = collect(&mut provider, &thinking_request);
+        assert_eq!(
+            provider.last_thinking(),
+            Some(loom_core::ThinkingLevel::High)
+        );
+        assert_eq!(provider.cursor(), 2);
+        assert!(matches!(
+            thinking_events.first(),
+            Some(ModelStreamEvent::ReasoningDelta { text }) if text.contains("high")
+        ));
+        assert!(thinking_events.iter().any(|event| matches!(
+            event,
+            ModelStreamEvent::ToolCallDelta { call } if call.name == "apply_patch"
+        )));
+
+        // A subsequent stream without thinking clears last_thinking back to None.
+        let follow_up = collect(&mut provider, &plain_request);
+        assert_eq!(provider.last_thinking(), None);
+        assert_eq!(provider.cursor(), 3);
+        assert!(follow_up.iter().any(|event| matches!(
+            event,
+            ModelStreamEvent::ToolCallDelta { call } if call.name == "run_command"
+        )));
     }
 
     #[test]
