@@ -14057,6 +14057,8 @@ fn supervisor_policy_get_set_and_decisions_json_match_pinned_snapshots() {
         "supervisor policy deny-tool",
         "supervisor policy allow-command",
         "supervisor policy remove-command",
+        "supervisor policy set-model",
+        "supervisor policy unset-model",
     ] {
         assert!(
             help.stdout.contains(needle),
@@ -14088,6 +14090,7 @@ fn supervisor_policy_get_set_and_decisions_json_match_pinned_snapshots() {
              hung_watch.threshold_secs 300\n\
              usage_guard.enabled true\n\
              usage_guard.warn_at_pct 80\n\
+             model_preferences none\n\
              catalog.builtin_read_only_tools {}\n\
              catalog.builtin_read_only_commands {}\n\
              catalog.forbidden_tools {}\n\
@@ -14157,7 +14160,8 @@ fn supervisor_policy_get_set_and_decisions_json_match_pinned_snapshots() {
              hung_watch.enabled true\n\
              hung_watch.threshold_secs 180\n\
              usage_guard.enabled true\n\
-             usage_guard.warn_at_pct 85\n"
+             usage_guard.warn_at_pct 85\n\
+             model_preferences none\n"
         )
     );
 
@@ -14196,7 +14200,8 @@ fn supervisor_policy_get_set_and_decisions_json_match_pinned_snapshots() {
              hung_watch.enabled true\n\
              hung_watch.threshold_secs 180\n\
              usage_guard.enabled true\n\
-             usage_guard.warn_at_pct 85\n"
+             usage_guard.warn_at_pct 85\n\
+             model_preferences none\n"
         )
     );
 
@@ -14236,7 +14241,8 @@ fn supervisor_policy_get_set_and_decisions_json_match_pinned_snapshots() {
              hung_watch.enabled true\n\
              hung_watch.threshold_secs 180\n\
              usage_guard.enabled true\n\
-             usage_guard.warn_at_pct 85\n"
+             usage_guard.warn_at_pct 85\n\
+             model_preferences none\n"
         )
     );
 
@@ -14377,6 +14383,199 @@ fn supervisor_policy_get_set_and_decisions_json_match_pinned_snapshots() {
     );
     assert_eq!(
         remove_cmd_json["data"]["policy"]["afk"]["carry_on_message"],
+        "AFK carry on"
+    );
+
+    // 2c. Model preferences sub-verbs: set-model, policy get plain-text + JSON,
+    //     invalid kind/model/thinking, version conflict, and unset-model.
+    let set_model_out = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "set-model",
+            "--workspace",
+            &ws_str,
+            "--kind",
+            "review",
+            "--model",
+            "anthropic/claude-sonnet-4",
+            "--thinking",
+            "high",
+            "--fallback",
+            "openai/gpt-5",
+            "--fallback",
+            "google/gemini-2.5-pro",
+        ],
+    );
+    assert_eq!(
+        set_model_out.code,
+        exit::OK,
+        "stderr: {}",
+        set_model_out.stderr
+    );
+    assert_eq!(
+        set_model_out.stdout,
+        format!(
+            "scope workspace:{ws_str}\n\
+             version 6\n\
+             stored true\n\
+             afk.enabled true\n\
+             afk.read_only_auto_approve true\n\
+             afk.question_strategy simplest\n\
+             afk.deny_after_secs 45\n\
+             afk.carry_on_message AFK carry on\n\
+             afk.extra_read_only_tools none\n\
+             afk.extra_read_only_commands none\n\
+             hung_watch.enabled true\n\
+             hung_watch.threshold_secs 180\n\
+             usage_guard.enabled true\n\
+             usage_guard.warn_at_pct 85\n\
+             model_preferences.review model=anthropic/claude-sonnet-4 thinking=high fallbacks=openai/gpt-5,google/gemini-2.5-pro\n"
+        )
+    );
+
+    let get_with_model_out = run(
+        &mut client,
+        &["supervisor", "policy", "get", "--workspace", &ws_str],
+    );
+    assert_eq!(
+        get_with_model_out.code,
+        exit::OK,
+        "stderr: {}",
+        get_with_model_out.stderr
+    );
+    assert!(
+        get_with_model_out.stdout.contains(
+            "model_preferences.review model=anthropic/claude-sonnet-4 thinking=high \
+             fallbacks=openai/gpt-5,google/gemini-2.5-pro\n"
+        ),
+        "unexpected policy get stdout:\n{}",
+        get_with_model_out.stdout
+    );
+
+    let bad_kind_model = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "set-model",
+            "--workspace",
+            &ws_str,
+            "--kind",
+            "-bad",
+            "--model",
+            "openai/gpt-5",
+            "--json",
+        ],
+    );
+    assert_eq!(
+        bad_kind_model.code,
+        exit::for_code(loom_core::ErrorCode::InvalidRequest)
+    );
+    let bad_kind_json = json_envelope(&bad_kind_model);
+    assert_eq!(bad_kind_json["ok"], false);
+    assert_eq!(bad_kind_json["verb"], "supervisor policy set-model");
+    assert_eq!(bad_kind_json["error"]["code"], "invalid_request");
+
+    let bad_model_alias = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "set-model",
+            "--workspace",
+            &ws_str,
+            "--kind",
+            "plan",
+            "--model",
+            "current",
+            "--json",
+        ],
+    );
+    assert_eq!(
+        bad_model_alias.code,
+        exit::for_code(loom_core::ErrorCode::InvalidRequest)
+    );
+    assert_eq!(
+        json_envelope(&bad_model_alias)["error"]["code"],
+        "invalid_request"
+    );
+
+    let bad_thinking = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "set-model",
+            "--workspace",
+            &ws_str,
+            "--kind",
+            "plan",
+            "--model",
+            "openai/gpt-5",
+            "--thinking",
+            "ultra",
+            "--json",
+        ],
+    );
+    assert_eq!(bad_thinking.code, exit::USAGE);
+
+    let model_conflict = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "set-model",
+            "--workspace",
+            &ws_str,
+            "--kind",
+            "cheap",
+            "--model",
+            "deepseek/deepseek-chat",
+            "--expected-version",
+            "1",
+            "--json",
+        ],
+    );
+    assert_eq!(
+        model_conflict.code,
+        exit::for_code(loom_core::ErrorCode::Conflict)
+    );
+    let model_conflict_json = json_envelope(&model_conflict);
+    assert_eq!(model_conflict_json["ok"], false);
+    assert_eq!(model_conflict_json["error"]["code"], "conflict");
+
+    let unset_model_out = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "unset-model",
+            "--workspace",
+            &ws_str,
+            "--kind",
+            "review",
+            "--json",
+        ],
+    );
+    assert_eq!(
+        unset_model_out.code,
+        exit::OK,
+        "stderr: {}",
+        unset_model_out.stderr
+    );
+    let unset_model_json = json_envelope(&unset_model_out);
+    assert_eq!(unset_model_json["ok"], true);
+    assert_eq!(unset_model_json["verb"], "supervisor policy unset-model");
+    assert_eq!(unset_model_json["data"]["version"], 7);
+    assert!(
+        unset_model_json["data"]["policy"]
+            .get("model_preferences")
+            .is_none_or(|value| value.as_object().is_some_and(|map| map.is_empty()))
+    );
+    assert_eq!(
+        unset_model_json["data"]["policy"]["afk"]["carry_on_message"],
         "AFK carry on"
     );
 

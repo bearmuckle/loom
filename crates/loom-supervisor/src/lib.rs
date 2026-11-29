@@ -6,6 +6,7 @@
 
 pub mod classify;
 pub mod engine;
+pub mod family;
 pub mod policy;
 
 pub use classify::{
@@ -16,14 +17,17 @@ pub use classify::{
 pub use engine::{
     Action, Observation, SupervisorDecisionOutcome, SupervisorDecisionRecord, SupervisorNoticeKind,
     SupervisorOverview, SupervisorProposalRecord, SupervisorProposalResolution,
-    SupervisorProposalStatus, decide, derive_decision_id, derive_proposal_id, derive_request_id,
-    project_proposals, rule_based_simplest_answer,
+    SupervisorProposalResolutionOutcome, SupervisorProposalStatus, decide, derive_decision_id,
+    derive_proposal_id, derive_request_id, project_proposals, rule_based_simplest_answer,
 };
+pub use family::model_family;
 pub use policy::{
     AfkPolicy, CURRENT_POLICY_SCHEMA_VERSION, DEFAULT_AFK_DENY_AFTER_SECS,
-    DEFAULT_CARRY_ON_MESSAGE, DEFAULT_HUNG_THRESHOLD_SECS, DEFAULT_USAGE_WARN_AT_PCT,
-    HungWatchPolicy, MAX_CARRY_ON_MESSAGE_BYTES, MAX_COMMAND_NAME_BYTES,
-    MAX_EXTRA_READ_ONLY_COMMANDS, MAX_EXTRA_READ_ONLY_TOOLS, MAX_TOOL_NAME_BYTES, QuestionStrategy,
-    StoredSupervisorPolicy, SupervisorPolicy, SupervisorScope, UsageGuardPolicy,
+    DEFAULT_CARRY_ON_MESSAGE, DEFAULT_HUNG_THRESHOLD_SECS, DEFAULT_MODEL_PREFERENCE_KIND,
+    DEFAULT_USAGE_WARN_AT_PCT, HungWatchPolicy, MAX_CARRY_ON_MESSAGE_BYTES, MAX_COMMAND_NAME_BYTES,
+    MAX_EXTRA_READ_ONLY_COMMANDS, MAX_EXTRA_READ_ONLY_TOOLS, MAX_MODEL_PREFERENCE_FALLBACKS,
+    MAX_MODEL_PREFERENCE_KINDS, MAX_TOOL_NAME_BYTES, ModelPreference, QuestionStrategy,
+    StoredSupervisorPolicy, SupervisorPolicy, SupervisorScope, ThinkingLevel, UsageGuardPolicy,
+    decode_preference_model_id, format_preference_model_id, normalize_preference_model_id,
     validate_extra_read_only_command, validate_extra_read_only_tool,
 };

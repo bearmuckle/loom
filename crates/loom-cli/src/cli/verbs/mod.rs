@@ -306,7 +306,10 @@ pub(crate) fn used_capabilities(verb: &Verb) -> CapabilitySet {
         Verb::SupervisorPolicyGet { .. } | Verb::SupervisorDecisions { .. } => {
             capabilities.push(Capability::ReadSupervisorDecisions);
         }
-        Verb::SupervisorPolicySet(_) | Verb::SupervisorPolicyAllowlist(_) => {
+        Verb::SupervisorPolicySet(_)
+        | Verb::SupervisorPolicyAllowlist(_)
+        | Verb::SupervisorPolicySetModel(_)
+        | Verb::SupervisorPolicyUnsetModel(_) => {
             capabilities.extend([
                 Capability::ReadSupervisorDecisions,
                 Capability::ConfigureSupervisor,
@@ -317,6 +320,7 @@ pub(crate) fn used_capabilities(verb: &Verb) -> CapabilitySet {
                 Capability::ReadSupervisorDecisions,
                 Capability::ConfigureSupervisor,
                 Capability::ControlAgentSession,
+                Capability::ControlAgentRun,
             ]);
         }
         // `cache prune` asks the worker which sessions its workspaces hold, so
@@ -808,6 +812,12 @@ pub(crate) async fn run<C: Client>(
         }
         Verb::SupervisorPolicyAllowlist(args) => {
             supervisor::policy_allowlist(client, invocation, args, out).await
+        }
+        Verb::SupervisorPolicySetModel(args) => {
+            supervisor::policy_set_model(client, invocation, args, out).await
+        }
+        Verb::SupervisorPolicyUnsetModel(args) => {
+            supervisor::policy_unset_model(client, invocation, args, out).await
         }
         Verb::SupervisorDecisions {
             scope,

@@ -3,12 +3,13 @@
 
 use loom_core::{
     AgentSessionSnapshot, ErrorCode, EventSequence, ProjectId, SupervisorProposalId, Timestamp,
-    WorkspaceId,
+    WorkspaceId, normalize_child_model_kind,
 };
 use loom_protocol::{
-    ActivityDetail, ClientRequest, EventsRequest, EventsResponse, ServerResponse, SupervisorAction,
-    SupervisorRequest, SupervisorResponse, SupervisorScope, WorkspaceEvent, WorkspaceFeedEvent,
-    matches_forbidden_extra_command,
+    ActivityDetail, ClientRequest, EventsRequest, EventsResponse, MAX_MODEL_PREFERENCE_KINDS,
+    ServerResponse, SupervisorAction, SupervisorProposalResolutionOutcome, SupervisorRequest,
+    SupervisorResponse, SupervisorScope, ThinkingLevel, WorkspaceEvent, WorkspaceFeedEvent,
+    format_preference_model_id, matches_forbidden_extra_command,
 };
 
 use crate::state::SupervisorScopeChoice;
@@ -26,6 +27,7 @@ pub(crate) fn supervisor_action_summary(action: &SupervisorAction) -> String {
         | SupervisorAction::Reject { reason, .. }
         | SupervisorAction::Answer { reason, .. }
         | SupervisorAction::Direct { reason, .. }
+        | SupervisorAction::ApplyModel { reason, .. }
         | SupervisorAction::ProposeArchive { reason, .. }
         | SupervisorAction::ProposeModel { reason, .. }
         | SupervisorAction::ProposeReview { reason, .. } => reason.clone(),
@@ -145,6 +147,169 @@ impl LoomView {
                 input.update(cx, |state, cx| state.set_value("", window, cx));
             }
         }
+
+        // Model-preference kind input and live-catalog model/fallback selects.
+        if self.supervisor_inputs(surface).model_pref_kind.is_none() {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Kind (e.g. plan, build, review, cheap, default)")
+            });
+            self.input_subscriptions.push(cx.subscribe(
+                &input,
+                move |view, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        view.save_supervisor_model_preference(surface, cx);
+                    }
+                },
+            ));
+            self.supervisor_inputs_mut(surface).model_pref_kind = Some(input);
+        }
+
+        let active_node = self
+            .session_node_ids
+            .get(&self.active_session.id)
+            .map(String::as_str)
+            .unwrap_or(&self.default_backend_node_id);
+        let provider_names = self.node_model_provider_names.get(active_node).cloned();
+        let model_choices = model_choice_labels(&self.models, provider_names.as_ref());
+        let model_items: Vec<String> = model_choices.keys().cloned().collect();
+        let mut fallback_items = Vec::with_capacity(model_items.len() + 1);
+        fallback_items.push("No fallback".to_owned());
+        fallback_items.extend(model_items.iter().cloned());
+
+        let pending_clear_model_pref = self.supervisor_inputs(surface).pending_clear_model_pref;
+        if pending_clear_model_pref {
+            let inputs = self.supervisor_inputs_mut(surface);
+            inputs.pending_clear_model_pref = false;
+            inputs.model_pref_selected_fallback = None;
+            inputs.model_pref_thinking = None;
+            if let Some(kind_input) = inputs.model_pref_kind.clone() {
+                kind_input.update(cx, |state, cx| state.set_value("", window, cx));
+            }
+        }
+
+        let model_items_changed =
+            self.supervisor_inputs(surface).model_pref_model_items != model_items;
+        let selected_model_label = self
+            .supervisor_inputs(surface)
+            .model_pref_selected_model
+            .as_ref()
+            .map(|model| model_choice_label(model, provider_names.as_ref()));
+
+        if let Some(select) = self
+            .supervisor_inputs(surface)
+            .model_pref_model_select
+            .clone()
+        {
+            if model_items_changed {
+                select.update(cx, |state, cx| {
+                    state.set_items(SearchableVec::new(model_items.clone()), window, cx);
+                    if let Some(label) = selected_model_label.as_ref() {
+                        state.set_selected_value(label, window, cx);
+                    }
+                });
+            }
+        } else {
+            let selected_index = selected_model_label.as_ref().and_then(|label| {
+                model_items
+                    .iter()
+                    .position(|item| item == label)
+                    .map(|row| IndexPath::default().row(row))
+            });
+            let select = cx.new(|cx| {
+                SelectState::new(
+                    SearchableVec::new(model_items.clone()),
+                    selected_index,
+                    window,
+                    cx,
+                )
+                .searchable(true)
+            });
+            self.input_subscriptions.push(cx.subscribe(
+                &select,
+                move |view, _, event: &SelectEvent<SearchableVec<String>>, cx| {
+                    if let SelectEvent::Confirm(Some(label)) = event {
+                        let chosen = view
+                            .supervisor_inputs(surface)
+                            .model_pref_model_choices
+                            .get(label)
+                            .cloned();
+                        view.supervisor_inputs_mut(surface)
+                            .model_pref_selected_model = chosen;
+                        view.supervisor.model_pref_error = None;
+                        cx.notify();
+                    }
+                },
+            ));
+            self.supervisor_inputs_mut(surface).model_pref_model_select = Some(select);
+        }
+        {
+            let inputs = self.supervisor_inputs_mut(surface);
+            inputs.model_pref_model_choices = model_choices.clone();
+            inputs.model_pref_model_items = model_items;
+        }
+
+        let fallback_items_changed =
+            self.supervisor_inputs(surface).model_pref_fallback_items != fallback_items;
+        let selected_fallback_label = self
+            .supervisor_inputs(surface)
+            .model_pref_selected_fallback
+            .as_ref()
+            .map(|model| model_choice_label(model, provider_names.as_ref()))
+            .unwrap_or_else(|| "No fallback".to_owned());
+
+        if let Some(select) = self
+            .supervisor_inputs(surface)
+            .model_pref_fallback_select
+            .clone()
+        {
+            if fallback_items_changed || pending_clear_model_pref {
+                select.update(cx, |state, cx| {
+                    state.set_items(SearchableVec::new(fallback_items.clone()), window, cx);
+                    state.set_selected_value(&selected_fallback_label, window, cx);
+                });
+            }
+        } else {
+            let selected_index = fallback_items
+                .iter()
+                .position(|item| item == &selected_fallback_label)
+                .map(|row| IndexPath::default().row(row));
+            let select = cx.new(|cx| {
+                SelectState::new(
+                    SearchableVec::new(fallback_items.clone()),
+                    selected_index,
+                    window,
+                    cx,
+                )
+                .searchable(true)
+            });
+            self.input_subscriptions.push(cx.subscribe(
+                &select,
+                move |view, _, event: &SelectEvent<SearchableVec<String>>, cx| {
+                    if let SelectEvent::Confirm(Some(label)) = event {
+                        let chosen = if label == "No fallback" {
+                            None
+                        } else {
+                            view.supervisor_inputs(surface)
+                                .model_pref_fallback_choices
+                                .get(label)
+                                .cloned()
+                        };
+                        view.supervisor_inputs_mut(surface)
+                            .model_pref_selected_fallback = chosen;
+                        view.supervisor.model_pref_error = None;
+                        cx.notify();
+                    }
+                },
+            ));
+            self.supervisor_inputs_mut(surface)
+                .model_pref_fallback_select = Some(select);
+        }
+        {
+            let inputs = self.supervisor_inputs_mut(surface);
+            inputs.model_pref_fallback_choices = model_choices;
+            inputs.model_pref_fallback_items = fallback_items;
+        }
     }
 
     /// Drops a surface's supervisor text inputs when that surface is not shown.
@@ -184,6 +349,9 @@ impl LoomView {
             }
             self.refresh_supervisor_policy(cx);
             self.refresh_supervisor_decisions_on_return(cx);
+            if self.models.is_empty() {
+                self.refresh_models_on_demand(cx);
+            }
         }
         cx.notify();
     }
@@ -246,6 +414,7 @@ impl LoomView {
         if self.supervisor.scope_choice != choice {
             self.supervisor.scope_choice = choice;
             self.supervisor.allowlist_error = None;
+            self.supervisor.model_pref_error = None;
             self.refresh_supervisor_policy(cx);
         }
         cx.notify();
@@ -270,6 +439,7 @@ impl LoomView {
         self.supervisor.error = None;
         if clear_allowlist_error {
             self.supervisor.allowlist_error = None;
+            self.supervisor.model_pref_error = None;
         }
         self.dispatch(
             cx,
@@ -729,6 +899,250 @@ impl LoomView {
         cx.notify();
     }
 
+    /// Cycles the optional thinking level in the model-preferences add form.
+    pub(crate) fn cycle_supervisor_model_pref_thinking(
+        &mut self,
+        surface: SupervisorSettingsSurface,
+        cx: &mut Context<Self>,
+    ) {
+        let next = match self.supervisor_inputs(surface).model_pref_thinking {
+            None => Some(ThinkingLevel::Off),
+            Some(ThinkingLevel::Off) => Some(ThinkingLevel::Low),
+            Some(ThinkingLevel::Low) => Some(ThinkingLevel::Medium),
+            Some(ThinkingLevel::Medium) => Some(ThinkingLevel::High),
+            Some(ThinkingLevel::High) => Some(ThinkingLevel::Max),
+            Some(ThinkingLevel::Max) => None,
+        };
+        self.supervisor_inputs_mut(surface).model_pref_thinking = next;
+        cx.notify();
+    }
+
+    /// Validates and merges one per-kind model preference via the server-side
+    /// merge API (`SupervisorRequest::SetModelPreference`).
+    pub(crate) fn save_supervisor_model_preference(
+        &mut self,
+        surface: SupervisorSettingsSurface,
+        cx: &mut Context<Self>,
+    ) {
+        if self.supervisor.policy_busy() {
+            self.supervisor.model_pref_error = Some(
+                "A supervisor policy update is already in progress; wait for it to finish before \
+                 editing model preferences."
+                    .to_owned(),
+            );
+            cx.notify();
+            return;
+        }
+        let raw_kind = self
+            .supervisor_inputs(surface)
+            .model_pref_kind
+            .as_ref()
+            .map(|input| input.read(cx).value().to_string())
+            .unwrap_or_default();
+        let kind = match normalize_child_model_kind(&raw_kind) {
+            Ok(kind) => kind,
+            Err(error) => {
+                self.supervisor.model_pref_error = Some(error.message);
+                cx.notify();
+                return;
+            }
+        };
+        let Some(selected_model) = self
+            .supervisor_inputs(surface)
+            .model_pref_selected_model
+            .clone()
+        else {
+            self.supervisor.model_pref_error =
+                Some("Select a preferred model from the live model list.".to_owned());
+            cx.notify();
+            return;
+        };
+        if !self.models.iter().any(|live| live == &selected_model) {
+            self.supervisor.model_pref_error = Some(format!(
+                "Model '{}' is not in the worker's live model catalog; pick an available model.",
+                format_preference_model_id(selected_model.as_str())
+            ));
+            cx.notify();
+            return;
+        }
+        let mut fallbacks = Vec::new();
+        if let Some(fallback_model) = self
+            .supervisor_inputs(surface)
+            .model_pref_selected_fallback
+            .clone()
+        {
+            if !self.models.iter().any(|live| live == &fallback_model) {
+                self.supervisor.model_pref_error = Some(format!(
+                    "Fallback model '{}' is not in the worker's live model catalog.",
+                    format_preference_model_id(fallback_model.as_str())
+                ));
+                cx.notify();
+                return;
+            }
+            if fallback_model != selected_model {
+                fallbacks.push(fallback_model.as_str().to_owned());
+            }
+        }
+        if !self.supervisor.policy.model_preferences.contains_key(&kind)
+            && self.supervisor.policy.model_preferences.len() >= MAX_MODEL_PREFERENCE_KINDS
+        {
+            self.supervisor.model_pref_error = Some(format!(
+                "Model preferences may contain at most {MAX_MODEL_PREFERENCE_KINDS} kinds."
+            ));
+            cx.notify();
+            return;
+        }
+        if !self.is_connected() {
+            self.supervisor.model_pref_error =
+                Some("Connect to a worker before updating model preferences.".to_owned());
+            cx.notify();
+            return;
+        }
+        let thinking = self.supervisor_inputs(surface).model_pref_thinking;
+        let scope = self.active_supervisor_scope();
+        let expected_version = if self.supervisor.scope == Some(scope) {
+            self.supervisor.version
+        } else {
+            0
+        };
+        self.supervisor.updating_model_preferences = true;
+        self.supervisor.model_pref_error = None;
+        let kind_for_status = kind.clone();
+        let model_display = format_preference_model_id(selected_model.as_str());
+        self.dispatch(
+            cx,
+            ClientRequest::Supervisor(SupervisorRequest::SetModelPreference {
+                scope,
+                expected_version,
+                kind,
+                model: selected_model.as_str().to_owned(),
+                thinking,
+                fallbacks,
+            }),
+            move |view, response, cx| {
+                view.supervisor.updating_model_preferences = false;
+                match response.result {
+                    Ok(ServerResponse::Supervisor(SupervisorResponse::Policy {
+                        scope: returned_scope,
+                        version,
+                        stored,
+                        policy,
+                        catalog,
+                        ..
+                    })) => {
+                        view.supervisor.apply_policy(
+                            returned_scope,
+                            version,
+                            stored,
+                            policy,
+                            *catalog,
+                        );
+                        view.supervisor.model_pref_error = None;
+                        view.supervisor_inputs_mut(surface).pending_clear_model_pref = true;
+                        view.invalidate_carry_on_sync();
+                        view.record_status(format!(
+                            "Set model preference '{kind_for_status}' -> {model_display} \
+                             (v{version})"
+                        ));
+                    }
+                    Err(error) => {
+                        let is_conflict = error.code == ErrorCode::Conflict;
+                        view.supervisor.model_pref_error = Some(error.message.clone());
+                        view.record_backend_error("set supervisor model preference", error);
+                        if is_conflict {
+                            view.refresh_supervisor_policy_inner(false, cx);
+                        }
+                    }
+                    Ok(other) => view.record_backend_error(
+                        "set supervisor model preference",
+                        unexpected_response("supervisor policy", other),
+                    ),
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    /// Removes one per-kind model preference via the server-side merge API
+    /// (`SupervisorRequest::UnsetModelPreference`).
+    pub(crate) fn remove_supervisor_model_preference(
+        &mut self,
+        kind: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.supervisor.policy_busy() {
+            self.supervisor.model_pref_error = Some(
+                "A supervisor policy update is already in progress; wait for it to finish before \
+                 editing model preferences."
+                    .to_owned(),
+            );
+            cx.notify();
+            return;
+        }
+        if !self.is_connected() {
+            self.supervisor.model_pref_error =
+                Some("Connect to a worker before updating model preferences.".to_owned());
+            cx.notify();
+            return;
+        }
+        let scope = self.active_supervisor_scope();
+        let expected_version = if self.supervisor.scope == Some(scope) {
+            self.supervisor.version
+        } else {
+            0
+        };
+        self.supervisor.updating_model_preferences = true;
+        self.supervisor.model_pref_error = None;
+        let kind_for_status = kind.clone();
+        self.dispatch(
+            cx,
+            ClientRequest::Supervisor(SupervisorRequest::UnsetModelPreference {
+                scope,
+                expected_version,
+                kind,
+            }),
+            move |view, response, cx| {
+                view.supervisor.updating_model_preferences = false;
+                match response.result {
+                    Ok(ServerResponse::Supervisor(SupervisorResponse::Policy {
+                        scope: returned_scope,
+                        version,
+                        stored,
+                        policy,
+                        catalog,
+                        ..
+                    })) => {
+                        view.supervisor.apply_policy(
+                            returned_scope,
+                            version,
+                            stored,
+                            policy,
+                            *catalog,
+                        );
+                        view.supervisor.model_pref_error = None;
+                        view.invalidate_carry_on_sync();
+                        view.record_status(format!(
+                            "Removed model preference '{kind_for_status}' (v{version})"
+                        ));
+                    }
+                    Err(error) => {
+                        let is_conflict = error.code == ErrorCode::Conflict;
+                        view.supervisor.model_pref_error = Some(error.message.clone());
+                        view.record_backend_error("unset supervisor model preference", error);
+                        if is_conflict {
+                            view.refresh_supervisor_policy_inner(false, cx);
+                        }
+                    }
+                    Ok(other) => view.record_backend_error(
+                        "unset supervisor model preference",
+                        unexpected_response("supervisor policy", other),
+                    ),
+                }
+            },
+        );
+        cx.notify();
+    }
+
     fn validate_extra_tool_client(&self, trimmed: &str) -> Result<(), String> {
         if trimmed.is_empty() {
             return Err("Enter a tool name to add.".to_owned());
@@ -1019,12 +1433,30 @@ impl LoomView {
                     Ok(ServerResponse::Supervisor(SupervisorResponse::ProposalResolved {
                         proposal,
                     })) => {
+                        let status_message = match &proposal.resolution_outcome {
+                            Some(SupervisorProposalResolutionOutcome::Applied {
+                                detail, ..
+                            })
+                            | Some(SupervisorProposalResolutionOutcome::RecordedNoActiveRun {
+                                detail,
+                                ..
+                            })
+                            | Some(SupervisorProposalResolutionOutcome::Deferred { detail }) => {
+                                detail.clone()
+                            }
+                            Some(SupervisorProposalResolutionOutcome::Rejected) => {
+                                "Rejected supervisor proposal".to_owned()
+                            }
+                            None => {
+                                if accept {
+                                    "Accepted supervisor proposal".to_owned()
+                                } else {
+                                    "Rejected supervisor proposal".to_owned()
+                                }
+                            }
+                        };
                         view.supervisor.apply_proposal_resolved(*proposal);
-                        view.record_status(if accept {
-                            "Accepted supervisor proposal".to_owned()
-                        } else {
-                            "Rejected supervisor proposal".to_owned()
-                        });
+                        view.record_status(status_message);
                         view.refresh_supervisor_decisions_live(cx);
                     }
                     Err(error) => {

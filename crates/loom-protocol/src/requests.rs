@@ -757,6 +757,29 @@ pub enum SupervisorRequest {
         command: String,
     },
 
+    /// Server-side merge: sets or replaces one per-kind model preference in
+    /// `model_preferences` with optimistic concurrency without replacing
+    /// unrelated policy fields.
+    SetModelPreference {
+        scope: SupervisorScope,
+        expected_version: u64,
+        kind: String,
+        model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thinking: Option<ThinkingLevel>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fallbacks: Vec<String>,
+    },
+
+    /// Server-side merge: removes one per-kind model preference from
+    /// `model_preferences` with optimistic concurrency (idempotent when
+    /// absent).
+    UnsetModelPreference {
+        scope: SupervisorScope,
+        expected_version: u64,
+        kind: String,
+    },
+
     /// Lists journaled supervisor decisions and projected proposals, optionally
     /// filtered by scope and timestamp (`since`) for the overview on return.
     ListDecisions {

@@ -88,6 +88,7 @@ fn sample_proposal(
         status: SupervisorProposalStatus::Pending,
         created_at,
         resolved_at: None,
+        resolution_outcome: None,
     };
     (decision, proposal)
 }
@@ -1081,4 +1082,267 @@ fn supervisor_policy_save_and_allowlist_merge_share_busy_guard(cx: &mut TestAppC
         );
     })
     .unwrap();
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[gpui_kit::test]
+fn settings_and_bot_mode_model_preferences_use_live_catalog_validate_and_merge(
+    cx: &mut TestAppContext,
+) {
+    use crate::backend_host::{BackendWorker, Job};
+    use loom_model::{ModelId, ProviderId};
+    use loom_protocol::{
+        ModelPreference, SupervisorAllowlistCatalog, ThinkingLevel, normalize_preference_model_id,
+    };
+
+    fn recv_supervisor_job(requests: &std::sync::mpsc::Receiver<Job>) -> Job {
+        for _ in 0..16 {
+            let job = requests
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("expected supervisor request");
+            if matches!(job.request.request, ClientRequest::Supervisor(_)) {
+                return job;
+            }
+        }
+        panic!("did not receive a Supervisor request");
+    }
+
+    cx.update(gpui_kit::init);
+    let (backend, requests) = BackendWorker::deferred_for_test();
+    let claude = ModelId::for_provider(
+        &ProviderId::new("anthropic"),
+        &ModelId::new("claude-sonnet-4"),
+    );
+    let gpt = ModelId::for_provider(&ProviderId::new("openai"), &ModelId::new("gpt-5"));
+    let claude_init = claude.clone();
+    let gpt_init = gpt.clone();
+
+    let (handle, view) = open_bot_mode_window(cx, move |view| {
+        view.backend = backend.clone();
+        view.node_backends.clear();
+        view.node_backends
+            .insert(view.default_backend_node_id.clone(), backend);
+        view.models = vec![claude_init.clone(), gpt_init.clone()];
+        let node_id = view.default_backend_node_id.clone();
+        view.node_model_provider_names.insert(
+            node_id,
+            std::collections::BTreeMap::from([
+                (claude_init, "Anthropic".to_owned()),
+                (gpt_init, "OpenAI".to_owned()),
+            ]),
+        );
+        view.bot_mode = true;
+        let ws = view.active_session.workspace_id;
+        view.supervisor.apply_policy(
+            SupervisorScope::Workspace(ws),
+            1,
+            true,
+            view.supervisor.policy.clone(),
+            SupervisorAllowlistCatalog::current(),
+        );
+    });
+
+    // 1. Bot-mode Model preferences card is visible below the decision feed,
+    //    populates the picker from the live catalog, and validates bad kind /
+    //    missing model / unknown model client-side.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        view.update(cx, |view, cx| {
+            view.bot_mode_scroll_handle
+                .set_offset(gpui_kit::point(px(0.), px(-760.)));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let section = window.find("bot-mode-model-prefs");
+        assert!(section.visible());
+        assert_eq!(section.role(), Some(Role::Region));
+        assert_eq!(section.label(), Some("Model preferences"));
+        assert!(window.find("bot-mode-model-pref-model-select").visible());
+        assert!(window.find("bot-mode-model-pref-thinking").visible());
+
+        // Catalog items were populated into the model picker.
+        let model_items = view
+            .read(cx)
+            .bot_mode_policy_inputs
+            .model_pref_model_items
+            .clone();
+        assert_eq!(model_items.len(), 2);
+        assert!(
+            model_items
+                .iter()
+                .any(|item| item.contains("claude-sonnet-4"))
+        );
+        assert!(model_items.iter().any(|item| item.contains("gpt-5")));
+
+        // Invalid kind is rejected with Role::Alert.
+        let kind_input = view
+            .read(cx)
+            .bot_mode_policy_inputs
+            .model_pref_kind
+            .clone()
+            .expect("bot-mode model pref kind input");
+        kind_input.update(cx, |state, cx| {
+            state.set_value("-invalid", window, cx);
+        });
+        window.click("bot-mode-model-pref-add", cx);
+        window.render_frame(cx);
+        let err = window.find("bot-mode-model-prefs-error");
+        assert!(err.visible());
+        assert_eq!(err.role(), Some(Role::Alert));
+
+        // Valid kind with unknown model not in live catalog is refused client-side.
+        kind_input.update(cx, |state, cx| {
+            state.set_value("review", window, cx);
+        });
+        view.update(cx, |view, cx| {
+            view.bot_mode_policy_inputs.model_pref_selected_model = Some(ModelId::for_provider(
+                &ProviderId::new("offline"),
+                &ModelId::new("ghost-model"),
+            ));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("bot-mode-model-pref-add", cx);
+        window.render_frame(cx);
+        let err = window.find("bot-mode-model-prefs-error");
+        assert!(err.visible());
+        assert!(
+            err.label()
+                .is_some_and(|l| l.contains("live model catalog"))
+        );
+
+        // Select a live model + fallback + thinking level and click Save kind.
+        view.update(cx, |view, cx| {
+            view.bot_mode_policy_inputs.model_pref_selected_model = Some(claude.clone());
+            view.bot_mode_policy_inputs.model_pref_selected_fallback = Some(gpt.clone());
+            view.bot_mode_policy_inputs.model_pref_thinking = Some(ThinkingLevel::High);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("bot-mode-model-pref-add", cx);
+    })
+    .unwrap();
+
+    let set_job = recv_supervisor_job(&requests);
+    let scope = view.read_with(cx, |view, _| view.active_supervisor_scope());
+    match &set_job.request.request {
+        ClientRequest::Supervisor(SupervisorRequest::SetModelPreference {
+            scope: req_scope,
+            expected_version,
+            kind,
+            model,
+            thinking,
+            fallbacks,
+        }) => {
+            assert_eq!(*req_scope, scope);
+            assert_eq!(*expected_version, 1);
+            assert_eq!(kind, "review");
+            assert_eq!(model, claude.as_str());
+            assert_eq!(*thinking, Some(ThinkingLevel::High));
+            assert_eq!(fallbacks, &vec![gpt.as_str().to_owned()]);
+        }
+        other => panic!("expected SetModelPreference, got {other:?}"),
+    }
+
+    // Complete the server reply and verify the rendered row + remove action.
+    let mut updated_policy = view.read_with(cx, |view, _| view.supervisor.policy.clone());
+    updated_policy.model_preferences.insert(
+        "review".to_owned(),
+        ModelPreference {
+            model: normalize_preference_model_id(claude.as_str()).unwrap(),
+            thinking: Some(ThinkingLevel::High),
+            fallbacks: vec![normalize_preference_model_id(gpt.as_str()).unwrap()],
+        },
+    );
+    set_job
+        .reply
+        .send(ResponseEnvelope::success(
+            set_job.request.request_id,
+            ServerResponse::Supervisor(SupervisorResponse::Policy {
+                scope,
+                version: 2,
+                stored: true,
+                policy: updated_policy.clone(),
+                updated_at: Some(Timestamp::now()),
+                catalog: Box::new(SupervisorAllowlistCatalog::current()),
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    // 2. Open Settings -> Supervisor, verify Model preferences section is visible
+    //    with the saved mapping, and remove it via UnsetModelPreference.
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.bot_mode = false;
+            view.show_surface(CoveringSurface::Settings(SettingsSection::Supervisor));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        view.update(cx, |view, cx| {
+            view.settings_scroll_handle
+                .set_offset(gpui_kit::point(px(0.), px(-650.)));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let settings_section = window
+            .within("settings-dialog")
+            .find("supervisor-model-prefs");
+        assert!(settings_section.visible());
+        assert_eq!(settings_section.role(), Some(Role::Region));
+        assert_eq!(settings_section.label(), Some("Model preferences"));
+        assert!(
+            window
+                .within("settings-dialog")
+                .find("supervisor-model-pref-item-0")
+                .visible()
+        );
+        assert!(
+            window
+                .within("settings-dialog")
+                .find("supervisor-model-pref-model-select")
+                .visible()
+        );
+
+        // Busy guard: updating_model_preferences disables Save Policy.
+        view.update(cx, |view, cx| {
+            view.supervisor.updating_model_preferences = true;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            window
+                .within("settings-dialog")
+                .find("supervisor-policy-save")
+                .disabled(),
+            Some(true)
+        );
+        view.update(cx, |view, cx| {
+            view.supervisor.updating_model_preferences = false;
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        window
+            .within("settings-dialog")
+            .click("supervisor-model-pref-remove-0", cx);
+    })
+    .unwrap();
+
+    let unset_job = recv_supervisor_job(&requests);
+    match &unset_job.request.request {
+        ClientRequest::Supervisor(SupervisorRequest::UnsetModelPreference {
+            expected_version,
+            kind,
+            ..
+        }) => {
+            assert_eq!(*expected_version, 2);
+            assert_eq!(kind, "review");
+        }
+        other => panic!("expected UnsetModelPreference, got {other:?}"),
+    }
 }

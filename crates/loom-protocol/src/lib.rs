@@ -52,12 +52,15 @@ pub use loom_model::{
     tool_result_kind,
 };
 pub use loom_supervisor::{
-    Action as SupervisorAction, AfkPolicy, HungWatchPolicy, QuestionStrategy,
+    Action as SupervisorAction, AfkPolicy, DEFAULT_MODEL_PREFERENCE_KIND, HungWatchPolicy,
+    MAX_MODEL_PREFERENCE_FALLBACKS, MAX_MODEL_PREFERENCE_KINDS, ModelPreference, QuestionStrategy,
     StoredSupervisorPolicy, SupervisorAllowlistCatalog, SupervisorDecisionOutcome,
     SupervisorDecisionRecord, SupervisorNoticeKind, SupervisorOverview, SupervisorPolicy,
-    SupervisorProposalRecord, SupervisorProposalResolution, SupervisorProposalStatus,
-    SupervisorScope, UsageGuardPolicy, derive_proposal_id as derive_supervisor_proposal_id,
-    matches_forbidden_extra_command,
+    SupervisorProposalRecord, SupervisorProposalResolution, SupervisorProposalResolutionOutcome,
+    SupervisorProposalStatus, SupervisorScope, ThinkingLevel, UsageGuardPolicy,
+    decode_preference_model_id, derive_proposal_id as derive_supervisor_proposal_id,
+    format_preference_model_id, matches_forbidden_extra_command, model_family,
+    normalize_preference_model_id,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -685,6 +688,8 @@ impl ClientRequest {
                 | SupervisorRequest::RemoveExtraTool { .. }
                 | SupervisorRequest::AllowExtraCommand { .. }
                 | SupervisorRequest::RemoveExtraCommand { .. }
+                | SupervisorRequest::SetModelPreference { .. }
+                | SupervisorRequest::UnsetModelPreference { .. }
                 | SupervisorRequest::ResolveProposal { .. },
             ) => Some(Capability::ConfigureSupervisor),
         }
@@ -854,6 +859,14 @@ impl ClientRequest {
                 | SupervisorRequest::RemoveExtraCommand {
                     scope: SupervisorScope::Project(_),
                     ..
+                }
+                | SupervisorRequest::SetModelPreference {
+                    scope: SupervisorScope::Project(_),
+                    ..
+                }
+                | SupervisorRequest::UnsetModelPreference {
+                    scope: SupervisorScope::Project(_),
+                    ..
                 },
             ) => Some(Owner),
             Self::Supervisor(
@@ -886,6 +899,14 @@ impl ClientRequest {
                     ..
                 }
                 | SupervisorRequest::RemoveExtraCommand {
+                    scope: SupervisorScope::Workspace(_),
+                    ..
+                }
+                | SupervisorRequest::SetModelPreference {
+                    scope: SupervisorScope::Workspace(_),
+                    ..
+                }
+                | SupervisorRequest::UnsetModelPreference {
                     scope: SupervisorScope::Workspace(_),
                     ..
                 }
@@ -1060,6 +1081,14 @@ impl ClientRequest {
                     scope: SupervisorScope::Project(project_id),
                     ..
                 }
+                | SupervisorRequest::SetModelPreference {
+                    scope: SupervisorScope::Project(project_id),
+                    ..
+                }
+                | SupervisorRequest::UnsetModelPreference {
+                    scope: SupervisorScope::Project(project_id),
+                    ..
+                }
                 | SupervisorRequest::ListDecisions {
                     scope: Some(SupervisorScope::Project(project_id)),
                     ..
@@ -1138,6 +1167,8 @@ impl ClientRequest {
                 | Self::Supervisor(SupervisorRequest::RemoveExtraTool { .. })
                 | Self::Supervisor(SupervisorRequest::AllowExtraCommand { .. })
                 | Self::Supervisor(SupervisorRequest::RemoveExtraCommand { .. })
+                | Self::Supervisor(SupervisorRequest::SetModelPreference { .. })
+                | Self::Supervisor(SupervisorRequest::UnsetModelPreference { .. })
                 | Self::Supervisor(SupervisorRequest::ResolveProposal { .. })
                 | Self::Supervisor(SupervisorRequest::RecordDecision { .. })
         )
@@ -1315,7 +1346,38 @@ mod source_transfer_request_tests {
             expected_version: 3,
             command: "jq".to_owned(),
         });
-        for req in [&allow_tool_ws, &remove_tool_ws] {
+        let set_model_ws = ClientRequest::Supervisor(SupervisorRequest::SetModelPreference {
+            scope: workspace_scope,
+            expected_version: 4,
+            kind: "review".to_owned(),
+            model: "anthropic/claude-sonnet-4".to_owned(),
+            thinking: Some(ThinkingLevel::High),
+            fallbacks: vec!["openai/gpt-5".to_owned()],
+        });
+        let unset_model_ws = ClientRequest::Supervisor(SupervisorRequest::UnsetModelPreference {
+            scope: workspace_scope,
+            expected_version: 5,
+            kind: "review".to_owned(),
+        });
+        let set_model_proj = ClientRequest::Supervisor(SupervisorRequest::SetModelPreference {
+            scope: project_scope,
+            expected_version: 0,
+            kind: "cheap".to_owned(),
+            model: "deepseek/deepseek-chat".to_owned(),
+            thinking: None,
+            fallbacks: Vec::new(),
+        });
+        let unset_model_proj = ClientRequest::Supervisor(SupervisorRequest::UnsetModelPreference {
+            scope: project_scope,
+            expected_version: 1,
+            kind: "cheap".to_owned(),
+        });
+        for req in [
+            &allow_tool_ws,
+            &remove_tool_ws,
+            &set_model_ws,
+            &unset_model_ws,
+        ] {
             assert_eq!(
                 req.required_capability(),
                 Some(Capability::ConfigureSupervisor)
@@ -1324,7 +1386,12 @@ mod source_transfer_request_tests {
             assert_eq!(req.access_target(), None);
             assert!(req.is_retryable_mutation());
         }
-        for req in [&allow_cmd_proj, &remove_cmd_proj] {
+        for req in [
+            &allow_cmd_proj,
+            &remove_cmd_proj,
+            &set_model_proj,
+            &unset_model_proj,
+        ] {
             assert_eq!(
                 req.required_capability(),
                 Some(Capability::ConfigureSupervisor)
@@ -1345,6 +1412,10 @@ mod source_transfer_request_tests {
             remove_tool_ws,
             allow_cmd_proj,
             remove_cmd_proj,
+            set_model_ws,
+            unset_model_ws,
+            set_model_proj,
+            unset_model_proj,
         ] {
             let envelope = RequestEnvelope::new(request.clone());
             let encoded = encode_request(&envelope).unwrap();

@@ -2,11 +2,13 @@ use loom_core::{AgentSessionId, ProjectId, RunId, Timestamp, ToolCallId, Workspa
 use loom_supervisor::{
     Action, AfkPolicy, CURRENT_POLICY_SCHEMA_VERSION, FORBIDDEN_BLANKET_READ_ONLY_TOOLS,
     FORBIDDEN_EXTRA_COMMANDS, HungWatchPolicy, MAX_EXTRA_READ_ONLY_COMMANDS,
-    MAX_EXTRA_READ_ONLY_TOOLS, Observation, QuestionStrategy, SupervisorAllowlistCatalog,
+    MAX_EXTRA_READ_ONLY_TOOLS, MAX_MODEL_PREFERENCE_FALLBACKS, MAX_MODEL_PREFERENCE_KINDS,
+    ModelPreference, Observation, QuestionStrategy, SupervisorAllowlistCatalog,
     SupervisorDecisionOutcome, SupervisorDecisionRecord, SupervisorNoticeKind, SupervisorOverview,
     SupervisorPolicy, SupervisorProposalResolution, SupervisorProposalStatus, SupervisorScope,
-    UsageGuardPolicy, decide, derive_decision_id, derive_proposal_id, derive_request_id,
-    is_forbidden_extra_command, is_read_only_tool_call, project_proposals,
+    ThinkingLevel, UsageGuardPolicy, decide, derive_decision_id, derive_proposal_id,
+    derive_request_id, format_preference_model_id, is_forbidden_extra_command,
+    is_read_only_tool_call, model_family, normalize_preference_model_id, project_proposals,
     rule_based_simplest_answer,
 };
 use serde_json::json;
@@ -256,6 +258,7 @@ fn property_decide_never_returns_action_outside_enabled_behaviours() {
                                 enabled: usage_enabled,
                                 warn_at_pct: 80,
                             },
+                            model_preferences: Default::default(),
                         };
                         for obs in &observations {
                             for action in decide(&policy, obs, ts(1000)) {
@@ -284,11 +287,13 @@ fn property_decide_never_returns_action_outside_enabled_behaviours() {
                                         assert!(usage_enabled);
                                     }
                                     Action::Direct { .. }
+                                    | Action::ApplyModel { .. }
                                     | Action::ProposeArchive { .. }
                                     | Action::ProposeModel { .. }
                                     | Action::ProposeReview { .. } => {
                                         panic!(
-                                            "slice 1 decide() emitted unexpected action {action:?}"
+                                            "decide() emitted unexpected action {action:?} when \
+                                             model_preferences is empty"
                                         );
                                     }
                                 }
@@ -598,6 +603,7 @@ fn request_ids_and_proposals_are_deterministic_and_project_overview() {
             proposal_id: derive_proposal_id(proposal_decision_id),
             accepted: true,
             resolved_at: ts(30),
+            outcome: None,
         }],
     );
     assert_eq!(resolved[0].status, SupervisorProposalStatus::Accepted);
@@ -902,4 +908,417 @@ fn forbidden_extra_commands_reject_versioned_interpreters_windows_scripts_and_ne
             "expected '{expected}' in catalog.forbidden_commands"
         );
     }
+}
+
+#[test]
+fn model_family_helper_table_covers_known_encoded_and_fallback_names() {
+    let cases = [
+        ("anthropic/claude-sonnet-4", "claude"),
+        ("anthropic/claude-opus-4", "claude"),
+        (r#"loom:model:v1:["anthropic","claude-sonnet-4"]"#, "claude"),
+        (
+            r#"loom:model:v1:["github-copilot","claude-3.5-sonnet"]"#,
+            "claude",
+        ),
+        ("openrouter/anthropic/claude-3.5-sonnet", "claude"),
+        (
+            "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
+            "claude",
+        ),
+        ("openai/gpt-4o", "gpt"),
+        ("openai/gpt-5", "gpt"),
+        (r#"loom:model:v1:["openai","gpt-5"]"#, "gpt"),
+        ("openai/chatgpt-4o-latest", "gpt"),
+        ("openai/o3-mini", "openai-o"),
+        ("openai/o1", "openai-o"),
+        ("google/gemini-2.5-pro", "gemini"),
+        ("google/gemini-2.5-flash", "gemini"),
+        (r#"loom:model:v1:["google","gemini-2.5-pro"]"#, "gemini"),
+        ("deepseek/deepseek-chat", "deepseek"),
+        ("deepseek/deepseek-reasoner", "deepseek"),
+        ("meta/llama-3.3-70b", "llama"),
+        ("ollama/llama3.2:latest", "llama"),
+        ("mistral/mistral-large", "mistral"),
+        ("mistral/codestral-latest", "mistral"),
+        ("alibaba/qwen-2.5-coder", "qwen"),
+        ("xai/grok-3", "grok"),
+        ("deterministic/loom-demo-v1", "loom"),
+        ("acme/widget-v2", "widget"),
+        ("acme/", "acme"),
+        ("", "unknown"),
+        ("   ", "unknown"),
+        ("loom:model:v1:not-valid-json", "loom"),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(
+            model_family(input),
+            expected,
+            "unexpected model_family for '{input}'"
+        );
+    }
+
+    // Same-family checks used by the upcoming multi-model review slice.
+    assert_eq!(
+        model_family("anthropic/claude-sonnet-4"),
+        model_family("anthropic/claude-opus-4")
+    );
+    assert_eq!(model_family("openai/gpt-4o"), model_family("openai/gpt-5"));
+    assert_ne!(
+        model_family("anthropic/claude-sonnet-4"),
+        model_family("openai/gpt-5")
+    );
+    assert_ne!(
+        model_family("google/gemini-2.5-pro"),
+        model_family("deepseek/deepseek-chat")
+    );
+}
+
+#[test]
+fn model_preferences_policy_validation_normalization_merge_and_legacy_v1_load() {
+    // 1. Model ID normalization accepts provider/model and canonical loom:model:v1: forms.
+    let encoded = normalize_preference_model_id("anthropic/claude-sonnet-4").unwrap();
+    assert_eq!(encoded, r#"loom:model:v1:["anthropic","claude-sonnet-4"]"#);
+    assert_eq!(normalize_preference_model_id(&encoded).unwrap(), encoded);
+    assert_eq!(
+        format_preference_model_id(&encoded),
+        "anthropic/claude-sonnet-4"
+    );
+
+    // Invalid model IDs (empty, current alias, bare model without provider, malformed v1).
+    for bad in [
+        "",
+        "   ",
+        "current",
+        "CURRENT",
+        "openai/current",
+        "gpt-4o",
+        "/gpt-4o",
+        "openai/",
+        "loom:model:v1:bad",
+        r#"loom:model:v1:["","gpt-4o"]"#,
+        r#"loom:model:v1:["openai",""]"#,
+        "openai/gpt-4o\n",
+    ] {
+        assert!(
+            normalize_preference_model_id(bad).is_err(),
+            "expected model ID '{bad}' to be rejected"
+        );
+    }
+
+    // ThinkingLevel parsing accepts off/low/medium/high/max and rejects unknown values.
+    for (raw, expected) in [
+        ("off", ThinkingLevel::Off),
+        ("low", ThinkingLevel::Low),
+        ("MEDIUM", ThinkingLevel::Medium),
+        ("high", ThinkingLevel::High),
+        ("max", ThinkingLevel::Max),
+    ] {
+        assert_eq!(raw.parse::<ThinkingLevel>().unwrap(), expected);
+    }
+    assert!("ultra".parse::<ThinkingLevel>().is_err());
+
+    // 2. Server-side merge helpers preserve unrelated fields, normalize kinds/models,
+    //    deduplicate fallbacks, replace existing kind, and are idempotent on unset.
+    let mut policy = SupervisorPolicy::default();
+    policy.afk.enabled = true;
+    policy.afk.extra_read_only_commands = vec!["jq".to_owned()];
+
+    policy
+        .set_model_preference(
+            " Review ",
+            ModelPreference {
+                model: "anthropic/claude-sonnet-4".to_owned(),
+                thinking: Some(ThinkingLevel::High),
+                fallbacks: vec![
+                    "anthropic/claude-sonnet-4".to_owned(), // dup of primary -> dropped
+                    "openai/gpt-5".to_owned(),
+                    "openai/gpt-5".to_owned(), // dup -> dropped
+                ],
+            },
+        )
+        .unwrap();
+
+    assert!(policy.afk.enabled);
+    assert_eq!(policy.afk.extra_read_only_commands, vec!["jq".to_owned()]);
+    let review = policy.model_preferences.get("review").unwrap();
+    assert_eq!(
+        review.model,
+        r#"loom:model:v1:["anthropic","claude-sonnet-4"]"#
+    );
+    assert_eq!(review.thinking, Some(ThinkingLevel::High));
+    assert_eq!(
+        review.fallbacks,
+        vec![r#"loom:model:v1:["openai","gpt-5"]"#]
+    );
+
+    // Replacing existing kind only updates that kind.
+    policy
+        .set_model_preference(
+            "cheap",
+            ModelPreference {
+                model: "deepseek/deepseek-chat".to_owned(),
+                thinking: Some(ThinkingLevel::Off),
+                fallbacks: Vec::new(),
+            },
+        )
+        .unwrap();
+    policy
+        .set_model_preference(
+            "review",
+            ModelPreference {
+                model: "google/gemini-2.5-pro".to_owned(),
+                thinking: Some(ThinkingLevel::Medium),
+                fallbacks: Vec::new(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        policy.model_preferences["review"].model,
+        r#"loom:model:v1:["google","gemini-2.5-pro"]"#
+    );
+    assert_eq!(
+        policy.model_preferences["cheap"].model,
+        r#"loom:model:v1:["deepseek","deepseek-chat"]"#
+    );
+
+    // Unset absent kind is idempotent; unset existing kind removes only that kind.
+    policy.unset_model_preference("nonexistent").unwrap();
+    assert_eq!(policy.model_preferences.len(), 2);
+    policy.unset_model_preference("Review").unwrap();
+    assert!(!policy.model_preferences.contains_key("review"));
+    assert!(policy.model_preferences.contains_key("cheap"));
+
+    // Invalid kinds and exceeding caps are rejected.
+    for bad_kind in ["", "-bad", "has space", &"k".repeat(33)] {
+        assert!(
+            policy
+                .set_model_preference(
+                    bad_kind,
+                    ModelPreference {
+                        model: "openai/gpt-5".to_owned(),
+                        thinking: None,
+                        fallbacks: Vec::new(),
+                    },
+                )
+                .is_err(),
+            "expected kind '{bad_kind}' to be rejected"
+        );
+    }
+
+    // Cap at MAX_MODEL_PREFERENCE_KINDS (16).
+    let mut capped = SupervisorPolicy::default();
+    for idx in 0..MAX_MODEL_PREFERENCE_KINDS {
+        capped
+            .set_model_preference(
+                &format!("kind{idx}"),
+                ModelPreference {
+                    model: "openai/gpt-5".to_owned(),
+                    thinking: None,
+                    fallbacks: Vec::new(),
+                },
+            )
+            .unwrap();
+    }
+    assert!(
+        capped
+            .set_model_preference(
+                "overflow",
+                ModelPreference {
+                    model: "openai/gpt-5".to_owned(),
+                    thinking: None,
+                    fallbacks: Vec::new(),
+                },
+            )
+            .is_err()
+    );
+    // Replacing an existing kind when already at cap succeeds.
+    capped
+        .set_model_preference(
+            "kind0",
+            ModelPreference {
+                model: "anthropic/claude-sonnet-4".to_owned(),
+                thinking: None,
+                fallbacks: Vec::new(),
+            },
+        )
+        .unwrap();
+
+    // Too many fallbacks rejected.
+    assert!(
+        SupervisorPolicy::default()
+            .set_model_preference(
+                "plan",
+                ModelPreference {
+                    model: "openai/gpt-5".to_owned(),
+                    thinking: None,
+                    fallbacks: (0..=MAX_MODEL_PREFERENCE_FALLBACKS)
+                        .map(|i| format!("openai/model-{i}"))
+                        .collect(),
+                },
+            )
+            .is_err()
+    );
+
+    // 3. Legacy v1 JSON without `model_preferences` loads cleanly with empty map.
+    let legacy_v1 = json!({
+        "schema_version": 1,
+        "afk": { "enabled": false }
+    });
+    let loaded = SupervisorPolicy::from_json_value(legacy_v1).unwrap();
+    assert_eq!(loaded.schema_version, CURRENT_POLICY_SCHEMA_VERSION);
+    assert!(loaded.model_preferences.is_empty());
+}
+
+#[test]
+fn engine_model_selection_applies_or_proposes_and_never_overrides_explicit() {
+    let session_id = AgentSessionId::new();
+    let claude = normalize_preference_model_id("anthropic/claude-sonnet-4").unwrap();
+    let gpt = normalize_preference_model_id("openai/gpt-5").unwrap();
+    let deepseek = normalize_preference_model_id("deepseek/deepseek-chat").unwrap();
+
+    let mut policy = SupervisorPolicy::default();
+    policy
+        .set_model_preference(
+            "review",
+            ModelPreference {
+                model: claude.clone(),
+                thinking: Some(ThinkingLevel::High),
+                fallbacks: vec![gpt.clone()],
+            },
+        )
+        .unwrap();
+    policy
+        .set_model_preference(
+            "default",
+            ModelPreference {
+                model: deepseek.clone(),
+                thinking: None,
+                fallbacks: Vec::new(),
+            },
+        )
+        .unwrap();
+
+    // 1. Explicit model named -> NEVER overridden.
+    let explicit_obs = Observation::ModelSelection {
+        session_id,
+        run_id: None,
+        kind: Some("review".to_owned()),
+        explicit_model: true,
+        current_model_id: None,
+        available_models: vec![claude.clone(), gpt.clone()],
+        can_apply_directly: true,
+    };
+    assert!(decide(&policy, &explicit_obs, ts(10)).is_empty());
+
+    // 2. Preference hits & preferred model available & can_apply_directly -> ApplyModel.
+    let apply_primary = Observation::ModelSelection {
+        session_id,
+        run_id: None,
+        kind: Some("review".to_owned()),
+        explicit_model: false,
+        current_model_id: None,
+        available_models: vec![claude.clone(), gpt.clone()],
+        can_apply_directly: true,
+    };
+    match decide(&policy, &apply_primary, ts(10)).as_slice() {
+        [
+            Action::ApplyModel {
+                session_id: sid,
+                kind,
+                model_id,
+                reason,
+            },
+        ] => {
+            assert_eq!(*sid, session_id);
+            assert_eq!(kind, "review");
+            assert_eq!(model_id, &claude);
+            assert!(reason.contains("thinking: high"));
+        }
+        other => panic!("expected ApplyModel(claude), got {other:?}"),
+    }
+
+    // 3. Preferred unavailable, fallback available & can_apply_directly -> ApplyModel(fallback).
+    let apply_fallback = Observation::ModelSelection {
+        session_id,
+        run_id: None,
+        kind: Some("review".to_owned()),
+        explicit_model: false,
+        current_model_id: None,
+        available_models: vec![gpt.clone()],
+        can_apply_directly: true,
+    };
+    match decide(&policy, &apply_fallback, ts(10)).as_slice() {
+        [
+            Action::ApplyModel {
+                kind,
+                model_id,
+                reason,
+                ..
+            },
+        ] => {
+            assert_eq!(kind, "review");
+            assert_eq!(model_id, &gpt);
+            assert!(reason.contains("fell back"));
+        }
+        other => panic!("expected ApplyModel(fallback gpt), got {other:?}"),
+    }
+
+    // 4. Preferred and all fallbacks unavailable -> ProposeModel instead of silent parent.
+    let unavailable = Observation::ModelSelection {
+        session_id,
+        run_id: None,
+        kind: Some("review".to_owned()),
+        explicit_model: false,
+        current_model_id: None,
+        available_models: vec![deepseek.clone()],
+        can_apply_directly: true,
+    };
+    match decide(&policy, &unavailable, ts(10)).as_slice() {
+        [
+            Action::ProposeModel {
+                kind,
+                model_id,
+                reason,
+                ..
+            },
+        ] => {
+            assert_eq!(kind, "review");
+            assert_eq!(model_id, &claude);
+            assert!(reason.contains("unavailable"));
+        }
+        other => panic!("expected ProposeModel when unavailable, got {other:?}"),
+    }
+
+    // 5. Cannot apply directly (e.g. idle session with no run) -> ProposeModel using default.
+    let propose_session = Observation::ModelSelection {
+        session_id,
+        run_id: None,
+        kind: None,
+        explicit_model: false,
+        current_model_id: None,
+        available_models: vec![deepseek.clone()],
+        can_apply_directly: false,
+    };
+    match decide(&policy, &propose_session, ts(10)).as_slice() {
+        [Action::ProposeModel { kind, model_id, .. }] => {
+            assert_eq!(kind, "default");
+            assert_eq!(model_id, &deepseek);
+        }
+        other => panic!("expected ProposeModel(default), got {other:?}"),
+    }
+
+    // 6. Current model already matches chosen preference -> no redundant action.
+    let already_on_target = Observation::ModelSelection {
+        session_id,
+        run_id: None,
+        kind: Some("review".to_owned()),
+        explicit_model: false,
+        current_model_id: Some(claude.clone()),
+        available_models: vec![claude],
+        can_apply_directly: true,
+    };
+    assert!(decide(&policy, &already_on_target, ts(10)).is_empty());
+
+    // 7. Empty preferences -> no action.
+    assert!(decide(&SupervisorPolicy::default(), &propose_session, ts(10)).is_empty());
 }

@@ -287,3 +287,132 @@ fn the_delegation_tools_describe_the_project_child_models() {
     );
     setup.teardown();
 }
+
+#[test]
+fn supervisor_model_preferences_apply_or_propose_on_delegated_child_spawn() {
+    let setup = setup();
+    setup.register_manager_run(&setup.live_model, true);
+
+    let root_session = setup.backend.sessions().unwrap().get(setup.root).unwrap();
+    let workspace_id = root_session.workspace_id;
+    let project_id = ProjectId::from_uuid(*setup.root.as_uuid());
+    let ws_scope = loom_protocol::SupervisorScope::Workspace(workspace_id);
+    let proj_scope = loom_protocol::SupervisorScope::Project(project_id);
+
+    // Find the provider-qualified IDs for the live models registered in setup.
+    let live_models: Vec<ModelId> = setup
+        .backend
+        .providers
+        .list_models()
+        .unwrap()
+        .into_iter()
+        .map(|d| ModelId::for_provider(&d.provider, &d.id))
+        .collect();
+    let cheap_qualified = live_models
+        .iter()
+        .find(|m| m.as_str().contains(cheap_model().as_str()))
+        .expect("cheap model in registry")
+        .clone();
+    let vision_qualified = live_models
+        .iter()
+        .find(|m| m.as_str().contains(vision_model().as_str()))
+        .expect("vision model in registry")
+        .clone();
+
+    // Workspace configures `review` -> cheap_qualified, `unavailable` -> missing model.
+    setup
+        .connection
+        .request(RequestEnvelope::new(ClientRequest::Supervisor(
+            loom_protocol::SupervisorRequest::SetModelPreference {
+                scope: ws_scope,
+                expected_version: 0,
+                kind: "review".to_owned(),
+                model: cheap_qualified.as_str().to_owned(),
+                thinking: Some(loom_protocol::ThinkingLevel::High),
+                fallbacks: Vec::new(),
+            },
+        )))
+        .result
+        .unwrap();
+    setup
+        .connection
+        .request(RequestEnvelope::new(ClientRequest::Supervisor(
+            loom_protocol::SupervisorRequest::SetModelPreference {
+                scope: ws_scope,
+                expected_version: 1,
+                kind: "unavailable".to_owned(),
+                model: "offline-provider/nonexistent-model".to_owned(),
+                thinking: None,
+                fallbacks: Vec::new(),
+            },
+        )))
+        .result
+        .unwrap();
+    // Project overrides `review` -> vision_qualified (project scope wins over workspace).
+    setup
+        .connection
+        .request(RequestEnvelope::new(ClientRequest::Supervisor(
+            loom_protocol::SupervisorRequest::SetModelPreference {
+                scope: proj_scope,
+                expected_version: 0,
+                kind: "review".to_owned(),
+                model: vision_qualified.as_str().to_owned(),
+                thinking: Some(loom_protocol::ThinkingLevel::Medium),
+                fallbacks: Vec::new(),
+            },
+        )))
+        .result
+        .unwrap();
+
+    // 1. Omitted model + kind "review" -> project supervisor preference applies vision_qualified.
+    let review_child = delegate(&setup.tools, serde_json::json!({"kind": "review"}));
+    assert_eq!(review_child["model_id"], vision_qualified.as_str());
+
+    // 2. Explicit model is NEVER overridden by supervisor preference.
+    let explicit_child = delegate(
+        &setup.tools,
+        serde_json::json!({"kind": "review", "model_id": setup.live_model.as_str()}),
+    );
+    assert_eq!(explicit_child["model_id"], setup.live_model.as_str());
+
+    // 3. Unavailable preference + no available fallback -> falls back to parent and logs ProposeModel.
+    let unavailable_child = delegate(&setup.tools, serde_json::json!({"kind": "unavailable"}));
+    assert_eq!(unavailable_child["model_id"], setup.live_model.as_str());
+
+    // Verify both ApplyModel (Applied) and ProposeModel (Recorded / pending proposal) were journaled.
+    let ServerResponse::Supervisor(loom_protocol::SupervisorResponse::Decisions {
+        decisions,
+        proposals,
+    }) = setup
+        .connection
+        .request(RequestEnvelope::new(ClientRequest::Supervisor(
+            loom_protocol::SupervisorRequest::ListDecisions {
+                scope: Some(ws_scope),
+                since: None,
+                limit: None,
+            },
+        )))
+        .result
+        .unwrap()
+    else {
+        panic!("expected Decisions");
+    };
+    assert!(decisions.iter().any(|d| {
+        d.outcome == loom_protocol::SupervisorDecisionOutcome::Applied
+            && matches!(
+                &d.action,
+                loom_protocol::SupervisorAction::ApplyModel { kind, model_id, .. }
+                    if kind == "review" && model_id == vision_qualified.as_str()
+            )
+    }));
+    assert!(proposals.iter().any(|p| {
+        p.status == loom_protocol::SupervisorProposalStatus::Pending
+            && matches!(
+                &p.action,
+                loom_protocol::SupervisorAction::ProposeModel { kind, .. }
+                    if kind == "unavailable"
+            )
+    }));
+
+    setup.teardown();
+}

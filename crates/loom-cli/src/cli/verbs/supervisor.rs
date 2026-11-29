@@ -8,12 +8,13 @@ use loom_protocol::{
     ClientRequest, QuestionStrategy, ServerResponse, SupervisorAction, SupervisorAllowlistCatalog,
     SupervisorDecisionOutcome, SupervisorDecisionRecord, SupervisorOverview, SupervisorPolicy,
     SupervisorProposalRecord, SupervisorProposalStatus, SupervisorRequest, SupervisorResponse,
-    SupervisorScope,
+    SupervisorScope, format_preference_model_id,
 };
 use serde_json::{Value, json};
 
 use crate::cli::args::{
     Invocation, SupervisorAllowlistOp, SupervisorPolicyAllowlistArgs, SupervisorPolicySetArgs,
+    SupervisorPolicySetModelArgs, SupervisorPolicyUnsetModelArgs,
 };
 use crate::cli::client::Client;
 use crate::cli::text::escape;
@@ -220,6 +221,121 @@ pub(super) async fn policy_allowlist<C: Client>(
     .with_replayed(caller.replayed()))
 }
 
+/// `supervisor policy set-model`: merge one per-kind model preference on the
+/// server without replacing unrelated policy fields.
+pub(super) async fn policy_set_model<C: Client>(
+    client: &mut C,
+    invocation: &Invocation,
+    args: &SupervisorPolicySetModelArgs,
+    out: &mut dyn Write,
+) -> Result<Outcome, Failure> {
+    let mut caller = Caller::new(client);
+    handshake(&mut caller, &invocation.verb).await?;
+
+    let expected_version = match args.expected_version {
+        Some(version) => version,
+        None => match caller
+            .call(ClientRequest::Supervisor(SupervisorRequest::GetPolicy {
+                scope: args.scope,
+            }))
+            .await?
+        {
+            (_, ServerResponse::Supervisor(SupervisorResponse::Policy { version, .. })) => version,
+            (request_id, _) => return Err(Failure::unexpected(request_id, "supervisor policy")),
+        },
+    };
+
+    let request_id = args.request_id.unwrap_or_default();
+    let (request_id, response) = caller
+        .call_with_id(
+            request_id,
+            ClientRequest::Supervisor(SupervisorRequest::SetModelPreference {
+                scope: args.scope,
+                expected_version,
+                kind: args.kind.clone(),
+                model: args.model.clone(),
+                thinking: args.thinking,
+                fallbacks: args.fallbacks.clone(),
+            }),
+        )
+        .await?;
+    let (version, stored, policy, updated_at, catalog) = match response {
+        ServerResponse::Supervisor(SupervisorResponse::Policy {
+            version,
+            stored,
+            policy,
+            updated_at,
+            catalog,
+            ..
+        }) => (version, stored, policy, updated_at, catalog),
+        _ => return Err(Failure::unexpected(request_id, "supervisor policy")),
+    };
+    if !invocation.globals.json {
+        emit_policy(out, args.scope, version, stored, &policy)?;
+    }
+    Ok(Outcome::new(
+        policy_json(args.scope, version, stored, &policy, updated_at, &catalog),
+        args.request_id.or(caller.primary),
+    )
+    .with_replayed(caller.replayed()))
+}
+
+/// `supervisor policy unset-model`: remove one per-kind model preference on the
+/// server (idempotent when absent).
+pub(super) async fn policy_unset_model<C: Client>(
+    client: &mut C,
+    invocation: &Invocation,
+    args: &SupervisorPolicyUnsetModelArgs,
+    out: &mut dyn Write,
+) -> Result<Outcome, Failure> {
+    let mut caller = Caller::new(client);
+    handshake(&mut caller, &invocation.verb).await?;
+
+    let expected_version = match args.expected_version {
+        Some(version) => version,
+        None => match caller
+            .call(ClientRequest::Supervisor(SupervisorRequest::GetPolicy {
+                scope: args.scope,
+            }))
+            .await?
+        {
+            (_, ServerResponse::Supervisor(SupervisorResponse::Policy { version, .. })) => version,
+            (request_id, _) => return Err(Failure::unexpected(request_id, "supervisor policy")),
+        },
+    };
+
+    let request_id = args.request_id.unwrap_or_default();
+    let (request_id, response) = caller
+        .call_with_id(
+            request_id,
+            ClientRequest::Supervisor(SupervisorRequest::UnsetModelPreference {
+                scope: args.scope,
+                expected_version,
+                kind: args.kind.clone(),
+            }),
+        )
+        .await?;
+    let (version, stored, policy, updated_at, catalog) = match response {
+        ServerResponse::Supervisor(SupervisorResponse::Policy {
+            version,
+            stored,
+            policy,
+            updated_at,
+            catalog,
+            ..
+        }) => (version, stored, policy, updated_at, catalog),
+        _ => return Err(Failure::unexpected(request_id, "supervisor policy")),
+    };
+    if !invocation.globals.json {
+        emit_policy(out, args.scope, version, stored, &policy)?;
+    }
+    Ok(Outcome::new(
+        policy_json(args.scope, version, stored, &policy, updated_at, &catalog),
+        args.request_id.or(caller.primary),
+    )
+    .with_replayed(caller.replayed()))
+}
+
 /// `supervisor decisions`: list journaled supervisor decisions, open proposals,
 /// and the return overview.
 pub(super) async fn decisions<C: Client>(
@@ -395,6 +511,31 @@ fn emit_policy(
             policy.usage_guard.warn_at_pct
         ),
     )?;
+    if policy.model_preferences.is_empty() {
+        emit(out, "model_preferences none\n")?;
+    } else {
+        for (kind, pref) in &policy.model_preferences {
+            let mut line = format!(
+                "model_preferences.{} model={}",
+                escape(kind),
+                escape(&format_preference_model_id(&pref.model))
+            );
+            if let Some(thinking) = pref.thinking {
+                line.push_str(&format!(" thinking={thinking}"));
+            }
+            if !pref.fallbacks.is_empty() {
+                let fallbacks = pref
+                    .fallbacks
+                    .iter()
+                    .map(|item| escape(&format_preference_model_id(item)))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                line.push_str(&format!(" fallbacks={fallbacks}"));
+            }
+            line.push('\n');
+            emit(out, &line)?;
+        }
+    }
     Ok(())
 }
 
@@ -475,6 +616,7 @@ fn action_summary(action: &SupervisorAction) -> String {
         | SupervisorAction::Reject { reason, .. }
         | SupervisorAction::Answer { reason, .. }
         | SupervisorAction::Direct { reason, .. }
+        | SupervisorAction::ApplyModel { reason, .. }
         | SupervisorAction::ProposeArchive { reason, .. }
         | SupervisorAction::ProposeModel { reason, .. }
         | SupervisorAction::ProposeReview { reason, .. } => reason.clone(),

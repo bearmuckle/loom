@@ -1307,6 +1307,100 @@ impl ProjectAgentTools {
             .kind
             .as_deref()
             .and_then(|kind| loom_core::normalize_child_model_kind(kind).ok());
+        // Consult supervisor model preferences (project scope first, then
+        // workspace scope) only after explicit model and project child-model
+        // policy kind/default, before falling back to the parent model.
+        let mut effective_model_id = choice.model_id.clone();
+        let mut pending_supervisor_model_decision: Option<(
+            loom_core::WorkspaceId,
+            loom_supervisor::SupervisorScope,
+            u64,
+            loom_supervisor::Action,
+            loom_supervisor::SupervisorDecisionOutcome,
+        )> = None;
+        if choice.source == loom_core::ChildModelSource::Parent
+            && let Ok(workspace_id) = connection
+                .backend
+                .sessions()
+                .and_then(|sessions| sessions.get(self.session_id))
+                .map(|session| session.workspace_id)
+        {
+            let project_scope = loom_supervisor::SupervisorScope::Project(self.project_id);
+            let workspace_scope = loom_supervisor::SupervisorScope::Workspace(workspace_id);
+            let matched_policy = connection
+                .backend
+                .supervisor
+                .get_policy(project_scope)
+                .filter(|stored| {
+                    stored
+                        .policy
+                        .resolve_model_preference(arguments.kind.as_deref())
+                        .is_some()
+                })
+                .or_else(|| {
+                    connection
+                        .backend
+                        .supervisor
+                        .get_policy(workspace_scope)
+                        .filter(|stored| {
+                            stored
+                                .policy
+                                .resolve_model_preference(arguments.kind.as_deref())
+                                .is_some()
+                        })
+                });
+            if let Some(stored) = matched_policy {
+                let available_models: Vec<String> = connection
+                    .backend
+                    .providers
+                    .list_models()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|descriptor| {
+                        ModelId::for_provider(&descriptor.provider, &descriptor.id)
+                            .as_str()
+                            .to_owned()
+                    })
+                    .collect();
+                let observation = loom_supervisor::Observation::ModelSelection {
+                    session_id: self.session_id,
+                    run_id: None,
+                    kind: arguments.kind.clone(),
+                    explicit_model: false,
+                    current_model_id: None,
+                    available_models,
+                    can_apply_directly: true,
+                };
+                if let Some(action) =
+                    loom_supervisor::decide(&stored.policy, &observation, Timestamp::now())
+                        .into_iter()
+                        .next()
+                {
+                    match &action {
+                        loom_supervisor::Action::ApplyModel { model_id, .. } => {
+                            effective_model_id = model_id.clone();
+                            pending_supervisor_model_decision = Some((
+                                workspace_id,
+                                stored.scope,
+                                stored.version,
+                                action,
+                                loom_supervisor::SupervisorDecisionOutcome::Applied,
+                            ));
+                        }
+                        loom_supervisor::Action::ProposeModel { .. } => {
+                            pending_supervisor_model_decision = Some((
+                                workspace_id,
+                                stored.scope,
+                                stored.version,
+                                action,
+                                loom_supervisor::SupervisorDecisionOutcome::Recorded,
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         // A declared file scope is the allowlist or the explicit deny list the
         // child's commit is checked against at review and integration time. An
         // explicitly empty declaration is refused rather than read as none.
@@ -1398,7 +1492,7 @@ impl ProjectAgentTools {
         let request_id = RequestId::from_uuid(*call.id.as_uuid());
         let spec = DelegatedTaskSpec {
             intent,
-            model_id: choice.model_id,
+            model_id: effective_model_id,
             context_references: arguments.context_references,
             dependencies: arguments.dependencies,
             code_change,
@@ -1413,6 +1507,45 @@ impl ProjectAgentTools {
             base.as_deref(),
         ) {
             Ok(ServerResponse::Project(ProjectResponse::ProjectChildCreated { task, child })) => {
+                if let Some((workspace_id, sup_scope, policy_version, mut action, outcome)) =
+                    pending_supervisor_model_decision
+                {
+                    match &mut action {
+                        loom_supervisor::Action::ApplyModel { session_id, .. }
+                        | loom_supervisor::Action::ProposeModel { session_id, .. } => {
+                            *session_id = child.session_id;
+                        }
+                        _ => {}
+                    }
+                    let dedupe_key = format!("child-model:{}:{}", task.task_id, child.session_id);
+                    let decision = loom_supervisor::SupervisorDecisionRecord {
+                        id: loom_supervisor::derive_decision_id(
+                            sup_scope,
+                            policy_version,
+                            &dedupe_key,
+                        ),
+                        scope: sup_scope,
+                        workspace_id,
+                        project_id: Some(self.project_id),
+                        session_id: Some(child.session_id),
+                        run_id: None,
+                        tool_call_id: None,
+                        policy_version,
+                        action,
+                        outcome,
+                        dedupe_key: Some(dedupe_key),
+                        created_at: Timestamp::now(),
+                    };
+                    if let Ok(mut journal) = connection.backend.journal() {
+                        journal.append_workspace(
+                            workspace_id,
+                            loom_protocol::WorkspaceEvent::SupervisorDecision {
+                                decision: Box::new(decision),
+                            },
+                        );
+                    }
+                    let _ = connection.backend.persist_state();
+                }
                 let mut output = serde_json::json!({
                     "task_id": task.task_id,
                     "child_session_id": child.session_id,

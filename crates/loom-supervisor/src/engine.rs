@@ -1,7 +1,7 @@
 //! Pure decision engine, closed [`Action`] algebra, deterministic request-id
 //! derivation, and journal decision/proposal projections.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use loom_core::{
     AgentSessionId, ProjectId, RequestId, RunId, SupervisorDecisionId, SupervisorProposalId,
@@ -12,7 +12,10 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     classify::is_read_only_tool_call,
-    policy::{QuestionStrategy, SupervisorPolicy, SupervisorScope},
+    policy::{
+        QuestionStrategy, SupervisorPolicy, SupervisorScope, format_preference_model_id,
+        normalize_preference_model_id,
+    },
 };
 
 /// Advisory notice kinds emitted by [`Action::Notify`].
@@ -26,10 +29,15 @@ pub enum SupervisorNoticeKind {
 /// Closed set of actions the supervisor decision engine may return.
 ///
 /// Compile-time safety invariant: there is deliberately **no** `Merge` or
-/// `Archive` variant that executes without user confirmation. Archiving,
-/// model selection, and multi-model review can only ever be *proposed*
-/// (`ProposeArchive`, `ProposeModel`, `ProposeReview`) for a human to accept
-/// or reject.
+/// `Archive` variant that executes without user confirmation. Archiving and
+/// multi-model review can only ever be *proposed* (`ProposeArchive`,
+/// `ProposeReview`) for a human to accept or reject.
+///
+/// Applying a human-configured model preference when no explicit model was
+/// named is permitted via [`Action::ApplyModel`]; when no configured candidate
+/// is available or direct application is unsafe (for example, a session with no
+/// run yet), unsolicited or deferred model changes still go through
+/// [`Action::ProposeModel`].
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Action {
@@ -57,6 +65,12 @@ pub enum Action {
         kind: SupervisorNoticeKind,
         text: String,
         dedupe_key: String,
+    },
+    ApplyModel {
+        session_id: AgentSessionId,
+        kind: String,
+        model_id: String,
+        reason: String,
     },
     ProposeArchive {
         session_id: AgentSessionId,
@@ -90,6 +104,7 @@ impl Action {
                 kind: SupervisorNoticeKind::UsageWarning,
                 ..
             } => "notify_usage_warning",
+            Self::ApplyModel { .. } => "apply_model",
             Self::ProposeArchive { .. } => "propose_archive",
             Self::ProposeModel { .. } => "propose_model",
             Self::ProposeReview { .. } => "propose_review",
@@ -145,6 +160,27 @@ pub enum Observation {
         window_label: String,
         used_pct: u8,
         resets_at_unix_secs: Option<u64>,
+    },
+    /// A project child spawn, new session, or observed run evaluated against
+    /// `policy.model_preferences`.
+    ModelSelection {
+        session_id: AgentSessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<RunId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+        /// True when a human or caller explicitly selected a model; the engine
+        /// never overrides an explicit choice.
+        explicit_model: bool,
+        /// Current model on the run/session, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        current_model_id: Option<String>,
+        /// Live model IDs currently available on the worker.
+        #[serde(default)]
+        available_models: Vec<String>,
+        /// Whether the caller can apply a matched available preference directly
+        /// (e.g. child spawn) vs. proposing it (e.g. idle session with no run).
+        can_apply_directly: bool,
     },
 }
 
@@ -253,6 +289,97 @@ pub fn decide(policy: &SupervisorPolicy, observation: &Observation, now: Timesta
                 }];
             }
             Vec::new()
+        }
+        Observation::ModelSelection {
+            session_id,
+            kind,
+            explicit_model,
+            current_model_id,
+            available_models,
+            can_apply_directly,
+            ..
+        } => {
+            if *explicit_model {
+                return Vec::new();
+            }
+            let Some((matched_kind, pref)) = policy.resolve_model_preference(kind.as_deref())
+            else {
+                return Vec::new();
+            };
+            let normalized_pref = match pref.normalized() {
+                Ok(pref) => pref,
+                Err(_) => return Vec::new(),
+            };
+            let available: BTreeSet<String> = available_models
+                .iter()
+                .map(|raw| {
+                    normalize_preference_model_id(raw).unwrap_or_else(|_| raw.trim().to_owned())
+                })
+                .collect();
+            let current_normalized = current_model_id.as_deref().map(|raw| {
+                normalize_preference_model_id(raw).unwrap_or_else(|_| raw.trim().to_owned())
+            });
+            let thinking_suffix = normalized_pref
+                .thinking
+                .map(|level| format!(" (thinking: {level})"))
+                .unwrap_or_default();
+
+            if let Some(chosen) = normalized_pref
+                .candidate_models()
+                .find(|candidate| available.contains(*candidate))
+            {
+                if current_normalized.as_deref() == Some(chosen) {
+                    return Vec::new();
+                }
+                let chosen_display = format_preference_model_id(chosen);
+                let reason = if chosen == normalized_pref.model {
+                    format!(
+                        "Supervisor model preference for kind '{matched_kind}' selected \
+                         {chosen_display}{thinking_suffix}."
+                    )
+                } else {
+                    let preferred_display = format_preference_model_id(&normalized_pref.model);
+                    format!(
+                        "Supervisor model preference for kind '{matched_kind}' fell back to \
+                         {chosen_display}{thinking_suffix} (preferred {preferred_display} \
+                         unavailable)."
+                    )
+                };
+                if *can_apply_directly {
+                    return vec![Action::ApplyModel {
+                        session_id: *session_id,
+                        kind: matched_kind.to_owned(),
+                        model_id: chosen.to_owned(),
+                        reason,
+                    }];
+                }
+                return vec![Action::ProposeModel {
+                    session_id: *session_id,
+                    kind: matched_kind.to_owned(),
+                    model_id: chosen.to_owned(),
+                    reason,
+                }];
+            }
+
+            let preferred_display = format_preference_model_id(&normalized_pref.model);
+            let reason = if normalized_pref.fallbacks.is_empty() {
+                format!(
+                    "Configured model {preferred_display}{thinking_suffix} for kind \
+                     '{matched_kind}' is unavailable on this worker."
+                )
+            } else {
+                format!(
+                    "Configured model {preferred_display}{thinking_suffix} and {} fallback(s) \
+                     for kind '{matched_kind}' are unavailable on this worker.",
+                    normalized_pref.fallbacks.len()
+                )
+            };
+            vec![Action::ProposeModel {
+                session_id: *session_id,
+                kind: matched_kind.to_owned(),
+                model_id: normalized_pref.model,
+                reason,
+            }]
         }
     }
 }
@@ -431,6 +558,28 @@ pub enum SupervisorProposalStatus {
     Rejected,
 }
 
+/// Structured execution outcome attached when a user resolves a proposal.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SupervisorProposalResolutionOutcome {
+    /// The proposed action was applied immediately (e.g. session archived or
+    /// run model switched via `SetAgentRunModel`).
+    Applied {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<RunId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_id: Option<String>,
+        detail: String,
+    },
+    /// Proposal acceptance was recorded in the journal, but the target session
+    /// had no run yet to switch models on.
+    RecordedNoActiveRun { model_id: String, detail: String },
+    /// Proposal type is journal-only in this slice (e.g. `ProposeReview`).
+    Deferred { detail: String },
+    /// Proposal was rejected by the user (journal-only).
+    Rejected,
+}
+
 /// A proposal derived from a [`SupervisorDecisionRecord`] whose [`Action`] is
 /// `ProposeArchive`, `ProposeModel`, or `ProposeReview`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -446,6 +595,8 @@ pub struct SupervisorProposalRecord {
     pub created_at: Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution_outcome: Option<SupervisorProposalResolutionOutcome>,
 }
 
 /// Resolution event payload stored in the journal when a user accepts or
@@ -455,6 +606,8 @@ pub struct SupervisorProposalResolution {
     pub proposal_id: SupervisorProposalId,
     pub accepted: bool,
     pub resolved_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<SupervisorProposalResolutionOutcome>,
 }
 
 /// Projects proposal records from journaled decisions and resolution events.
@@ -472,16 +625,18 @@ pub fn project_proposals(
             continue;
         }
         let id = derive_proposal_id(decision.id);
-        let (status, resolved_at) = match resolution_map.get(&id) {
+        let (status, resolved_at, resolution_outcome) = match resolution_map.get(&id) {
             Some(resolution) if resolution.accepted => (
                 SupervisorProposalStatus::Accepted,
                 Some(resolution.resolved_at),
+                resolution.outcome.clone(),
             ),
             Some(resolution) => (
                 SupervisorProposalStatus::Rejected,
                 Some(resolution.resolved_at),
+                resolution.outcome.clone(),
             ),
-            None => (SupervisorProposalStatus::Pending, None),
+            None => (SupervisorProposalStatus::Pending, None, None),
         };
         proposals.push(SupervisorProposalRecord {
             id,
@@ -493,6 +648,7 @@ pub fn project_proposals(
             status,
             created_at: decision.created_at,
             resolved_at,
+            resolution_outcome,
         });
     }
     proposals
@@ -535,6 +691,7 @@ impl SupervisorOverview {
                     ..
                 } => overview.usage_warnings_count += 1,
                 Action::Direct { .. }
+                | Action::ApplyModel { .. }
                 | Action::ProposeArchive { .. }
                 | Action::ProposeModel { .. }
                 | Action::ProposeReview { .. } => {}

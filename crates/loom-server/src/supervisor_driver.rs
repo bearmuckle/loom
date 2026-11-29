@@ -66,6 +66,7 @@ pub struct SupervisorDriver {
     connection: InProcessConnection,
     negotiated: bool,
     has_policies: Arc<AtomicBool>,
+    has_model_preferences: Arc<AtomicBool>,
     requests_sent: Arc<AtomicU64>,
     first_seen_approval: BTreeMap<(RunId, ToolCallId), Timestamp>,
     first_seen_question: BTreeMap<(RunId, u64), Timestamp>,
@@ -84,6 +85,7 @@ impl SupervisorDriver {
             connection: backend.connect_supervisor_bot(),
             negotiated: false,
             has_policies: backend.supervisor.has_policies_flag(),
+            has_model_preferences: backend.supervisor.has_model_preferences_flag(),
             requests_sent: Arc::new(AtomicU64::new(0)),
             first_seen_approval: BTreeMap::new(),
             first_seen_question: BTreeMap::new(),
@@ -130,6 +132,23 @@ impl SupervisorDriver {
             _ => Vec::new(),
         };
 
+        let watch_model_preferences = self.has_model_preferences.load(Ordering::SeqCst);
+        let available_models: Vec<String> = if watch_model_preferences {
+            match self.send(ClientRequest::Provider(ProviderRequest::ListModels)) {
+                Some(ServerResponse::Provider(ProviderResponse::Models { models })) => models
+                    .into_iter()
+                    .map(|descriptor| {
+                        loom_model::ModelId::for_provider(&descriptor.provider, &descriptor.id)
+                            .as_str()
+                            .to_owned()
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+
         let mut actions_taken = 0_usize;
 
         for workspace in workspaces {
@@ -165,14 +184,18 @@ impl SupervisorDriver {
             let mut evaluated_usage_projects: BTreeSet<ProjectId> = BTreeSet::new();
 
             for session in sessions {
-                if !matches!(
-                    session.state,
-                    AgentSessionState::Planning
-                        | AgentSessionState::Executing
-                        | AgentSessionState::AwaitingApproval
-                        | AgentSessionState::NeedsInput
-                        | AgentSessionState::Evaluating
-                ) {
+                let is_idle_for_model_pref =
+                    watch_model_preferences && session.state == AgentSessionState::Idle;
+                if !is_idle_for_model_pref
+                    && !matches!(
+                        session.state,
+                        AgentSessionState::Planning
+                            | AgentSessionState::Executing
+                            | AgentSessionState::AwaitingApproval
+                            | AgentSessionState::NeedsInput
+                            | AgentSessionState::Evaluating
+                    )
+                {
                     continue;
                 }
 
@@ -199,9 +222,9 @@ impl SupervisorDriver {
                 }
 
                 let Some((effective_scope, policy_version, policy)) =
-                    (match (project_id, project_policy) {
+                    (match (project_id, project_policy.as_ref()) {
                         (Some(pid), Some((version, policy))) => {
-                            Some((SupervisorScope::Project(pid), version, policy))
+                            Some((SupervisorScope::Project(pid), *version, policy.clone()))
                         }
                         _ => ws_policy
                             .as_ref()
@@ -210,6 +233,40 @@ impl SupervisorDriver {
                 else {
                     continue;
                 };
+
+                if is_idle_for_model_pref {
+                    // For a freshly created idle session with no run yet,
+                    // CreateAgentSessionInWorkspace has no model field so we
+                    // cannot apply a model directly; emit ProposeModel when a
+                    // default preference matches (project scope first, then
+                    // workspace scope).
+                    let model_pref_policy = match (project_id, project_policy.as_ref()) {
+                        (Some(pid), Some((version, proj_policy)))
+                            if proj_policy.resolve_model_preference(None).is_some() =>
+                        {
+                            Some((SupervisorScope::Project(pid), *version, proj_policy))
+                        }
+                        _ => ws_policy
+                            .as_ref()
+                            .filter(|(_, p)| p.resolve_model_preference(None).is_some())
+                            .map(|(version, p)| (ws_scope, *version, p)),
+                    };
+                    if let Some((pref_scope, pref_version, pref_policy)) = model_pref_policy
+                        && self.active_run_id(session.id).is_none()
+                    {
+                        actions_taken += self.evaluate_idle_session_model_preference(
+                            workspace.id,
+                            project_id,
+                            session.id,
+                            pref_scope,
+                            pref_version,
+                            pref_policy,
+                            &available_models,
+                            now,
+                        );
+                    }
+                    continue;
+                }
 
                 let Some(run_id) = self.active_run_id(session.id) else {
                     continue;
@@ -340,6 +397,129 @@ impl SupervisorDriver {
             })) => Some(revision),
             _ => None,
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate_idle_session_model_preference(
+        &mut self,
+        workspace_id: WorkspaceId,
+        project_id: Option<ProjectId>,
+        session_id: AgentSessionId,
+        scope: SupervisorScope,
+        policy_version: u64,
+        policy: &SupervisorPolicy,
+        available_models: &[String],
+        now: Timestamp,
+    ) -> usize {
+        let obs = Observation::ModelSelection {
+            session_id,
+            run_id: None,
+            kind: None,
+            explicit_model: false,
+            current_model_id: None,
+            available_models: available_models.to_vec(),
+            can_apply_directly: false,
+        };
+        let mut count = 0;
+        for action in decide(policy, &obs, now) {
+            if let SupervisorAction::ProposeModel { ref kind, .. } = action {
+                let dedupe_key = format!("session-model:{session_id}:{kind}:v{policy_version}");
+                if self.recorded_dedupe_keys.contains(&dedupe_key) {
+                    continue;
+                }
+                if self.record_notice_decision(
+                    scope,
+                    workspace_id,
+                    project_id,
+                    Some(session_id),
+                    None,
+                    None,
+                    policy_version,
+                    action,
+                    dedupe_key.clone(),
+                    now,
+                ) {
+                    count += 1;
+                }
+                self.recorded_dedupe_keys.insert(dedupe_key);
+            }
+        }
+        count
+    }
+
+    /// Executes an [`SupervisorAction::ApplyModel`] against an existing run via
+    /// `RunRequest::SetAgentRunModel` and journals the decision.
+    #[allow(clippy::too_many_arguments, dead_code)]
+    pub(crate) fn execute_apply_model_action(
+        &mut self,
+        workspace_id: WorkspaceId,
+        project_id: Option<ProjectId>,
+        session_id: AgentSessionId,
+        scope: SupervisorScope,
+        policy_version: u64,
+        run_id: RunId,
+        action: SupervisorAction,
+        now: Timestamp,
+    ) -> bool {
+        let SupervisorAction::ApplyModel { ref model_id, .. } = action else {
+            return false;
+        };
+        let request_id = derive_request_id(policy_version, run_id, None, action.tag());
+        let response = self.send_with_id(
+            request_id,
+            ClientRequest::Run(RunRequest::SetAgentRunModel {
+                run_id,
+                model: loom_model::ModelId::new(model_id.clone()),
+            }),
+        );
+        let outcome = match response.result {
+            Ok(ServerResponse::Run(RunResponse::AgentRun(_))) => {
+                if response.replayed {
+                    return false;
+                }
+                SupervisorDecisionOutcome::Applied
+            }
+            Err(error) if matches!(error.code, ErrorCode::Conflict | ErrorCode::InvalidState) => {
+                SupervisorDecisionOutcome::Conflict
+            }
+            _ => return false,
+        };
+        let decision_key = format!("{request_id}:{run_id}:apply-model");
+        let decision = SupervisorDecisionRecord {
+            id: derive_decision_id(scope, policy_version, &decision_key),
+            scope,
+            workspace_id,
+            project_id,
+            session_id: Some(session_id),
+            run_id: Some(run_id),
+            tool_call_id: None,
+            policy_version,
+            action,
+            outcome,
+            dedupe_key: Some(decision_key.clone()),
+            created_at: now,
+        };
+        let record_req_id = derive_request_id(
+            policy_version,
+            run_id,
+            None,
+            &format!("record-decision:{decision_key}"),
+        );
+        let record_resp = self.send_with_id(
+            record_req_id,
+            ClientRequest::Supervisor(SupervisorRequest::RecordDecision {
+                decision: Box::new(decision),
+            }),
+        );
+        matches!(
+            record_resp.result,
+            Ok(ServerResponse::Supervisor(
+                SupervisorResponse::DecisionRecorded {
+                    duplicate: false,
+                    ..
+                }
+            ))
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

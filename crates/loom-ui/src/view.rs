@@ -1635,16 +1635,27 @@ pub(crate) enum SupervisorSettingsSurface {
     BotMode,
 }
 
-/// Lazily initialized text inputs for editing the supervisor carry-on message
-/// and adding extra read-only tools / safe-shell programs.
+/// Lazily initialized text inputs and model-catalog selects for editing the
+/// supervisor carry-on message, allowlists, and per-kind model preferences.
 #[derive(Default)]
 pub(crate) struct SupervisorPolicyInputs {
     pub(crate) carry_on_message: Option<Entity<InputState>>,
     pub(crate) extra_tool: Option<Entity<InputState>>,
     pub(crate) extra_command: Option<Entity<InputState>>,
+    pub(crate) model_pref_kind: Option<Entity<InputState>>,
+    pub(crate) model_pref_model_select: Option<Entity<SelectState<SearchableVec<String>>>>,
+    pub(crate) model_pref_model_choices: BTreeMap<String, ModelId>,
+    pub(crate) model_pref_model_items: Vec<String>,
+    pub(crate) model_pref_selected_model: Option<ModelId>,
+    pub(crate) model_pref_fallback_select: Option<Entity<SelectState<SearchableVec<String>>>>,
+    pub(crate) model_pref_fallback_choices: BTreeMap<String, ModelId>,
+    pub(crate) model_pref_fallback_items: Vec<String>,
+    pub(crate) model_pref_selected_fallback: Option<ModelId>,
+    pub(crate) model_pref_thinking: Option<loom_protocol::ThinkingLevel>,
     pub(crate) synced_carry_on: Option<String>,
     pub(crate) pending_clear_tool: bool,
     pub(crate) pending_clear_command: bool,
+    pub(crate) pending_clear_model_pref: bool,
 }
 
 /// A small uppercase section heading inside a settings pane.

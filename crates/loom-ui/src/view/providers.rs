@@ -747,6 +747,9 @@ impl LoomView {
         self.load_provider_scope(node_id, cx);
         if section == SettingsSection::Supervisor {
             self.refresh_supervisor_policy(cx);
+            if self.models.is_empty() {
+                self.refresh_models_on_demand(cx);
+            }
         }
         cx.notify();
     }

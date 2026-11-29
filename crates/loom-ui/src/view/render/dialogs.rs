@@ -1906,6 +1906,11 @@ impl LoomView {
                                     })),
                             ),
                     )
+                    .child(self.render_supervisor_model_preferences_section(
+                        SupervisorSettingsSurface::Settings,
+                        connected,
+                        cx,
+                    ))
                     .child(self.render_supervisor_allowlists_section(
                         SupervisorSettingsSurface::Settings,
                         connected,

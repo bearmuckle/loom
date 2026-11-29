@@ -151,6 +151,16 @@ Verbs:
                                    [--request-id <uuid>]
                                     remove one extra safe-shell program from the
                                     stored policy on the server
+  supervisor policy set-model (--workspace <id> | --project <id>) --kind <k>
+                              --model <provider/model> [--thinking <level>]
+                              [--fallback <provider/model>]...
+                              [--expected-version <n>] [--request-id <uuid>]
+                                    set or replace one per-kind model preference
+                                    on the server without replacing other fields
+  supervisor policy unset-model (--workspace <id> | --project <id>) --kind <k>
+                                [--expected-version <n>] [--request-id <uuid>]
+                                    remove one per-kind model preference on the
+                                    server (idempotent when absent)
   supervisor decisions [--workspace <id> | --project <id>] [--since <unix-ms>]
                        [--limit <n>]
                                     list journaled supervisor decisions and
@@ -903,6 +913,27 @@ pub(crate) struct SupervisorPolicyAllowlistArgs {
     pub request_id: Option<RequestId>,
 }
 
+/// The flags of `supervisor policy set-model`.
+#[derive(Clone, Debug)]
+pub(crate) struct SupervisorPolicySetModelArgs {
+    pub scope: SupervisorScope,
+    pub kind: String,
+    pub model: String,
+    pub thinking: Option<loom_protocol::ThinkingLevel>,
+    pub fallbacks: Vec<String>,
+    pub expected_version: Option<u64>,
+    pub request_id: Option<RequestId>,
+}
+
+/// The flags of `supervisor policy unset-model`.
+#[derive(Clone, Debug)]
+pub(crate) struct SupervisorPolicyUnsetModelArgs {
+    pub scope: SupervisorScope,
+    pub kind: String,
+    pub expected_version: Option<u64>,
+    pub request_id: Option<RequestId>,
+}
+
 /// The flags of `supervisor policy set`.
 #[derive(Clone, Debug)]
 pub(crate) struct SupervisorPolicySetArgs {
@@ -1001,6 +1032,8 @@ pub(crate) enum Verb {
     },
     SupervisorPolicySet(Box<SupervisorPolicySetArgs>),
     SupervisorPolicyAllowlist(SupervisorPolicyAllowlistArgs),
+    SupervisorPolicySetModel(Box<SupervisorPolicySetModelArgs>),
+    SupervisorPolicyUnsetModel(SupervisorPolicyUnsetModelArgs),
     SupervisorDecisions {
         scope: Option<SupervisorScope>,
         since: Option<Timestamp>,
@@ -1197,6 +1230,8 @@ impl Verb {
             | Verb::SupervisorPolicyGet { .. }
             | Verb::SupervisorPolicySet(_)
             | Verb::SupervisorPolicyAllowlist(_)
+            | Verb::SupervisorPolicySetModel(_)
+            | Verb::SupervisorPolicyUnsetModel(_)
             | Verb::SupervisorDecisions { .. }
             | Verb::SupervisorResolve { .. }
             | Verb::CachePrune(_)
@@ -1336,6 +1371,8 @@ pub(crate) fn verb_name(verb: &Verb) -> &'static str {
             SupervisorAllowlistOp::AllowCommand => "supervisor policy allow-command",
             SupervisorAllowlistOp::RemoveCommand => "supervisor policy remove-command",
         },
+        Verb::SupervisorPolicySetModel(_) => "supervisor policy set-model",
+        Verb::SupervisorPolicyUnsetModel(_) => "supervisor policy unset-model",
         Verb::SupervisorDecisions { .. } => "supervisor decisions",
         Verb::SupervisorResolve { .. } => "supervisor resolve",
         Verb::CachePrune(_) => "cache prune",
@@ -2843,6 +2880,8 @@ fn arity(name: &str) -> Option<bool> {
         | "--policy-json"
         | "--tool"
         | "--command"
+        | "--thinking"
+        | "--fallback"
         | "--since" => true,
         "--accept" | "--reject" => false,
         _ => return None,
@@ -3580,9 +3619,74 @@ fn parse_supervisor(flags: &mut FlagSet, rest: &[String]) -> Result<Verb, String
                         },
                     ))
                 }
+                "set-model" => {
+                    let Some(kind) = flags.value("--kind") else {
+                        return Err("supervisor policy set-model requires --kind <k>".to_owned());
+                    };
+                    let Some(model) = flags.value("--model") else {
+                        return Err(
+                            "supervisor policy set-model requires --model <provider/model>"
+                                .to_owned(),
+                        );
+                    };
+                    let thinking = match flags.value("--thinking") {
+                        Some(raw) => Some(
+                            raw.parse::<loom_protocol::ThinkingLevel>()
+                                .map_err(|error| error.message)?,
+                        ),
+                        None => None,
+                    };
+                    let fallbacks = flags.values("--fallback");
+                    let expected_version = match flags.value("--expected-version") {
+                        Some(v) => Some(
+                            v.parse::<u64>()
+                                .map_err(|_| format!("invalid --expected-version '{v}'"))?,
+                        ),
+                        None => None,
+                    };
+                    let request_id = match flags.value("--request-id") {
+                        Some(v) => Some(parse_id("request id", &v)?),
+                        None => None,
+                    };
+                    Ok(Verb::SupervisorPolicySetModel(Box::new(
+                        SupervisorPolicySetModelArgs {
+                            scope,
+                            kind,
+                            model,
+                            thinking,
+                            fallbacks,
+                            expected_version,
+                            request_id,
+                        },
+                    )))
+                }
+                "unset-model" => {
+                    let Some(kind) = flags.value("--kind") else {
+                        return Err("supervisor policy unset-model requires --kind <k>".to_owned());
+                    };
+                    let expected_version = match flags.value("--expected-version") {
+                        Some(v) => Some(
+                            v.parse::<u64>()
+                                .map_err(|_| format!("invalid --expected-version '{v}'"))?,
+                        ),
+                        None => None,
+                    };
+                    let request_id = match flags.value("--request-id") {
+                        Some(v) => Some(parse_id("request id", &v)?),
+                        None => None,
+                    };
+                    Ok(Verb::SupervisorPolicyUnsetModel(
+                        SupervisorPolicyUnsetModelArgs {
+                            scope,
+                            kind,
+                            expected_version,
+                            request_id,
+                        },
+                    ))
+                }
                 other => Err(format!(
                     "unknown supervisor policy sub-verb '{other}'; use get, set, allow-tool, \
-                     deny-tool, allow-command, or remove-command"
+                     deny-tool, allow-command, remove-command, set-model, or unset-model"
                 )),
             }
         }

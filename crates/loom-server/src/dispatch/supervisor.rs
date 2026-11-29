@@ -3,14 +3,16 @@
 use std::collections::BTreeSet;
 
 use loom_core::{
-    AgentSessionId, ErrorCode, LoomError, Result, SessionRole, SupervisorProposalId, Timestamp,
-    WorkspaceId,
+    AgentSessionId, ErrorCode, LoomError, Result, RunId, SessionRole, SupervisorProposalId,
+    Timestamp, WorkspaceId,
 };
+use loom_model::{AgentRunState, ModelId};
 use loom_protocol::{
-    ClientRequest, ServerResponse, SupervisorAction, SupervisorAllowlistCatalog,
-    SupervisorDecisionRecord, SupervisorPolicy, SupervisorProposalRecord,
-    SupervisorProposalResolution, SupervisorProposalStatus, SupervisorRequest, SupervisorResponse,
-    SupervisorScope, WorkspaceEvent, WorkspaceFeedEvent,
+    ClientRequest, ModelPreference, RunRequest, ServerResponse, SupervisorAction,
+    SupervisorAllowlistCatalog, SupervisorDecisionRecord, SupervisorPolicy,
+    SupervisorProposalRecord, SupervisorProposalResolution, SupervisorProposalResolutionOutcome,
+    SupervisorProposalStatus, SupervisorRequest, SupervisorResponse, SupervisorScope,
+    WorkspaceEvent, WorkspaceFeedEvent, format_preference_model_id,
 };
 use loom_supervisor::project_proposals;
 
@@ -159,6 +161,58 @@ impl InProcessConnection {
                     scope,
                     expected_version,
                     |policy| policy.remove_extra_read_only_command(&command),
+                )?;
+                SupervisorResponse::Policy {
+                    scope,
+                    version: stored.version,
+                    stored: true,
+                    policy: stored.policy,
+                    updated_at: Some(stored.updated_at),
+                    catalog: Box::new(SupervisorAllowlistCatalog::current()),
+                }
+            }
+            SupervisorRequest::SetModelPreference {
+                scope,
+                expected_version,
+                kind,
+                model,
+                thinking,
+                fallbacks,
+            } => {
+                self.authorize_supervisor_policy_write(scope)?;
+                self.validate_supervisor_scope(scope)?;
+                let preference = ModelPreference {
+                    model,
+                    thinking,
+                    fallbacks,
+                };
+                let stored = self.backend.supervisor.update_policy(
+                    self.backend.persistence.as_ref(),
+                    scope,
+                    expected_version,
+                    |policy| policy.set_model_preference(&kind, preference),
+                )?;
+                SupervisorResponse::Policy {
+                    scope,
+                    version: stored.version,
+                    stored: true,
+                    policy: stored.policy,
+                    updated_at: Some(stored.updated_at),
+                    catalog: Box::new(SupervisorAllowlistCatalog::current()),
+                }
+            }
+            SupervisorRequest::UnsetModelPreference {
+                scope,
+                expected_version,
+                kind,
+            } => {
+                self.authorize_supervisor_policy_write(scope)?;
+                self.validate_supervisor_scope(scope)?;
+                let stored = self.backend.supervisor.update_policy(
+                    self.backend.persistence.as_ref(),
+                    scope,
+                    expected_version,
+                    |policy| policy.unset_model_preference(&kind),
                 )?;
                 SupervisorResponse::Policy {
                     scope,
@@ -473,7 +527,7 @@ impl InProcessConnection {
             )));
         }
 
-        if accept {
+        let outcome = if accept {
             match &proposal.action {
                 SupervisorAction::ProposeArchive { session_id, .. } => {
                     let archive_req = ClientRequest::Session(SessionRequest::ArchiveAgentSession {
@@ -481,21 +535,69 @@ impl InProcessConnection {
                     });
                     self.authorize_request_access(&archive_req)?;
                     self.archive_session(*session_id)?;
+                    SupervisorProposalResolutionOutcome::Applied {
+                        run_id: None,
+                        model_id: None,
+                        detail: format!("Archived session {session_id}."),
+                    }
                 }
-                SupervisorAction::ProposeModel { .. } | SupervisorAction::ProposeReview { .. } => {
-                    // Model preferences and multi-model review execution are
-                    // deferred to later slices; slice 1 still records user
-                    // acceptance cleanly in the journal.
+                SupervisorAction::ProposeModel {
+                    session_id,
+                    model_id,
+                    ..
+                } => {
+                    // Verify the target session still exists before resolving.
+                    self.backend.sessions()?.get(*session_id)?;
+                    if let Some(run_id) = self.latest_applicable_run_for_session(*session_id)? {
+                        let model = ModelId::new(model_id.clone());
+                        let set_model_req = ClientRequest::Run(RunRequest::SetAgentRunModel {
+                            run_id,
+                            model: model.clone(),
+                        });
+                        self.authorize_request_access(&set_model_req)?;
+                        self.set_run_model(run_id, model)?;
+                        SupervisorProposalResolutionOutcome::Applied {
+                            run_id: Some(run_id),
+                            model_id: Some(model_id.clone()),
+                            detail: format!(
+                                "Switched run {run_id} to model {}.",
+                                format_preference_model_id(model_id)
+                            ),
+                        }
+                    } else {
+                        SupervisorProposalResolutionOutcome::RecordedNoActiveRun {
+                            model_id: model_id.clone(),
+                            detail: format!(
+                                "Session {session_id} has no run yet; recorded accepted model {} \
+                                 in the journal (select it when starting the next run).",
+                                format_preference_model_id(model_id)
+                            ),
+                        }
+                    }
                 }
-                _ => {}
+                SupervisorAction::ProposeReview { .. } => {
+                    // Multi-model review execution is deferred to a later slice;
+                    // still record user acceptance cleanly in the journal.
+                    SupervisorProposalResolutionOutcome::Deferred {
+                        detail: "Multi-model review execution is deferred; acceptance recorded in \
+                                 the journal."
+                            .to_owned(),
+                    }
+                }
+                _ => SupervisorProposalResolutionOutcome::Deferred {
+                    detail: "Recorded acceptance in the journal.".to_owned(),
+                },
             }
-        }
+        } else {
+            SupervisorProposalResolutionOutcome::Rejected
+        };
 
         let resolved_at = Timestamp::now();
         let resolution = SupervisorProposalResolution {
             proposal_id,
             accepted: accept,
             resolved_at,
+            outcome: Some(outcome.clone()),
         };
         self.backend.journal()?.append_workspace(
             proposal.workspace_id,
@@ -509,7 +611,57 @@ impl InProcessConnection {
             SupervisorProposalStatus::Rejected
         };
         proposal.resolved_at = Some(resolved_at);
+        proposal.resolution_outcome = Some(outcome);
         Ok(proposal)
+    }
+
+    fn latest_applicable_run_for_session(
+        &self,
+        session_id: AgentSessionId,
+    ) -> Result<Option<RunId>> {
+        let in_memory: Vec<(RunId, AgentRunState, Timestamp)> = self
+            .backend
+            .runs()?
+            .iter()
+            .filter(|(_, handle)| handle.session_id == session_id)
+            .map(|(run_id, handle)| {
+                let snapshot = handle.snapshot();
+                (*run_id, snapshot.state, snapshot.updated_at)
+            })
+            .collect();
+        let active_in_memory = in_memory
+            .iter()
+            .filter(|(_, state, _)| {
+                !matches!(
+                    state,
+                    AgentRunState::Completed | AgentRunState::Failed | AgentRunState::Cancelled
+                )
+            })
+            .max_by_key(|(_, _, updated_at)| *updated_at)
+            .map(|(run_id, _, _)| *run_id);
+        if active_in_memory.is_some() {
+            return Ok(active_in_memory);
+        }
+        let persisted_latest = self
+            .backend
+            .persistence
+            .as_ref()
+            .map(|persistence| persistence.load_latest_run_summary_for_session(session_id))
+            .transpose()?
+            .flatten();
+        if let Some(summary) = persisted_latest.as_ref().filter(|summary| {
+            !matches!(
+                summary.snapshot.state,
+                AgentRunState::Completed | AgentRunState::Failed | AgentRunState::Cancelled
+            )
+        }) {
+            return Ok(Some(summary.snapshot.id));
+        }
+        let latest_in_memory = in_memory
+            .iter()
+            .max_by_key(|(_, _, updated_at)| *updated_at)
+            .map(|(run_id, _, _)| *run_id);
+        Ok(latest_in_memory.or_else(|| persisted_latest.map(|summary| summary.snapshot.id)))
     }
 }
 

@@ -1135,6 +1135,14 @@ impl InProcessConnection {
             | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::RemoveExtraCommand {
                 scope: loom_protocol::SupervisorScope::Workspace(requested_workspace),
                 ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::SetModelPreference {
+                scope: loom_protocol::SupervisorScope::Workspace(requested_workspace),
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::UnsetModelPreference {
+                scope: loom_protocol::SupervisorScope::Workspace(requested_workspace),
+                ..
             }) => {
                 if auth.scope().sessions.is_some() || !self.retains_operator_authority() {
                     return Err(LoomError::new(
@@ -1169,6 +1177,14 @@ impl InProcessConnection {
                 ..
             })
             | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::RemoveExtraCommand {
+                scope: loom_protocol::SupervisorScope::Project(project_id),
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::SetModelPreference {
+                scope: loom_protocol::SupervisorScope::Project(project_id),
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::UnsetModelPreference {
                 scope: loom_protocol::SupervisorScope::Project(project_id),
                 ..
             })
@@ -1306,6 +1322,8 @@ impl InProcessConnection {
                     | loom_protocol::SupervisorRequest::RemoveExtraTool { .. }
                     | loom_protocol::SupervisorRequest::AllowExtraCommand { .. }
                     | loom_protocol::SupervisorRequest::RemoveExtraCommand { .. }
+                    | loom_protocol::SupervisorRequest::SetModelPreference { .. }
+                    | loom_protocol::SupervisorRequest::UnsetModelPreference { .. }
                     | loom_protocol::SupervisorRequest::ResolveProposal { .. }
             ) | ClientRequest::Control(ControlRequest::SetArchiveRetentionPolicy { .. })
                 | ClientRequest::Workspace(

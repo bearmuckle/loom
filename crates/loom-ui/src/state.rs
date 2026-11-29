@@ -79,10 +79,12 @@ pub(crate) struct SupervisorState {
     pub(crate) loading_policy: bool,
     pub(crate) saving_policy: bool,
     pub(crate) updating_allowlist: bool,
+    pub(crate) updating_model_preferences: bool,
     pub(crate) loading_decisions: bool,
     pub(crate) resolving_proposal: Option<SupervisorProposalId>,
     pub(crate) error: Option<String>,
     pub(crate) allowlist_error: Option<String>,
+    pub(crate) model_pref_error: Option<String>,
     pub(crate) overview_since: Option<Timestamp>,
     pub(crate) last_viewed_at: Option<Timestamp>,
 }
@@ -102,10 +104,12 @@ impl Default for SupervisorState {
             loading_policy: false,
             saving_policy: false,
             updating_allowlist: false,
+            updating_model_preferences: false,
             loading_decisions: false,
             resolving_proposal: None,
             error: None,
             allowlist_error: None,
+            model_pref_error: None,
             overview_since: None,
             last_viewed_at: None,
         }
@@ -116,7 +120,10 @@ impl SupervisorState {
     /// Whether any policy load, full save, or server-side fragment update is
     /// currently in flight for this supervisor view.
     pub(crate) fn policy_busy(&self) -> bool {
-        self.loading_policy || self.saving_policy || self.updating_allowlist
+        self.loading_policy
+            || self.saving_policy
+            || self.updating_allowlist
+            || self.updating_model_preferences
     }
 
     pub(crate) fn apply_policy(
@@ -141,6 +148,7 @@ impl SupervisorState {
         self.loading_policy = false;
         self.saving_policy = false;
         self.updating_allowlist = false;
+        self.updating_model_preferences = false;
         self.error = None;
     }
 
@@ -213,6 +221,7 @@ impl SupervisorState {
                             status: SupervisorProposalStatus::Pending,
                             created_at: decision.created_at,
                             resolved_at: None,
+                            resolution_outcome: None,
                         });
                     }
                 }
@@ -230,6 +239,7 @@ impl SupervisorState {
                         SupervisorProposalStatus::Rejected
                     };
                     existing.resolved_at = Some(resolution.resolved_at);
+                    existing.resolution_outcome = resolution.outcome.clone();
                 }
                 true
             }
@@ -1406,6 +1416,7 @@ mod tests {
             status: SupervisorProposalStatus::Pending,
             created_at: Timestamp::from_unix_millis(1000),
             resolved_at: None,
+            resolution_outcome: None,
         }];
         state.apply_decisions(decisions, proposals.clone());
         assert_eq!(state.open_proposals().len(), 1);
@@ -1468,6 +1479,7 @@ mod tests {
                     proposal_id: live_proposal_id,
                     accepted: false,
                     resolved_at: Timestamp::from_unix_millis(5000),
+                    outcome: None,
                 },
             })
         );

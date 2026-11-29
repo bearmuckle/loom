@@ -16,6 +16,7 @@ use tokio::sync::Notify;
 pub(crate) struct SupervisorService {
     policies: Mutex<BTreeMap<SupervisorScope, StoredSupervisorPolicy>>,
     has_policies: Arc<AtomicBool>,
+    has_model_preferences: Arc<AtomicBool>,
     policy_changed: Arc<Notify>,
 }
 
@@ -30,6 +31,7 @@ impl SupervisorService {
         Self {
             policies: Mutex::new(BTreeMap::new()),
             has_policies: Arc::new(AtomicBool::new(false)),
+            has_model_preferences: Arc::new(AtomicBool::new(false)),
             policy_changed: Arc::new(Notify::new()),
         }
     }
@@ -42,7 +44,12 @@ impl SupervisorService {
             guard.insert(row.scope, row);
         }
         let non_empty = !guard.is_empty();
+        let any_model_prefs = guard
+            .values()
+            .any(|row| !row.policy.model_preferences.is_empty());
         self.has_policies.store(non_empty, Ordering::SeqCst);
+        self.has_model_preferences
+            .store(any_model_prefs, Ordering::SeqCst);
         if non_empty {
             self.policy_changed.notify_waiters();
         }
@@ -51,6 +58,10 @@ impl SupervisorService {
 
     pub(crate) fn has_policies_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.has_policies)
+    }
+
+    pub(crate) fn has_model_preferences_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.has_model_preferences)
     }
 
     pub(crate) fn policy_changed_notifier(&self) -> Arc<Notify> {
@@ -93,7 +104,12 @@ impl SupervisorService {
             }
         };
         guard.insert(scope, stored.clone());
+        let any_model_prefs = guard
+            .values()
+            .any(|row| !row.policy.model_preferences.is_empty());
         self.has_policies.store(true, Ordering::SeqCst);
+        self.has_model_preferences
+            .store(any_model_prefs, Ordering::SeqCst);
         drop(guard);
         self.policy_changed.notify_waiters();
         Ok(stored)
@@ -135,7 +151,12 @@ impl SupervisorService {
             }
         };
         guard.insert(scope, stored.clone());
+        let any_model_prefs = guard
+            .values()
+            .any(|row| !row.policy.model_preferences.is_empty());
         self.has_policies.store(true, Ordering::SeqCst);
+        self.has_model_preferences
+            .store(any_model_prefs, Ordering::SeqCst);
         drop(guard);
         self.policy_changed.notify_waiters();
         Ok(stored)

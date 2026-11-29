@@ -1,4 +1,4 @@
-# Built-in Supervisor (Slice 1)
+# Built-in Supervisor
 
 Loom ships a built-in, configurable supervisor that watches active sessions
 in-process inside `loom-server` and acts strictly as an ordinary protocol
@@ -12,22 +12,33 @@ client.
   - Versioned `SupervisorPolicy` (currently `schema_version = 1`) scoped per
     workspace or per project (`SupervisorScope::Workspace` /
     `SupervisorScope::Project`). Per-session policies and repository config
-    files are intentionally out of scope in slice 1.
+    files are intentionally out of scope.
   - Pure `decide(&SupervisorPolicy, &Observation, now) -> Vec<Action>`
     returning a closed `Action` enum (`Approve`, `Reject`, `Answer`, `Direct`,
-    `Notify`, `ProposeArchive`, `ProposeModel`, `ProposeReview`).
+    `Notify`, `ApplyModel`, `ProposeArchive`, `ProposeModel`, `ProposeReview`).
   - **Compile-time safety invariant**: `Action` deliberately has no `Merge` or
-    `Archive` variant that runs without user confirmation. Archiving, model
-    selection, and review can only ever be *proposed* and require explicit user
-    resolution through `ResolveProposal`.
+    `Archive` variant that runs without user confirmation. Archiving and
+    multi-model review can only ever be *proposed* (`ProposeArchive`,
+    `ProposeReview`) and require explicit user resolution through
+    `ResolveProposal`. Applying a human-configured model preference when no
+    explicit model was named is allowed via `ApplyModel`; when no configured
+    candidate is available or direct application is unsafe (for example, an
+    idle session with no run yet), model changes still go through
+    `ProposeModel`.
+  - Pure `model_family(model_id)` helper deriving a deterministic lowercase
+    family slug (e.g. `claude`, `gpt`, `gemini`, `deepseek`) from both raw
+    `provider/model` strings and `loom:model:v1:` encoded `ModelId`s, prepared
+    for the upcoming multi-model review slice so two reviewers are not chosen
+    from the same family.
 - **Bot principal & protocol boundary**:
   - The supervisor driver runs in-process inside `loom-server` holding an
     ordinary `InProcessConnection` authenticated as `Principal::SupervisorBot`
     with a narrow capability set (`supervisor_bot_capabilities()`).
   - The bot is denied `ArchiveAgentSession`, `DeleteAgentSession`,
     `IntegrateProjectChild`, `SetPolicy`, `AllowExtraTool`, `RemoveExtraTool`,
-    `AllowExtraCommand`, `RemoveExtraCommand`, `ResolveProposal`, worker
-    credential administration, and all `SessionRole::Owner` requests with
+    `AllowExtraCommand`, `RemoveExtraCommand`, `SetModelPreference`,
+    `UnsetModelPreference`, `ResolveProposal`, worker credential
+    administration, and all `SessionRole::Owner` requests with
     `ErrorCode::AuthorizationDenied`.
   - Every action goes through normal dispatch, capability checks, revision
     checks (`RunRevision`), and durable idempotency. If a human acts first, the
@@ -61,6 +72,22 @@ When a policy is saved with `SupervisorPolicy::default()`:
 | `afk.extra_read_only_commands` | `[]` | Up to 64 bare program names (`^[A-Za-z0-9][A-Za-z0-9._+-]*$`, no path separators) consulted **only** when `ReadOnlyCommandPolicy` does not accept a `run_command`. Rejects `FORBIDDEN_EXTRA_COMMANDS` (shells/wrappers, interpreters/runtimes/build tools, filesystem/process mutators, network/write-capable and positional-subcommand mutators) and rejects built-in programs (including `git`) so extras can never widen `git` or other built-in allowlists. Extra commands only permit `-h`, `--help`, `--version`, and `-V` as dash-options (rejecting `-v`, `-c`, `-e`, `-f`, `--exec`, `--eval`, `-o`, `--output`, etc.) plus non-option operands free of shell metacharacters, `..`, and absolute/drive paths. |
 | `hung_watch.enabled` | `true` | Advisory only. Emits one `HungToolCall` notice per tool call past `hung_watch.threshold_secs` (default `300` s). |
 | `usage_guard.enabled` | `true` | Advisory only. Evaluated for both workspace-level policies and active project-scoped policies (respecting project overrides of `warn_at_pct`, default `80`%). Emits one `UsageWarning` notice per threshold crossing per provider window. |
+| `model_preferences` | `{}` | Additive v1 map of up to 16 free-text task kinds (normalized via `normalize_child_model_kind`: 1..=32 bytes, `a-z0-9_-`, starts with alphanumeric; e.g. `plan`, `build`, `review`, `cheap`, or `default`) to `{ model, thinking?, fallbacks }`. Model IDs are stored in canonical `loom:model:v1:["<provider>","<model>"]` form (CLI accepts `provider/model` or encoded IDs; rejects empty IDs and `current`). `thinking` accepts `off`, `low`, `medium`, `high`, or `max` (stored and displayed in CLI/UI; `loom-protocol` does not yet carry a wire thinking field on `ModelId`/`SetAgentRunModel`). Up to 8 ordered fallbacks per kind. |
+
+### Model Preferences: Apply-or-Propose & Accept Semantics
+
+Supervisor `model_preferences` layer alongside (without replacing) per-project `ProjectChildModelPolicy`:
+
+- **Delegated child spawn** (resolve order): explicit model → project `ProjectChildModelPolicy` kind/default → supervisor project `model_preferences` (kind, then `"default"`) → supervisor workspace `model_preferences` (kind, then `"default"`) → parent model.
+  - When a preference hits and the preferred model (or first available fallback) is live on the worker, it is applied directly at spawn and journaled as `Action::ApplyModel` (`Applied`).
+  - When neither the preferred model nor any fallback is available, the child falls back to the parent model and the supervisor journals `Action::ProposeModel` (`Recorded`) instead of silently ignoring the preference.
+  - Explicit models named by the caller are **never** overridden.
+- **Idle sessions (no run yet)**: `CreateAgentSessionInWorkspace` has no model field and `StartSessionAgentRun` requires a client-selected model. When a `"default"` preference is configured and a session is `Idle` with no run yet, the supervisor driver emits `Action::ProposeModel` once per `(session, policy_version)` instead of overriding a user-selected run model.
+- **Resolving `ProposeModel`**:
+  - `--accept` on a session with an active or latest run authorizes and executes `RunRequest::SetAgentRunModel`, switching the run's model and returning `SupervisorProposalResolutionOutcome::Applied`.
+  - `--accept` on a session with no run yet verifies the session exists, records acceptance in the journal, and returns `SupervisorProposalResolutionOutcome::RecordedNoActiveRun` (structured outcome, never a silent no-op).
+  - `--reject` is journal-only (`SupervisorProposalResolutionOutcome::Rejected`).
+  - `ProposeReview` remains deferred (journal-only, `SupervisorProposalResolutionOutcome::Deferred`).
 
 ## Protocol & Authorization
 
@@ -68,31 +95,33 @@ When a policy is saved with `SupervisorPolicy::default()`:
 - Requests (`ClientRequest::Supervisor`):
   - `GetPolicy { scope }`: operator (or supervisor bot) for `Workspace` scope; at least `SessionRole::Observer` (observers, participants, and owners who can read the project, plus operators and supervisor bot) for `Project` scope. Returns the policy plus a read-only `catalog` (`SupervisorAllowlistCatalog`: built-in read-only tools, built-in safe-shell programs, forbidden tools, forbidden extra commands) derived directly from the classifier's constants.
   - `SetPolicy { scope, expected_version, policy }`: `Conflict` on stale version; operator only for `Workspace` scope, `SessionRole::Owner` for `Project` scope; denied for `Principal::SupervisorBot` and session-scoped tokens on workspace scope.
-  - `AllowExtraTool { scope, expected_version, tool }`, `RemoveExtraTool { scope, expected_version, tool }`, `AllowExtraCommand { scope, expected_version, command }`, `RemoveExtraCommand { scope, expected_version, command }`: server-side allowlist merges with optimistic concurrency (`Conflict` on stale version, starting from `SupervisorPolicy::default()` if none is stored) that preserve all unrelated policy fields; duplicate adds and absent removals are idempotent; same authorization as `SetPolicy` (`ConfigureSupervisor`, operator for `Workspace`, `SessionRole::Owner` for `Project`, denied for `Principal::SupervisorBot`).
+  - `AllowExtraTool`, `RemoveExtraTool`, `AllowExtraCommand`, `RemoveExtraCommand`, `SetModelPreference { scope, expected_version, kind, model, thinking, fallbacks }`, `UnsetModelPreference { scope, expected_version, kind }`: server-side policy merges with optimistic concurrency (`Conflict` on stale version, starting from `SupervisorPolicy::default()` if none is stored) that preserve all unrelated policy fields; duplicate allowlist adds and absent removals/unsets are idempotent; same authorization as `SetPolicy` (`ConfigureSupervisor`, operator for `Workspace`, `SessionRole::Owner` for `Project`, denied for `Principal::SupervisorBot`).
   - `ListDecisions { scope, since, limit }`: filtered by `readable_sessions()` and token scope; `Project` scope requires at least `SessionRole::Observer`.
-  - `ResolveProposal { proposal_id, accept }`: requires operator authority or `SessionRole::Owner` on the target session/project for all proposal kinds and both accept/reject; denied for observers, session-scoped non-operator tokens, and `Principal::SupervisorBot`.
+  - `ResolveProposal { proposal_id, accept }`: requires operator authority or `SessionRole::Owner` on the target session/project for all proposal kinds and both accept/reject; denied for observers, session-scoped non-operator tokens, and `Principal::SupervisorBot`. Accepting `ProposeArchive` also authorizes `ArchiveAgentSession`; accepting `ProposeModel` with a run also authorizes `SetAgentRunModel`.
   - `RecordDecision { decision }`: bot/operator only, idempotent on `decision.id` and `dedupe_key`.
 
 ## CLI and UI
 
 - **CLI**:
-  - `loom-cli supervisor policy get (--workspace <id> | --project <id>) [--json]` (prints extra allowlists and the read-only built-in/forbidden catalog in both plain text and `--json`)
+  - `loom-cli supervisor policy get (--workspace <id> | --project <id>) [--json]` (prints extra allowlists, `model_preferences` with thinking and fallbacks, and the read-only built-in/forbidden catalog in both plain text and `--json`)
   - `loom-cli supervisor policy set (--workspace <id> | --project <id>) [--expected-version <n>] [--afk <bool>] [--question-strategy simplest|escalate] [--deny-after <secs>] [--carry-on-message <text>] [--hung-watch <bool>] [--hung-threshold <secs>] [--usage-guard <bool>] [--usage-warn-pct <1..100>] [--policy-json <json>] [--json]`
   - `loom-cli supervisor policy allow-tool (--workspace <id> | --project <id>) --tool <name> [--expected-version <n>] [--json]`
   - `loom-cli supervisor policy deny-tool (--workspace <id> | --project <id>) --tool <name> [--expected-version <n>] [--json]`
   - `loom-cli supervisor policy allow-command (--workspace <id> | --project <id>) --command <name> [--expected-version <n>] [--json]`
   - `loom-cli supervisor policy remove-command (--workspace <id> | --project <id>) --command <name> [--expected-version <n>] [--json]`
+  - `loom-cli supervisor policy set-model (--workspace <id> | --project <id>) --kind <k> --model <provider/model> [--thinking <off|low|medium|high|max>] [--fallback <provider/model> ...] [--expected-version <n>] [--json]`
+  - `loom-cli supervisor policy unset-model (--workspace <id> | --project <id>) --kind <k> [--expected-version <n>] [--json]`
   - `loom-cli supervisor decisions [--workspace <id> | --project <id>] [--since <unix-ms>] [--limit <n>] [--json]`
   - `loom-cli supervisor resolve <proposal-id> (--accept | --reject) [--json]`
 - **UI (`loom-ui`, native & web)**:
-  - **Settings -> Supervisor**: workspace/project scope selector, toggles and thresholds per behaviour, editable carry-on message, optimistic-concurrency save, and an **Allowlists** section showing built-in/never-allowed catalogs plus server-merged add/remove controls for extra read-only tools and extra safe-shell programs.
-  - **Bot mode** (initial primary supervisor surface on this branch): away/live overview, open proposals with inline Accept/Reject, policy quick settings including editable carry-on message and the same Allowlists section, and decision feed.
+  - **Settings -> Supervisor**: workspace/project scope selector, toggles and thresholds per behaviour, editable carry-on message, optimistic-concurrency save, **Model preferences** section (free-text kind, live model catalog picker, optional thinking level, optional fallback model, server-merged add/remove), and **Allowlists** section showing built-in/never-allowed catalogs plus server-merged add/remove controls for extra read-only tools and extra safe-shell programs.
+  - **Bot mode** (initial primary supervisor surface on this branch): away/live overview, open proposals with inline Accept/Reject, policy quick settings including editable carry-on message, decision feed, and below the feed the **Model preferences** and **Allowlists** cards.
   - **Inspector -> Supervisor**: overview-on-return counters (queried with `since = last_viewed_at` on return, with a `Show all` option), live refresh on `WorkspaceEvent::{SupervisorDecision, SupervisorProposalResolved}` and session/workspace switches, open proposals with Accept/Reject buttons, and journaled decision log.
 
-## Out of Scope in Slice 1 (Later Slices)
+## Out of Scope (Later Slices)
 
-- Model preferences (free-text model kinds building on `ProjectChildModelPolicy`).
 - Cleanup archive proposals after merges.
-- Multi-model review (model family derived from provider/model name; area-based threshold when `protocol`/`storage`/`core` are touched).
+- Multi-model review execution (uses the `model_family` helper added here; area-based threshold when `protocol`/`storage`/`core` are touched).
+- Wire-level thinking/reasoning budget propagation on `StartSessionAgentRun` / `SetAgentRunModel` (stored and displayed today; provider execution follows in a later slice).
 - Engineering-lead loop across dependent sub-projects.
-- Hatch-a-bot, playbooks, memory, routines, and bot-to-bot handoff (separate epic; this branch includes only a first bot-mode UI surface over the slice-1 supervisor).
+- Hatch-a-bot, playbooks, memory, routines, and bot-to-bot handoff (separate epic; this branch includes only a first bot-mode UI surface over the supervisor).

@@ -1368,7 +1368,7 @@ loom-cli jev triage --session <session-id> --apply --threshold 0.95
 loom-cli project send <child-session-id> --text "prefer the smaller diff" \
   --request-id 0199f0f4-0000-7000-8000-000000000004
 
-# Configure the built-in supervisor, merge allowlist entries, inspect its decision log, and resolve a proposal.
+# Configure the built-in supervisor, merge allowlist or model-preference entries, inspect its decision log, and resolve a proposal.
 loom-cli supervisor policy get --workspace <workspace-id>
 loom-cli supervisor policy set --workspace <workspace-id> --expected-version 0 \
   --afk true --question-strategy simplest --deny-after 120 --usage-warn-pct 80
@@ -1376,6 +1376,9 @@ loom-cli supervisor policy allow-tool --workspace <workspace-id> --tool custom_i
 loom-cli supervisor policy deny-tool --workspace <workspace-id> --tool custom_inspector
 loom-cli supervisor policy allow-command --workspace <workspace-id> --command jq
 loom-cli supervisor policy remove-command --workspace <workspace-id> --command jq
+loom-cli supervisor policy set-model --workspace <workspace-id> --kind review \
+  --model anthropic/claude-sonnet-4 --thinking high --fallback openai/gpt-5
+loom-cli supervisor policy unset-model --workspace <workspace-id> --kind review
 loom-cli supervisor decisions --workspace <workspace-id> --json
 loom-cli supervisor resolve <proposal-id> --accept
 ```

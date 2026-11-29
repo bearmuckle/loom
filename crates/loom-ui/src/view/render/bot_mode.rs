@@ -4,6 +4,7 @@
 
 use loom_protocol::{
     SupervisorDecisionOutcome, SupervisorDecisionRecord, SupervisorProposalRecord,
+    format_preference_model_id,
 };
 
 use crate::view::supervisor::supervisor_action_summary;
@@ -184,6 +185,11 @@ impl LoomView {
             .child(self.render_bot_mode_proposals(connected, cx))
             .child(self.render_bot_mode_quick_settings(connected, phone, cx))
             .child(self.render_bot_mode_decisions())
+            .child(self.render_supervisor_model_preferences_section(
+                SupervisorSettingsSurface::BotMode,
+                connected,
+                cx,
+            ))
             .child(self.render_supervisor_allowlists_section(
                 SupervisorSettingsSurface::BotMode,
                 connected,
@@ -870,6 +876,346 @@ impl LoomView {
                         .small(),
                 ))
             })
+    }
+
+    /// Renders the Model preferences section (per-kind model mappings chosen
+    /// from the worker's live model catalog, optional thinking level, and
+    /// optional fallback model, merged on the server via SetModelPreference /
+    /// UnsetModelPreference) for either Settings -> Supervisor or bot-mode.
+    pub(super) fn render_supervisor_model_preferences_section(
+        &self,
+        surface: SupervisorSettingsSurface,
+        connected: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let prefix = match surface {
+            SupervisorSettingsSurface::Settings => "supervisor",
+            SupervisorSettingsSurface::BotMode => "bot-mode",
+        };
+        let busy = self.supervisor.policy_busy();
+        let prefs = &self.supervisor.policy.model_preferences;
+        let inputs = self.supervisor_inputs(surface);
+        let kind_input = inputs.model_pref_kind.as_ref();
+        let model_select = inputs.model_pref_model_select.as_ref();
+        let fallback_select = inputs.model_pref_fallback_select.as_ref();
+        let thinking_label = match inputs.model_pref_thinking {
+            Some(level) => format!("Thinking: {level}"),
+            None => "Thinking: none".to_owned(),
+        };
+        let has_live_models = !self.models.is_empty();
+
+        let summary_value = prefs
+            .iter()
+            .map(|(kind, pref)| {
+                let mut entry = format!("{kind}={}", format_preference_model_id(&pref.model));
+                if let Some(level) = pref.thinking {
+                    entry.push_str(&format!(" ({level})"));
+                }
+                entry
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        let mut rows = div()
+            .id(format!("{prefix}-model-prefs-list"))
+            .test_support()
+            .role(Role::Group)
+            .aria_label("Configured model preferences")
+            .aria_value(summary_value)
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_1p5();
+
+        if prefs.is_empty() {
+            rows = rows.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(0x64748b))
+                    .child("None configured. Add a free-text kind (e.g. plan, build, review, cheap, or default) below."),
+            );
+        } else {
+            for (idx, (kind, pref)) in prefs.iter().enumerate() {
+                let remove_kind = kind.clone();
+                let item_id = format!("{prefix}-model-pref-item-{idx}");
+                let remove_id = format!("{prefix}-model-pref-remove-{idx}");
+                let model_display = format_preference_model_id(&pref.model);
+                let fallbacks_display = pref
+                    .fallbacks
+                    .iter()
+                    .map(|fb| format_preference_model_id(fb))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let aria = format!("{kind}: {model_display}");
+                rows = rows.child(
+                    div()
+                        .id(item_id)
+                        .test_support()
+                        .role(Role::Group)
+                        .aria_label(aria)
+                        .w_full()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded_md()
+                        .bg(rgb(0x1f2937))
+                        .border_1()
+                        .border_color(rgb(0x374151))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_1p5()
+                                .min_w(px(0.))
+                                .child(
+                                    div()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .bg(rgb(0x202b3b))
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(0x93c5fd))
+                                        .child(kind.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(0xf3f4f6))
+                                        .child(model_display),
+                                )
+                                .when_some(pref.thinking, |el, level| {
+                                    el.child(
+                                        div()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .bg(rgb(0x1e293b))
+                                            .text_xs()
+                                            .text_color(rgb(0xcbd5e1))
+                                            .child(format!("thinking: {level}")),
+                                    )
+                                })
+                                .when(!fallbacks_display.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(0x94a3b8))
+                                            .child(format!("fallback: {fallbacks_display}")),
+                                    )
+                                }),
+                        )
+                        .child(
+                            Button::new(remove_id)
+                                .label("Remove")
+                                .ghost()
+                                .xsmall()
+                                .accessibility_label(format!("Remove model preference {kind}"))
+                                .disabled(!connected || busy)
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.remove_supervisor_model_preference(
+                                        remove_kind.clone(),
+                                        cx,
+                                    );
+                                })),
+                        ),
+                );
+            }
+        }
+
+        div()
+            .id(format!("{prefix}-model-prefs"))
+            .test_support()
+            .role(Role::Region)
+            .aria_label("Model preferences")
+            .w_full()
+            .p_4()
+            .rounded_lg()
+            .bg(rgb(0x171c25))
+            .border_1()
+            .border_color(rgb(0x293244))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .id(format!("{prefix}-model-prefs-heading"))
+                            .test_support()
+                            .role(Role::Heading)
+                            .aria_level(3)
+                            .aria_label("Model preferences")
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0xf3f4f6))
+                            .child("Model preferences"),
+                    )
+                    .child(div().text_xs().text_color(rgb(0x8f98a6)).child(
+                        "Map free-text task kinds (e.g. plan, build, review, cheap, or default) \
+                         to models from the worker's live catalog. Merges directly on the server \
+                         and never overrides an explicitly chosen model.",
+                    )),
+            )
+            .when_some(self.supervisor.model_pref_error.clone(), |el, error| {
+                el.child(
+                    div()
+                        .id(format!("{prefix}-model-prefs-error"))
+                        .test_support()
+                        .role(Role::Alert)
+                        .aria_label(error.clone())
+                        .w_full()
+                        .p_2()
+                        .rounded_md()
+                        .bg(rgb(ERROR_CARD_SURFACE))
+                        .border_1()
+                        .border_color(rgb(ERROR_CARD_ACCENT))
+                        .text_xs()
+                        .text_color(rgb(ERROR_CARD_FOREGROUND))
+                        .child(error),
+                )
+            })
+            .child(rows)
+            .child(
+                div()
+                    .w_full()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(0x293244))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .when_some(kind_input, |el, input| {
+                                el.child(
+                                    focusable_input(
+                                        input,
+                                        KitInput::new(input)
+                                            .id(format!("{prefix}-model-pref-kind-input"))
+                                            .aria_label("Model preference kind")
+                                            .small(),
+                                    )
+                                    .flex_1()
+                                    .min_w(px(140.)),
+                                )
+                            })
+                            .when_some(model_select, |el, state| {
+                                el.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(180.))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|view, _, _, cx| {
+                                                view.refresh_models_on_demand(cx);
+                                            }),
+                                        )
+                                        .child(
+                                            Select::new(state)
+                                                .id(format!("{prefix}-model-pref-model-select"))
+                                                .w_full()
+                                                .menu_width(px(300.))
+                                                .small()
+                                                .disabled(busy)
+                                                .accessibility_label("Preferred model")
+                                                .placeholder(if has_live_models {
+                                                    "Select preferred model…"
+                                                } else {
+                                                    "No live models available"
+                                                })
+                                                .search_placeholder("Search models"),
+                                        ),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .child(
+                                        Button::new(format!("{prefix}-model-pref-thinking"))
+                                            .label(thinking_label)
+                                            .ghost()
+                                            .small()
+                                            .accessibility_label(
+                                                "Cycle model preference thinking level",
+                                            )
+                                            .disabled(busy)
+                                            .on_click(cx.listener(move |view, _, _, cx| {
+                                                view.cycle_supervisor_model_pref_thinking(
+                                                    surface, cx,
+                                                );
+                                            })),
+                                    )
+                                    .when_some(fallback_select, |el, state| {
+                                        el.child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(160.))
+                                                .max_w(px(260.))
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(|view, _, _, cx| {
+                                                        view.refresh_models_on_demand(cx);
+                                                    }),
+                                                )
+                                                .child(
+                                                    Select::new(state)
+                                                        .id(format!(
+                                                            "{prefix}-model-pref-fallback-select"
+                                                        ))
+                                                        .w_full()
+                                                        .menu_width(px(280.))
+                                                        .small()
+                                                        .disabled(busy)
+                                                        .accessibility_label(
+                                                            "Optional fallback model",
+                                                        )
+                                                        .placeholder("No fallback")
+                                                        .search_placeholder("Search fallback"),
+                                                ),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                Button::new(format!("{prefix}-model-pref-add"))
+                                    .label("Save kind")
+                                    .primary()
+                                    .small()
+                                    .accessibility_label("Save model preference")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.save_supervisor_model_preference(surface, cx);
+                                    })),
+                            ),
+                    ),
+            )
     }
 
     /// Renders the Allowlists section (read-only built-in and never-allowed
