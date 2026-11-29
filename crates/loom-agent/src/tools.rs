@@ -29,7 +29,11 @@ impl AgentRuntime {
         let cancel = self.control.stream_token();
         let result = match self.decide_budget_refusal(call, 0) {
             Some(refusal) => refusal,
-            None => self.tools.execute_with_cancel(call, &cancel),
+            None => {
+                let result = self.tools.execute_with_cancel(call, &cancel);
+                self.note_decide_attempt(&result);
+                result
+            }
         };
         if !result.output.is_empty() {
             events.push(AgentEvent::ToolOutputChunk {
@@ -87,7 +91,12 @@ impl AgentRuntime {
             return None;
         }
         let cap = self.decide_call_cap();
-        let used = self.usage.decider.calls.saturating_add(scheduled);
+        let used = self
+            .usage
+            .decider
+            .calls
+            .saturating_add(self.failed_decide_calls)
+            .saturating_add(scheduled);
         (used >= cap).then(|| ToolResult {
             tool_call_id: call.id,
             name: call.name.clone(),
@@ -96,6 +105,16 @@ impl AgentRuntime {
                 "the decide budget of {cap} calls per run is used up; decide without Jev"
             ),
         })
+    }
+
+    /// Counts an executed `decide` call that Jev did not answer. An answered
+    /// call is counted by its usage instead (`count_decider_usage`).
+    pub(crate) fn note_decide_attempt(&mut self, result: &ToolResult) {
+        if result.name == loom_model::DECIDE_TOOL_NAME
+            && loom_model::decision_result_usage(result).is_none()
+        {
+            self.failed_decide_calls = self.failed_decide_calls.saturating_add(1);
+        }
     }
 
     /// The run's `decide` cap: the pinned Jev policy's value, or the default

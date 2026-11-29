@@ -465,10 +465,18 @@ impl AgentRuntime {
                     output: "tool execution failed".to_owned(),
                 })
             });
-        let results = refusals
-            .into_iter()
-            .filter_map(|refusal| refusal.or_else(|| executed.next()))
-            .collect::<Vec<_>>();
+        let mut results = Vec::with_capacity(refusals.len());
+        for refusal in refusals {
+            match refusal {
+                Some(refusal) => results.push(refusal),
+                None => {
+                    if let Some(result) = executed.next() {
+                        self.note_decide_attempt(&result);
+                        results.push(result);
+                    }
+                }
+            }
+        }
         for result in &results {
             self.record_tool_result(result, events);
             self.flush_prefix(events);

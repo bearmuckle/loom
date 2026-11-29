@@ -120,6 +120,7 @@ impl AgentRuntime {
             invalid_tool_call_retries: 0,
             goal: None,
             goal_claim: None,
+            failed_decide_calls: 0,
             goal_continuations: 0,
             control: RunControl::new(),
             observer: None,

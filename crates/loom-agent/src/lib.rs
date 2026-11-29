@@ -186,6 +186,10 @@ pub struct AgentRuntime {
     /// while the goal is still open. Runtime-only: a restored run is told its
     /// goal again and re-claims it before finishing.
     goal_claim: Option<String>,
+    /// `decide` calls this run sent that Jev did not answer. They count against
+    /// the run's decide cap with the answered ones, so a failing Jev cannot be
+    /// asked without bound.
+    failed_decide_calls: u64,
     /// Consecutive turns that ended without a goal claim. A turn that performs
     /// tool work resets it, so the bound only applies to a run of empty stops.
     goal_continuations: u32,

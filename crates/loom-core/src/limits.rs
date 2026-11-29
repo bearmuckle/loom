@@ -52,6 +52,20 @@ pub struct DeciderUsage {
 impl DeciderUsage {
     /// The bucket a usage snapshot decodes to when its payload has no
     /// `decider` field.
+    /// Longest decider model name kept, in bytes. The name comes from the
+    /// decision service's reply, and the persisted run summary rejects a longer
+    /// one, which would stop the run's summary from being saved.
+    pub const MAX_MODEL_BYTES: usize = 4096;
+
+    /// `model` cut to [`Self::MAX_MODEL_BYTES`] at a character boundary.
+    fn bounded_model(model: &str) -> String {
+        let mut end = model.len().min(Self::MAX_MODEL_BYTES);
+        while !model.is_char_boundary(end) {
+            end -= 1;
+        }
+        model[..end].to_owned()
+    }
+
     pub fn unreported() -> Self {
         Self {
             unreported: true,
@@ -68,7 +82,7 @@ impl DeciderUsage {
         cached_input_tokens: u64,
     ) {
         if !model.trim().is_empty() {
-            self.model = model.to_owned();
+            self.model = Self::bounded_model(model);
         }
         self.calls = self.calls.saturating_add(1);
         self.input_tokens = self.input_tokens.saturating_add(input_tokens);
@@ -79,7 +93,7 @@ impl DeciderUsage {
     /// Adds another bucket's totals, keeping the newest non-empty model name.
     pub fn absorb(&mut self, other: &Self) {
         if !other.model.trim().is_empty() {
-            self.model = other.model.clone();
+            self.model = Self::bounded_model(&other.model);
         }
         self.calls = self.calls.saturating_add(other.calls);
         self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
@@ -256,6 +270,33 @@ mod tests {
         assert!(!UsageSnapshot::default().decider.unreported);
         let encoded = serde_json::to_value(DeciderUsage::unreported()).unwrap();
         assert!(encoded.get("unreported").is_none());
+    }
+
+    #[test]
+    fn a_decider_model_name_is_cut_to_the_stored_limit() {
+        let mut usage = DeciderUsage::default();
+        // A multi-byte character straddles the limit, so the cut moves back to
+        // the character boundary instead of splitting it.
+        let long = format!(
+            "{}é{}",
+            "a".repeat(DeciderUsage::MAX_MODEL_BYTES - 1),
+            "b".repeat(10)
+        );
+        usage.add_call(&long, 1, 1, 0);
+        assert_eq!(usage.model.len(), DeciderUsage::MAX_MODEL_BYTES - 1);
+        assert!(usage.model.bytes().all(|byte| byte == b'a'));
+
+        let mut total = DeciderUsage::default();
+        let other = DeciderUsage {
+            model: "x".repeat(DeciderUsage::MAX_MODEL_BYTES + 5),
+            calls: 1,
+            ..DeciderUsage::default()
+        };
+        total.absorb(&other);
+        assert_eq!(total.model.len(), DeciderUsage::MAX_MODEL_BYTES);
+
+        usage.add_call("jev-1.13", 0, 0, 0);
+        assert_eq!(usage.model, "jev-1.13");
     }
 
     #[test]

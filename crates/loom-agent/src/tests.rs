@@ -1143,10 +1143,39 @@ fn decide_call() -> ToolCall {
     }
 }
 
+/// A Jev that never answers.
+struct FailingDecisionProvider;
+
+impl loom_model::DecisionProvider for FailingDecisionProvider {
+    fn descriptor(&self) -> loom_model::DecisionDescriptor {
+        BatchDecisionProvider.descriptor()
+    }
+
+    fn decide(
+        &self,
+        _request: &loom_model::DecisionRequest,
+        _cancel: &CancellationToken,
+    ) -> Result<loom_model::DecisionResponse> {
+        Err(LoomError::new(
+            ErrorCode::ProviderUnavailable,
+            "Jev is down",
+            false,
+        ))
+    }
+}
+
 fn decide_runtime(root: &Path, calls: usize) -> AgentRuntime {
+    decide_runtime_with(root, calls, Arc::new(BatchDecisionProvider))
+}
+
+fn decide_runtime_with(
+    root: &Path,
+    calls: usize,
+    decider: Arc<dyn loom_model::DecisionProvider>,
+) -> AgentRuntime {
     let tools = ToolExecutor::new(root)
         .unwrap()
-        .with_decision_provider(Arc::new(BatchDecisionProvider));
+        .with_decision_provider(decider);
     let mut first = (0..calls)
         .map(|_| ModelStreamEvent::ToolCallDelta {
             call: decide_call(),
@@ -1218,6 +1247,45 @@ fn decide_calls_past_the_run_budget_are_refused_without_asking_jev() {
         })
         .count();
     assert_eq!(refused, 2);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn unanswered_decide_calls_count_against_the_cap() {
+    let root = workspace();
+    let mut runtime = decide_runtime_with(&root, 3, Arc::new(FailingDecisionProvider));
+    runtime.set_jev_policy(Some(loom_core::JevPolicy {
+        enabled: true,
+        auto_model: false,
+        decide_tool: true,
+        max_decide_calls_per_run: 2,
+    }));
+
+    runtime.start().unwrap();
+
+    // No call was answered, so none adds Jev usage, but the two that were sent
+    // still use up the cap and the third is refused without asking Jev.
+    assert_eq!(runtime.usage().decider.calls, 0);
+    assert_eq!(runtime.failed_decide_calls, 2);
+    let refused = runtime
+        .messages()
+        .iter()
+        .filter(|message| {
+            message.name.as_deref() == Some("decide")
+                && message.content.contains("decide budget of 2 calls")
+        })
+        .count();
+    assert_eq!(refused, 1);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_single_unanswered_decide_call_is_counted() {
+    let root = workspace();
+    let mut runtime = decide_runtime_with(&root, 1, Arc::new(FailingDecisionProvider));
+    runtime.start().unwrap();
+    assert_eq!(runtime.failed_decide_calls, 1);
+    assert_eq!(runtime.usage().decider.calls, 0);
     fs::remove_dir_all(root).unwrap();
 }
 
