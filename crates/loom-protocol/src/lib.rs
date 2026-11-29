@@ -53,10 +53,10 @@ pub use loom_model::{
 };
 pub use loom_supervisor::{
     Action as SupervisorAction, AfkPolicy, HungWatchPolicy, QuestionStrategy,
-    StoredSupervisorPolicy, SupervisorDecisionOutcome, SupervisorDecisionRecord,
-    SupervisorNoticeKind, SupervisorOverview, SupervisorPolicy, SupervisorProposalRecord,
-    SupervisorProposalResolution, SupervisorProposalStatus, SupervisorScope, UsageGuardPolicy,
-    derive_proposal_id as derive_supervisor_proposal_id,
+    StoredSupervisorPolicy, SupervisorAllowlistCatalog, SupervisorDecisionOutcome,
+    SupervisorDecisionRecord, SupervisorNoticeKind, SupervisorOverview, SupervisorPolicy,
+    SupervisorProposalRecord, SupervisorProposalResolution, SupervisorProposalStatus,
+    SupervisorScope, UsageGuardPolicy, derive_proposal_id as derive_supervisor_proposal_id,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -679,7 +679,12 @@ impl ClientRequest {
                 | SupervisorRequest::RecordDecision { .. },
             ) => Some(Capability::ReadSupervisorDecisions),
             Self::Supervisor(
-                SupervisorRequest::SetPolicy { .. } | SupervisorRequest::ResolveProposal { .. },
+                SupervisorRequest::SetPolicy { .. }
+                | SupervisorRequest::AllowExtraTool { .. }
+                | SupervisorRequest::RemoveExtraTool { .. }
+                | SupervisorRequest::AllowExtraCommand { .. }
+                | SupervisorRequest::RemoveExtraCommand { .. }
+                | SupervisorRequest::ResolveProposal { .. },
             ) => Some(Capability::ConfigureSupervisor),
         }
     }
@@ -828,10 +833,28 @@ impl ClientRequest {
             // Choosing the models a project's children run on changes what the
             // project spends, so it needs the role that may change the project.
             Self::Project(ProjectRequest::SetProjectChildModels { .. }) => Some(Owner),
-            Self::Supervisor(SupervisorRequest::SetPolicy {
-                scope: SupervisorScope::Project(_),
-                ..
-            }) => Some(Owner),
+            Self::Supervisor(
+                SupervisorRequest::SetPolicy {
+                    scope: SupervisorScope::Project(_),
+                    ..
+                }
+                | SupervisorRequest::AllowExtraTool {
+                    scope: SupervisorScope::Project(_),
+                    ..
+                }
+                | SupervisorRequest::RemoveExtraTool {
+                    scope: SupervisorScope::Project(_),
+                    ..
+                }
+                | SupervisorRequest::AllowExtraCommand {
+                    scope: SupervisorScope::Project(_),
+                    ..
+                }
+                | SupervisorRequest::RemoveExtraCommand {
+                    scope: SupervisorScope::Project(_),
+                    ..
+                },
+            ) => Some(Owner),
             Self::Supervisor(
                 SupervisorRequest::GetPolicy {
                     scope: SupervisorScope::Project(_),
@@ -846,6 +869,22 @@ impl ClientRequest {
                     scope: SupervisorScope::Workspace(_),
                 }
                 | SupervisorRequest::SetPolicy {
+                    scope: SupervisorScope::Workspace(_),
+                    ..
+                }
+                | SupervisorRequest::AllowExtraTool {
+                    scope: SupervisorScope::Workspace(_),
+                    ..
+                }
+                | SupervisorRequest::RemoveExtraTool {
+                    scope: SupervisorScope::Workspace(_),
+                    ..
+                }
+                | SupervisorRequest::AllowExtraCommand {
+                    scope: SupervisorScope::Workspace(_),
+                    ..
+                }
+                | SupervisorRequest::RemoveExtraCommand {
                     scope: SupervisorScope::Workspace(_),
                     ..
                 }
@@ -1004,6 +1043,22 @@ impl ClientRequest {
                     scope: SupervisorScope::Project(project_id),
                     ..
                 }
+                | SupervisorRequest::AllowExtraTool {
+                    scope: SupervisorScope::Project(project_id),
+                    ..
+                }
+                | SupervisorRequest::RemoveExtraTool {
+                    scope: SupervisorScope::Project(project_id),
+                    ..
+                }
+                | SupervisorRequest::AllowExtraCommand {
+                    scope: SupervisorScope::Project(project_id),
+                    ..
+                }
+                | SupervisorRequest::RemoveExtraCommand {
+                    scope: SupervisorScope::Project(project_id),
+                    ..
+                }
                 | SupervisorRequest::ListDecisions {
                     scope: Some(SupervisorScope::Project(project_id)),
                     ..
@@ -1078,6 +1133,10 @@ impl ClientRequest {
                 | Self::Access(AccessRequest::DenySessionAccessRequest { .. })
                 | Self::Access(AccessRequest::WithdrawSessionAccessRequest { .. })
                 | Self::Supervisor(SupervisorRequest::SetPolicy { .. })
+                | Self::Supervisor(SupervisorRequest::AllowExtraTool { .. })
+                | Self::Supervisor(SupervisorRequest::RemoveExtraTool { .. })
+                | Self::Supervisor(SupervisorRequest::AllowExtraCommand { .. })
+                | Self::Supervisor(SupervisorRequest::RemoveExtraCommand { .. })
                 | Self::Supervisor(SupervisorRequest::ResolveProposal { .. })
                 | Self::Supervisor(SupervisorRequest::RecordDecision { .. })
         )
@@ -1235,12 +1294,77 @@ mod source_transfer_request_tests {
         );
         assert!(resolve.is_retryable_mutation());
 
-        for request in [get_ws, set_ws, get_proj, set_proj, list, resolve] {
+        let allow_tool_ws = ClientRequest::Supervisor(SupervisorRequest::AllowExtraTool {
+            scope: workspace_scope,
+            expected_version: 0,
+            tool: "custom_inspector".to_owned(),
+        });
+        let remove_tool_ws = ClientRequest::Supervisor(SupervisorRequest::RemoveExtraTool {
+            scope: workspace_scope,
+            expected_version: 1,
+            tool: "custom_inspector".to_owned(),
+        });
+        let allow_cmd_proj = ClientRequest::Supervisor(SupervisorRequest::AllowExtraCommand {
+            scope: project_scope,
+            expected_version: 2,
+            command: "jq".to_owned(),
+        });
+        let remove_cmd_proj = ClientRequest::Supervisor(SupervisorRequest::RemoveExtraCommand {
+            scope: project_scope,
+            expected_version: 3,
+            command: "jq".to_owned(),
+        });
+        for req in [&allow_tool_ws, &remove_tool_ws] {
+            assert_eq!(
+                req.required_capability(),
+                Some(Capability::ConfigureSupervisor)
+            );
+            assert_eq!(req.required_session_role(), None);
+            assert_eq!(req.access_target(), None);
+            assert!(req.is_retryable_mutation());
+        }
+        for req in [&allow_cmd_proj, &remove_cmd_proj] {
+            assert_eq!(
+                req.required_capability(),
+                Some(Capability::ConfigureSupervisor)
+            );
+            assert_eq!(req.required_session_role(), Some(SessionRole::Owner));
+            assert_eq!(req.access_target(), Some(AccessTarget::Project(project_id)));
+            assert!(req.is_retryable_mutation());
+        }
+
+        for request in [
+            get_ws,
+            set_ws,
+            get_proj,
+            set_proj,
+            list,
+            resolve,
+            allow_tool_ws,
+            remove_tool_ws,
+            allow_cmd_proj,
+            remove_cmd_proj,
+        ] {
             let envelope = RequestEnvelope::new(request.clone());
             let encoded = encode_request(&envelope).unwrap();
             let decoded = decode_request(&encoded).unwrap();
             assert_eq!(decoded.request, request);
         }
+
+        // Policy response round-trips with catalog populated.
+        let catalog = SupervisorAllowlistCatalog::current();
+        let response = ServerResponse::Supervisor(SupervisorResponse::Policy {
+            scope: workspace_scope,
+            version: 2,
+            stored: true,
+            policy: SupervisorPolicy::default(),
+            updated_at: Some(Timestamp::from_unix_millis(9_999)),
+            catalog: Box::new(catalog.clone()),
+        });
+        let resp_envelope = ResponseEnvelope::success(RequestId::new(), response.clone());
+        let encoded_resp = encode_response(&resp_envelope).unwrap();
+        let decoded_resp = decode_response(&encoded_resp).unwrap();
+        assert_eq!(decoded_resp.result.unwrap(), response);
     }
 }
 

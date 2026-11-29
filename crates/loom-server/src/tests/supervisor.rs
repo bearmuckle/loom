@@ -1682,3 +1682,362 @@ fn project_scoped_usage_guard_fires_for_active_project_and_lists_under_project_s
     endpoint.respond_with_text(turn1, "done");
     wait_for_run_state(&conn, run.id, |state| state == AgentRunState::Completed);
 }
+
+#[test]
+fn server_side_allowlist_merge_enforces_auth_validation_versions_and_preserves_other_fields() {
+    let backend = InProcessBackend::new();
+    let operator = backend.connect();
+    negotiate(&operator);
+    let (ws_id, session_id) = create_workspace_and_session(&operator, "allowlist-merge");
+    let project_id = ProjectId::from_uuid(*session_id.as_uuid());
+    let ws_scope = SupervisorScope::Workspace(ws_id);
+    let proj_scope = SupervisorScope::Project(project_id);
+
+    // 1. GetPolicy returns the live classifier-derived catalog even before any policy is stored.
+    let ServerResponse::Supervisor(SupervisorResponse::Policy {
+        version,
+        stored,
+        catalog,
+        ..
+    }) = req(
+        &operator,
+        ClientRequest::Supervisor(SupervisorRequest::GetPolicy { scope: ws_scope }),
+    )
+    .unwrap()
+    else {
+        panic!("expected Policy");
+    };
+    assert_eq!(version, 0);
+    assert!(!stored);
+    assert!(
+        catalog
+            .builtin_read_only_tools
+            .contains(&"read_file".to_owned())
+    );
+    assert!(
+        catalog
+            .builtin_read_only_commands
+            .contains(&"git".to_owned())
+    );
+    assert!(catalog.forbidden_tools.contains(&"run_command".to_owned()));
+    assert!(catalog.forbidden_commands.contains(&"bash".to_owned()));
+
+    // 2. Starting from dormant (version 0), AllowExtraTool creates version 1 from default policy.
+    let ServerResponse::Supervisor(SupervisorResponse::Policy {
+        version,
+        stored,
+        policy,
+        catalog: merge_catalog,
+        ..
+    }) = req(
+        &operator,
+        ClientRequest::Supervisor(SupervisorRequest::AllowExtraTool {
+            scope: ws_scope,
+            expected_version: 0,
+            tool: "  custom_inspector  ".to_owned(),
+        }),
+    )
+    .unwrap()
+    else {
+        panic!("expected Policy");
+    };
+    assert_eq!(version, 1);
+    assert!(stored);
+    assert_eq!(
+        policy.afk.extra_read_only_tools,
+        vec!["custom_inspector".to_owned()]
+    );
+    assert_eq!(merge_catalog, catalog);
+
+    // 3. Seed non-default settings via SetPolicy, then verify server-side merge verbs do NOT
+    //    clobber AFK, carry_on_message, hung_watch, usage_guard, or existing allowlist entries.
+    let mut custom_policy = policy;
+    custom_policy.afk.enabled = true;
+    custom_policy.afk.read_only_auto_approve = false;
+    custom_policy.afk.question_strategy = QuestionStrategy::Simplest;
+    custom_policy.afk.deny_after_secs = 42;
+    custom_policy.afk.carry_on_message = "Custom away note".to_owned();
+    custom_policy.hung_watch.enabled = false;
+    custom_policy.hung_watch.threshold_secs = 180;
+    custom_policy.usage_guard.enabled = true;
+    custom_policy.usage_guard.warn_at_pct = 75;
+    req(
+        &operator,
+        ClientRequest::Supervisor(SupervisorRequest::SetPolicy {
+            scope: ws_scope,
+            expected_version: 1,
+            policy: custom_policy.clone(),
+        }),
+    )
+    .unwrap();
+
+    // Add extra command `jq` at version 2 -> version 3; all other fields stay intact.
+    let ServerResponse::Supervisor(SupervisorResponse::Policy {
+        version, policy, ..
+    }) = req(
+        &operator,
+        ClientRequest::Supervisor(SupervisorRequest::AllowExtraCommand {
+            scope: ws_scope,
+            expected_version: 2,
+            command: " jq ".to_owned(),
+        }),
+    )
+    .unwrap()
+    else {
+        panic!("expected Policy");
+    };
+    assert_eq!(version, 3);
+    assert_eq!(
+        policy.afk.extra_read_only_tools,
+        vec!["custom_inspector".to_owned()]
+    );
+    assert_eq!(policy.afk.extra_read_only_commands, vec!["jq".to_owned()]);
+    assert!(policy.afk.enabled);
+    assert!(!policy.afk.read_only_auto_approve);
+    assert_eq!(policy.afk.question_strategy, QuestionStrategy::Simplest);
+    assert_eq!(policy.afk.deny_after_secs, 42);
+    assert_eq!(policy.afk.carry_on_message, "Custom away note");
+    assert!(!policy.hung_watch.enabled);
+    assert_eq!(policy.hung_watch.threshold_secs, 180);
+    assert_eq!(policy.usage_guard.warn_at_pct, 75);
+
+    // Adding a duplicate is idempotent after normalize (still succeeds and keeps 1 entry).
+    let ServerResponse::Supervisor(SupervisorResponse::Policy {
+        version, policy, ..
+    }) = req(
+        &operator,
+        ClientRequest::Supervisor(SupervisorRequest::AllowExtraCommand {
+            scope: ws_scope,
+            expected_version: 3,
+            command: "jq".to_owned(),
+        }),
+    )
+    .unwrap()
+    else {
+        panic!("expected Policy");
+    };
+    assert_eq!(version, 4);
+    assert_eq!(policy.afk.extra_read_only_commands, vec!["jq".to_owned()]);
+
+    // Removing an absent name is idempotent success and does not clobber existing entries.
+    let ServerResponse::Supervisor(SupervisorResponse::Policy {
+        version, policy, ..
+    }) = req(
+        &operator,
+        ClientRequest::Supervisor(SupervisorRequest::RemoveExtraCommand {
+            scope: ws_scope,
+            expected_version: 4,
+            command: "never_added".to_owned(),
+        }),
+    )
+    .unwrap()
+    else {
+        panic!("expected Policy");
+    };
+    assert_eq!(version, 5);
+    assert_eq!(policy.afk.extra_read_only_commands, vec!["jq".to_owned()]);
+    assert_eq!(policy.afk.carry_on_message, "Custom away note");
+
+    // Removing an existing tool and command works without touching other fields.
+    let ServerResponse::Supervisor(SupervisorResponse::Policy {
+        version, policy, ..
+    }) = req(
+        &operator,
+        ClientRequest::Supervisor(SupervisorRequest::RemoveExtraTool {
+            scope: ws_scope,
+            expected_version: 5,
+            tool: "custom_inspector".to_owned(),
+        }),
+    )
+    .unwrap()
+    else {
+        panic!("expected Policy");
+    };
+    assert_eq!(version, 6);
+    assert!(policy.afk.extra_read_only_tools.is_empty());
+    assert_eq!(policy.afk.extra_read_only_commands, vec!["jq".to_owned()]);
+    assert_eq!(policy.afk.carry_on_message, "Custom away note");
+
+    // 4. Stale expected_version fails with Conflict on merge verbs.
+    for stale_request in [
+        ClientRequest::Supervisor(SupervisorRequest::AllowExtraTool {
+            scope: ws_scope,
+            expected_version: 2,
+            tool: "other_tool".to_owned(),
+        }),
+        ClientRequest::Supervisor(SupervisorRequest::RemoveExtraTool {
+            scope: ws_scope,
+            expected_version: 2,
+            tool: "other_tool".to_owned(),
+        }),
+        ClientRequest::Supervisor(SupervisorRequest::AllowExtraCommand {
+            scope: ws_scope,
+            expected_version: 2,
+            command: "yq".to_owned(),
+        }),
+        ClientRequest::Supervisor(SupervisorRequest::RemoveExtraCommand {
+            scope: ws_scope,
+            expected_version: 2,
+            command: "jq".to_owned(),
+        }),
+    ] {
+        let err = req(&operator, stale_request).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict);
+    }
+
+    // 5. Validation errors fail cleanly without bumping version.
+    for invalid_request in [
+        ClientRequest::Supervisor(SupervisorRequest::AllowExtraTool {
+            scope: ws_scope,
+            expected_version: 6,
+            tool: "run_command".to_owned(),
+        }),
+        ClientRequest::Supervisor(SupervisorRequest::AllowExtraTool {
+            scope: ws_scope,
+            expected_version: 6,
+            tool: "write_file".to_owned(),
+        }),
+        ClientRequest::Supervisor(SupervisorRequest::AllowExtraCommand {
+            scope: ws_scope,
+            expected_version: 6,
+            command: "bash".to_owned(),
+        }),
+        ClientRequest::Supervisor(SupervisorRequest::AllowExtraCommand {
+            scope: ws_scope,
+            expected_version: 6,
+            command: "git".to_owned(),
+        }),
+        ClientRequest::Supervisor(SupervisorRequest::AllowExtraCommand {
+            scope: ws_scope,
+            expected_version: 6,
+            command: "/bin/jq".to_owned(),
+        }),
+    ] {
+        let err = req(&operator, invalid_request).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidRequest);
+    }
+    let ServerResponse::Supervisor(SupervisorResponse::Policy { version, .. }) = req(
+        &operator,
+        ClientRequest::Supervisor(SupervisorRequest::GetPolicy { scope: ws_scope }),
+    )
+    .unwrap() else {
+        panic!("expected Policy");
+    };
+    assert_eq!(version, 6);
+
+    // 6. Authorization: supervisor bot is denied all merge requests; project scope requires Owner
+    //    (Participant/Observer denied); workspace scope requires operator authority.
+    let bot = backend.connect_supervisor_bot();
+    negotiate(&bot);
+    for bot_req in [
+        ClientRequest::Supervisor(SupervisorRequest::AllowExtraTool {
+            scope: ws_scope,
+            expected_version: 6,
+            tool: "t".to_owned(),
+        }),
+        ClientRequest::Supervisor(SupervisorRequest::RemoveExtraTool {
+            scope: ws_scope,
+            expected_version: 6,
+            tool: "t".to_owned(),
+        }),
+        ClientRequest::Supervisor(SupervisorRequest::AllowExtraCommand {
+            scope: ws_scope,
+            expected_version: 6,
+            command: "jq".to_owned(),
+        }),
+        ClientRequest::Supervisor(SupervisorRequest::RemoveExtraCommand {
+            scope: ws_scope,
+            expected_version: 6,
+            command: "jq".to_owned(),
+        }),
+    ] {
+        assert_eq!(
+            req(&bot, bot_req).unwrap_err().code,
+            ErrorCode::AuthorizationDenied
+        );
+    }
+
+    let tokens = AuthTokenStore::new();
+    let connect_person = |name: &str| {
+        let identity = ParticipantIdentity {
+            id: ParticipantId::new(),
+            display_name: name.to_owned(),
+        };
+        let issued = tokens
+            .issue_for_participant(AuthorizationScope::all(), identity.clone())
+            .unwrap();
+        let conn = backend.connect_authenticated(tokens.authenticate(&issued.token).unwrap());
+        negotiate(&conn);
+        (identity, conn)
+    };
+    let (owner_id, owner) = connect_person("merge-owner");
+    let (participant_id, participant) = connect_person("merge-participant");
+    for (pid, role) in [
+        (owner_id.id, SessionRole::Owner),
+        (participant_id.id, SessionRole::Participant),
+    ] {
+        req(
+            &operator,
+            ClientRequest::Access(AccessRequest::GrantSessionAccess {
+                session_id,
+                participant_id: pid,
+            }),
+        )
+        .unwrap();
+        req(
+            &operator,
+            ClientRequest::Access(AccessRequest::SetSessionRole {
+                session_id,
+                participant_id: pid,
+                role,
+            }),
+        )
+        .unwrap();
+    }
+
+    // Non-operator (even project owner) is denied workspace-scope merges.
+    assert_eq!(
+        req(
+            &owner,
+            ClientRequest::Supervisor(SupervisorRequest::AllowExtraCommand {
+                scope: ws_scope,
+                expected_version: 6,
+                command: "yq".to_owned(),
+            }),
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::AuthorizationDenied
+    );
+    // Project participant is denied project-scope merges.
+    assert_eq!(
+        req(
+            &participant,
+            ClientRequest::Supervisor(SupervisorRequest::AllowExtraCommand {
+                scope: proj_scope,
+                expected_version: 0,
+                command: "jq".to_owned(),
+            }),
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::AuthorizationDenied
+    );
+    // Project owner succeeds on project-scope merge.
+    let ServerResponse::Supervisor(SupervisorResponse::Policy {
+        version, policy, ..
+    }) = req(
+        &owner,
+        ClientRequest::Supervisor(SupervisorRequest::AllowExtraCommand {
+            scope: proj_scope,
+            expected_version: 0,
+            command: "jq".to_owned(),
+        }),
+    )
+    .unwrap()
+    else {
+        panic!("expected Policy");
+    };
+    assert_eq!(version, 1);
+    assert_eq!(policy.afk.extra_read_only_commands, vec!["jq".to_owned()]);
+}

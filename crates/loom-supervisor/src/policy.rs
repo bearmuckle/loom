@@ -23,6 +23,12 @@ pub const MAX_EXTRA_READ_ONLY_TOOLS: usize = 64;
 /// Maximum UTF-8 bytes allowed per extra read-only tool name.
 pub const MAX_TOOL_NAME_BYTES: usize = 128;
 
+/// Maximum number of extra safe-shell command names a policy may allowlist.
+pub const MAX_EXTRA_READ_ONLY_COMMANDS: usize = 64;
+
+/// Maximum UTF-8 bytes allowed per extra safe-shell command name.
+pub const MAX_COMMAND_NAME_BYTES: usize = 128;
+
 /// Default delay (seconds) before AFK mode rejects a non-read-only approval.
 pub const DEFAULT_AFK_DENY_AFTER_SECS: u64 = 300;
 
@@ -167,9 +173,17 @@ pub struct AfkPolicy {
     /// Additional tool names explicitly allowlisted as read-only.
     ///
     /// Never includes `run_command` or shell binaries: `run_command` is always
-    /// evaluated strictly through [`loom_core::ReadOnlyCommandPolicy`].
+    /// evaluated strictly through [`loom_core::ReadOnlyCommandPolicy`] and
+    /// `extra_read_only_commands`.
     #[serde(default)]
     pub extra_read_only_tools: Vec<String>,
+    /// Additional safe-shell program names explicitly allowlisted for
+    /// `run_command` under conservative argument rules (help/version flags and
+    /// safe operands only). Never widens built-in `ReadOnlyCommandPolicy`
+    /// programs such as `git`, and rejects forbidden shells, interpreters,
+    /// mutators, and network/write-capable binaries.
+    #[serde(default)]
+    pub extra_read_only_commands: Vec<String>,
 }
 
 impl Default for AfkPolicy {
@@ -181,6 +195,7 @@ impl Default for AfkPolicy {
             deny_after_secs: DEFAULT_AFK_DENY_AFTER_SECS,
             carry_on_message: DEFAULT_CARRY_ON_MESSAGE.to_owned(),
             extra_read_only_tools: Vec::new(),
+            extra_read_only_commands: Vec::new(),
         }
     }
 }
@@ -313,21 +328,16 @@ impl SupervisorPolicy {
             )));
         }
         for tool in &self.afk.extra_read_only_tools {
-            let trimmed = tool.trim();
-            if trimmed.is_empty()
-                || trimmed.len() > MAX_TOOL_NAME_BYTES
-                || trimmed.chars().any(char::is_control)
-            {
-                return Err(LoomError::invalid_request(format!(
-                    "invalid extra read-only tool name '{tool}'"
-                )));
-            }
-            if crate::classify::is_forbidden_blanket_read_only_tool(trimmed) {
-                return Err(LoomError::invalid_request(format!(
-                    "tool '{trimmed}' cannot be added to extra_read_only_tools; shell commands \
-                     are evaluated strictly by the read-only command allowlist"
-                )));
-            }
+            validate_extra_read_only_tool(tool)?;
+        }
+        if self.afk.extra_read_only_commands.len() > MAX_EXTRA_READ_ONLY_COMMANDS {
+            return Err(LoomError::invalid_request(format!(
+                "afk.extra_read_only_commands may contain at most {MAX_EXTRA_READ_ONLY_COMMANDS} \
+                 entries"
+            )));
+        }
+        for command in &self.afk.extra_read_only_commands {
+            validate_extra_read_only_command(command)?;
         }
         if self.hung_watch.threshold_secs == 0 {
             return Err(LoomError::invalid_request(
@@ -342,22 +352,178 @@ impl SupervisorPolicy {
         Ok(())
     }
 
-    /// Returns a normalized copy with trimmed strings and deduplicated tool names.
+    /// Returns a normalized copy with trimmed strings and deduplicated tool and
+    /// command names.
     pub fn normalized(&self) -> Result<Self> {
         self.validate()?;
         let mut normalized = self.clone();
         normalized.schema_version = CURRENT_POLICY_SCHEMA_VERSION;
         normalized.afk.carry_on_message = normalized.afk.carry_on_message.trim().to_owned();
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen_tools = std::collections::BTreeSet::new();
         normalized.afk.extra_read_only_tools = normalized
             .afk
             .extra_read_only_tools
             .iter()
             .map(|name| name.trim().to_owned())
-            .filter(|name| seen.insert(name.clone()))
+            .filter(|name| seen_tools.insert(name.clone()))
+            .collect();
+        let mut seen_commands = std::collections::BTreeSet::new();
+        normalized.afk.extra_read_only_commands = normalized
+            .afk
+            .extra_read_only_commands
+            .iter()
+            .map(|name| name.trim().to_owned())
+            .filter(|name| seen_commands.insert(name.clone()))
             .collect();
         Ok(normalized)
     }
+
+    /// Adds `tool` to `afk.extra_read_only_tools` after validation and
+    /// normalization. Adding an existing entry is idempotent.
+    pub fn allow_extra_read_only_tool(&mut self, tool: &str) -> Result<()> {
+        let trimmed = validate_extra_read_only_tool(tool)?;
+        let mut next = self.normalized()?;
+        if !next
+            .afk
+            .extra_read_only_tools
+            .iter()
+            .any(|existing| existing == trimmed)
+        {
+            if next.afk.extra_read_only_tools.len() >= MAX_EXTRA_READ_ONLY_TOOLS {
+                return Err(LoomError::invalid_request(format!(
+                    "afk.extra_read_only_tools may contain at most {MAX_EXTRA_READ_ONLY_TOOLS} \
+                     entries"
+                )));
+            }
+            next.afk.extra_read_only_tools.push(trimmed.to_owned());
+        }
+        *self = next.normalized()?;
+        Ok(())
+    }
+
+    /// Removes `tool` from `afk.extra_read_only_tools`. Removing an absent name
+    /// is idempotent success.
+    pub fn remove_extra_read_only_tool(&mut self, tool: &str) -> Result<()> {
+        if tool.chars().any(char::is_control) {
+            return Err(LoomError::invalid_request(format!(
+                "invalid extra read-only tool name '{tool}'"
+            )));
+        }
+        let trimmed = tool.trim();
+        if trimmed.is_empty() || trimmed.len() > MAX_TOOL_NAME_BYTES {
+            return Err(LoomError::invalid_request(format!(
+                "invalid extra read-only tool name '{tool}'"
+            )));
+        }
+        let mut next = self.normalized()?;
+        next.afk
+            .extra_read_only_tools
+            .retain(|existing| existing != trimmed);
+        *self = next;
+        Ok(())
+    }
+
+    /// Adds `command` to `afk.extra_read_only_commands` after validation and
+    /// normalization. Adding an existing entry is idempotent.
+    pub fn allow_extra_read_only_command(&mut self, command: &str) -> Result<()> {
+        let trimmed = validate_extra_read_only_command(command)?;
+        let mut next = self.normalized()?;
+        if !next
+            .afk
+            .extra_read_only_commands
+            .iter()
+            .any(|existing| existing == trimmed)
+        {
+            if next.afk.extra_read_only_commands.len() >= MAX_EXTRA_READ_ONLY_COMMANDS {
+                return Err(LoomError::invalid_request(format!(
+                    "afk.extra_read_only_commands may contain at most \
+                     {MAX_EXTRA_READ_ONLY_COMMANDS} entries"
+                )));
+            }
+            next.afk.extra_read_only_commands.push(trimmed.to_owned());
+        }
+        *self = next.normalized()?;
+        Ok(())
+    }
+
+    /// Removes `command` from `afk.extra_read_only_commands`. Removing an absent
+    /// name is idempotent success.
+    pub fn remove_extra_read_only_command(&mut self, command: &str) -> Result<()> {
+        if command.chars().any(char::is_control) {
+            return Err(LoomError::invalid_request(format!(
+                "invalid extra read-only command name '{command}'"
+            )));
+        }
+        let trimmed = command.trim();
+        if trimmed.is_empty() || trimmed.len() > MAX_COMMAND_NAME_BYTES {
+            return Err(LoomError::invalid_request(format!(
+                "invalid extra read-only command name '{command}'"
+            )));
+        }
+        let mut next = self.normalized()?;
+        next.afk
+            .extra_read_only_commands
+            .retain(|existing| existing != trimmed);
+        *self = next;
+        Ok(())
+    }
+}
+
+/// Validates a single `afk.extra_read_only_tools` entry and returns its trimmed
+/// name.
+pub fn validate_extra_read_only_tool(tool: &str) -> Result<&str> {
+    if tool.chars().any(char::is_control) {
+        return Err(LoomError::invalid_request(format!(
+            "invalid extra read-only tool name '{tool}'"
+        )));
+    }
+    let trimmed = tool.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_TOOL_NAME_BYTES {
+        return Err(LoomError::invalid_request(format!(
+            "invalid extra read-only tool name '{tool}'"
+        )));
+    }
+    if crate::classify::is_forbidden_blanket_read_only_tool(trimmed) {
+        return Err(LoomError::invalid_request(format!(
+            "tool '{trimmed}' cannot be added to extra_read_only_tools; shell commands and \
+             mutating tools are never blanket-allowlisted"
+        )));
+    }
+    Ok(trimmed)
+}
+
+/// Validates a single `afk.extra_read_only_commands` entry and returns its
+/// trimmed bare program name.
+pub fn validate_extra_read_only_command(command: &str) -> Result<&str> {
+    if command.chars().any(char::is_control) {
+        return Err(LoomError::invalid_request(format!(
+            "invalid extra read-only command name '{command}'; must be a bare program name \
+             matching [A-Za-z0-9][A-Za-z0-9._+-]*"
+        )));
+    }
+    let trimmed = command.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_COMMAND_NAME_BYTES
+        || !crate::classify::is_valid_extra_command_name(trimmed)
+    {
+        return Err(LoomError::invalid_request(format!(
+            "invalid extra read-only command name '{command}'; must be a bare program name \
+             matching [A-Za-z0-9][A-Za-z0-9._+-]*"
+        )));
+    }
+    if crate::classify::is_forbidden_extra_command(trimmed) {
+        return Err(LoomError::invalid_request(format!(
+            "command '{trimmed}' cannot be added to extra_read_only_commands; it is on the \
+             forbidden list"
+        )));
+    }
+    if loom_core::ReadOnlyCommandPolicy::is_builtin_program(trimmed) {
+        return Err(LoomError::invalid_request(format!(
+            "command '{trimmed}' cannot be added to extra_read_only_commands; it is already \
+             evaluated by the built-in read-only command allowlist"
+        )));
+    }
+    Ok(trimmed)
 }
 
 /// A persisted supervisor policy row paired with its optimistic concurrency version.

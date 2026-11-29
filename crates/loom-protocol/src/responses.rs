@@ -496,6 +496,8 @@ pub enum SupervisorResponse {
         policy: SupervisorPolicy,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         updated_at: Option<Timestamp>,
+        #[serde(default)]
+        catalog: Box<SupervisorAllowlistCatalog>,
     },
 
     /// Journaled supervisor decisions and projected proposals.

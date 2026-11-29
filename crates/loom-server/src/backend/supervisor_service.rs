@@ -98,4 +98,46 @@ impl SupervisorService {
         self.policy_changed.notify_waiters();
         Ok(stored)
     }
+
+    /// Atomically merges an incremental policy mutation against the currently
+    /// stored policy (or [`SupervisorPolicy::default`] when none is stored yet)
+    /// under optimistic concurrency without replacing unrelated fields.
+    pub(crate) fn update_policy(
+        &self,
+        persistence: Option<&Arc<dyn Persistence>>,
+        scope: SupervisorScope,
+        expected_version: u64,
+        mutate: impl FnOnce(&mut SupervisorPolicy) -> Result<()>,
+    ) -> Result<StoredSupervisorPolicy> {
+        let now = Timestamp::now();
+        let mut guard = self.policies.lock().unwrap_or_else(PoisonError::into_inner);
+        let current_version = guard.get(&scope).map_or(0, |row| row.version);
+        if current_version != expected_version {
+            return Err(LoomError::conflict(format!(
+                "supervisor policy version conflict for {scope}: expected {expected_version}, \
+                 current version is {current_version}"
+            )));
+        }
+        let mut policy = guard
+            .get(&scope)
+            .map(|row| row.policy.clone())
+            .unwrap_or_default();
+        mutate(&mut policy)?;
+        let normalized = policy.normalized()?;
+        let stored = if let Some(persistence) = persistence {
+            persistence.save_supervisor_policy(scope, expected_version, &normalized, now)?
+        } else {
+            StoredSupervisorPolicy {
+                scope,
+                version: current_version.saturating_add(1),
+                policy: normalized,
+                updated_at: now,
+            }
+        };
+        guard.insert(scope, stored.clone());
+        self.has_policies.store(true, Ordering::SeqCst);
+        drop(guard);
+        self.policy_changed.notify_waiters();
+        Ok(stored)
+    }
 }

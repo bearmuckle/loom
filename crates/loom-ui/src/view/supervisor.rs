@@ -2,7 +2,8 @@
 //! and bot-mode surface.
 
 use loom_core::{
-    AgentSessionSnapshot, EventSequence, ProjectId, SupervisorProposalId, Timestamp, WorkspaceId,
+    AgentSessionSnapshot, ErrorCode, EventSequence, ProjectId, SupervisorProposalId, Timestamp,
+    WorkspaceId,
 };
 use loom_protocol::{
     ActivityDetail, ClientRequest, EventsRequest, EventsResponse, ServerResponse, SupervisorAction,
@@ -12,6 +13,9 @@ use loom_protocol::{
 use crate::state::SupervisorScopeChoice;
 
 use super::*;
+
+const MAX_UI_EXTRA_ALLOWLIST_ENTRIES: usize = 64;
+const MAX_UI_ALLOWLIST_NAME_BYTES: usize = 128;
 
 /// Human-readable summary text for a [`SupervisorAction`], shared between the
 /// bot-mode main view and the inspector Supervisor tab.
@@ -28,7 +32,130 @@ pub(crate) fn supervisor_action_summary(action: &SupervisorAction) -> String {
     }
 }
 
+fn is_valid_extra_command_name_client(command: &str) -> bool {
+    let mut chars = command.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphanumeric() {
+        return false;
+    }
+    chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '+' | '-'))
+}
+
 impl LoomView {
+    pub(crate) fn supervisor_inputs(
+        &self,
+        surface: SupervisorSettingsSurface,
+    ) -> &SupervisorPolicyInputs {
+        match surface {
+            SupervisorSettingsSurface::Settings => &self.supervisor_settings_inputs,
+            SupervisorSettingsSurface::BotMode => &self.bot_mode_policy_inputs,
+        }
+    }
+
+    fn supervisor_inputs_mut(
+        &mut self,
+        surface: SupervisorSettingsSurface,
+    ) -> &mut SupervisorPolicyInputs {
+        match surface {
+            SupervisorSettingsSurface::Settings => &mut self.supervisor_settings_inputs,
+            SupervisorSettingsSurface::BotMode => &mut self.bot_mode_policy_inputs,
+        }
+    }
+
+    /// Lazily creates and synchronizes the text inputs for carry-on message and
+    /// allowlist editing on the active Supervisor surface.
+    pub(crate) fn sync_supervisor_policy_inputs(
+        &mut self,
+        surface: SupervisorSettingsSurface,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let policy_carry_on = self.supervisor.policy.afk.carry_on_message.clone();
+        let needs_carry_on = self.supervisor_inputs(surface).carry_on_message.is_none();
+        if needs_carry_on {
+            let initial = policy_carry_on.clone();
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(initial)
+                    .placeholder("Message sent when AFK rejects a write approval")
+            });
+            self.input_subscriptions.push(cx.subscribe(
+                &input,
+                move |view, state, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let next = state.read(cx).value().to_string();
+                        view.supervisor.policy.afk.carry_on_message = next.clone();
+                        view.supervisor_inputs_mut(surface).synced_carry_on = Some(next);
+                        cx.notify();
+                    }
+                },
+            ));
+            let inputs = self.supervisor_inputs_mut(surface);
+            inputs.carry_on_message = Some(input);
+            inputs.synced_carry_on = Some(policy_carry_on.clone());
+        } else if self.supervisor_inputs(surface).synced_carry_on.as_deref()
+            != Some(policy_carry_on.as_str())
+        {
+            if let Some(input) = self.supervisor_inputs(surface).carry_on_message.clone() {
+                input.update(cx, |state, cx| {
+                    state.set_value(policy_carry_on.clone(), window, cx);
+                });
+            }
+            self.supervisor_inputs_mut(surface).synced_carry_on = Some(policy_carry_on);
+        }
+
+        if self.supervisor_inputs(surface).extra_tool.is_none() {
+            let input =
+                cx.new(|cx| InputState::new(window, cx).placeholder("Add read-only tool name…"));
+            self.input_subscriptions.push(cx.subscribe(
+                &input,
+                move |view, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        view.add_supervisor_extra_tool(surface, cx);
+                    }
+                },
+            ));
+            self.supervisor_inputs_mut(surface).extra_tool = Some(input);
+        } else if self.supervisor_inputs(surface).pending_clear_tool {
+            self.supervisor_inputs_mut(surface).pending_clear_tool = false;
+            if let Some(input) = self.supervisor_inputs(surface).extra_tool.clone() {
+                input.update(cx, |state, cx| state.set_value("", window, cx));
+            }
+        }
+
+        if self.supervisor_inputs(surface).extra_command.is_none() {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Add safe-shell program (e.g. jq)…")
+            });
+            self.input_subscriptions.push(cx.subscribe(
+                &input,
+                move |view, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        view.add_supervisor_extra_command(surface, cx);
+                    }
+                },
+            ));
+            self.supervisor_inputs_mut(surface).extra_command = Some(input);
+        } else if self.supervisor_inputs(surface).pending_clear_command {
+            self.supervisor_inputs_mut(surface).pending_clear_command = false;
+            if let Some(input) = self.supervisor_inputs(surface).extra_command.clone() {
+                input.update(cx, |state, cx| state.set_value("", window, cx));
+            }
+        }
+    }
+
+    /// Drops a surface's supervisor text inputs when that surface is not shown.
+    pub(crate) fn clear_supervisor_policy_inputs(&mut self, surface: SupervisorSettingsSurface) {
+        *self.supervisor_inputs_mut(surface) = SupervisorPolicyInputs::default();
+    }
+
+    fn invalidate_carry_on_sync(&mut self) {
+        self.supervisor_settings_inputs.synced_carry_on = None;
+        self.bot_mode_policy_inputs.synced_carry_on = None;
+    }
+
     /// Whether any supervisor view (the bot-mode main surface or the inspector
     /// Supervisor tab) is currently visible and should receive live updates.
     pub(crate) fn supervisor_surface_visible(&self) -> bool {
@@ -90,6 +217,7 @@ impl LoomView {
         self.persist_ui_preferences();
         self.navigate_to_session(session, cx);
     }
+
     /// Resolves the [`SupervisorScope`] currently targeted by the Supervisor
     /// settings section.
     pub(crate) fn active_supervisor_scope(&self) -> SupervisorScope {
@@ -116,6 +244,7 @@ impl LoomView {
     ) {
         if self.supervisor.scope_choice != choice {
             self.supervisor.scope_choice = choice;
+            self.supervisor.allowlist_error = None;
             self.refresh_supervisor_policy(cx);
         }
         cx.notify();
@@ -124,12 +253,23 @@ impl LoomView {
     /// Loads the stored (or dormant default) supervisor policy for the selected
     /// workspace or project scope.
     pub(crate) fn refresh_supervisor_policy(&mut self, cx: &mut Context<Self>) {
+        self.refresh_supervisor_policy_inner(true, cx);
+    }
+
+    fn refresh_supervisor_policy_inner(
+        &mut self,
+        clear_allowlist_error: bool,
+        cx: &mut Context<Self>,
+    ) {
         if !self.is_connected() {
             return;
         }
         let scope = self.active_supervisor_scope();
         self.supervisor.loading_policy = true;
         self.supervisor.error = None;
+        if clear_allowlist_error {
+            self.supervisor.allowlist_error = None;
+        }
         self.dispatch(
             cx,
             ClientRequest::Supervisor(SupervisorRequest::GetPolicy { scope }),
@@ -141,11 +281,18 @@ impl LoomView {
                         version,
                         stored,
                         policy,
+                        catalog,
                         ..
                     })) => {
                         if view.active_supervisor_scope() == returned_scope {
-                            view.supervisor
-                                .apply_policy(returned_scope, version, stored, policy);
+                            view.supervisor.apply_policy(
+                                returned_scope,
+                                version,
+                                stored,
+                                policy,
+                                *catalog,
+                            );
+                            view.invalidate_carry_on_sync();
                         }
                     }
                     Err(error) => {
@@ -162,8 +309,16 @@ impl LoomView {
         cx.notify();
     }
 
-    /// Persists the current in-memory policy edits with optimistic concurrency.
-    pub(crate) fn save_supervisor_policy(&mut self, cx: &mut Context<Self>) {
+    /// Persists policy edits from `surface` (syncing its carry-on message input
+    /// first) with optimistic concurrency.
+    pub(crate) fn save_supervisor_policy_from(
+        &mut self,
+        surface: SupervisorSettingsSurface,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(input) = self.supervisor_inputs(surface).carry_on_message.clone() {
+            self.supervisor.policy.afk.carry_on_message = input.read(cx).value().to_string();
+        }
         if !self.is_connected() || self.supervisor.saving_policy {
             return;
         }
@@ -191,10 +346,18 @@ impl LoomView {
                         version,
                         stored,
                         policy,
+                        catalog,
                         ..
                     })) => {
-                        view.supervisor
-                            .apply_policy(returned_scope, version, stored, policy);
+                        view.supervisor.apply_policy(
+                            returned_scope,
+                            version,
+                            stored,
+                            policy,
+                            *catalog,
+                        );
+                        view.supervisor.allowlist_error = None;
+                        view.invalidate_carry_on_sync();
                         view.record_status(format!(
                             "Saved supervisor policy (v{version}) for {returned_scope}"
                         ));
@@ -212,6 +375,419 @@ impl LoomView {
             },
         );
         cx.notify();
+    }
+
+    /// Validates and merges one extra read-only tool via the server-side merge
+    /// API (`SupervisorRequest::AllowExtraTool`).
+    pub(crate) fn add_supervisor_extra_tool(
+        &mut self,
+        surface: SupervisorSettingsSurface,
+        cx: &mut Context<Self>,
+    ) {
+        let raw = self
+            .supervisor_inputs(surface)
+            .extra_tool
+            .as_ref()
+            .map(|input| input.read(cx).value().to_string())
+            .unwrap_or_default();
+        let trimmed = raw.trim().to_owned();
+        if let Err(message) = self.validate_extra_tool_client(&trimmed) {
+            self.supervisor.allowlist_error = Some(message);
+            cx.notify();
+            return;
+        }
+        if !self.is_connected() {
+            self.supervisor.allowlist_error =
+                Some("Connect to a worker before updating allowlists.".to_owned());
+            cx.notify();
+            return;
+        }
+        if self.supervisor.updating_allowlist {
+            return;
+        }
+        let scope = self.active_supervisor_scope();
+        let expected_version = if self.supervisor.scope == Some(scope) {
+            self.supervisor.version
+        } else {
+            0
+        };
+        self.supervisor.updating_allowlist = true;
+        self.supervisor.allowlist_error = None;
+        let tool_for_status = trimmed.clone();
+        self.dispatch(
+            cx,
+            ClientRequest::Supervisor(SupervisorRequest::AllowExtraTool {
+                scope,
+                expected_version,
+                tool: trimmed,
+            }),
+            move |view, response, cx| {
+                view.supervisor.updating_allowlist = false;
+                match response.result {
+                    Ok(ServerResponse::Supervisor(SupervisorResponse::Policy {
+                        scope: returned_scope,
+                        version,
+                        stored,
+                        policy,
+                        catalog,
+                        ..
+                    })) => {
+                        view.supervisor.apply_policy(
+                            returned_scope,
+                            version,
+                            stored,
+                            policy,
+                            *catalog,
+                        );
+                        view.supervisor.allowlist_error = None;
+                        view.supervisor_inputs_mut(surface).pending_clear_tool = true;
+                        view.invalidate_carry_on_sync();
+                        view.record_status(format!(
+                            "Added extra read-only tool '{tool_for_status}' (v{version})"
+                        ));
+                    }
+                    Err(error) => {
+                        let is_conflict = error.code == ErrorCode::Conflict;
+                        view.supervisor.allowlist_error = Some(error.message.clone());
+                        view.record_backend_error("add extra read-only tool", error);
+                        if is_conflict {
+                            view.refresh_supervisor_policy_inner(false, cx);
+                        }
+                    }
+                    Ok(other) => view.record_backend_error(
+                        "add extra read-only tool",
+                        unexpected_response("supervisor policy", other),
+                    ),
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    /// Removes one extra read-only tool via the server-side merge API
+    /// (`SupervisorRequest::RemoveExtraTool`).
+    pub(crate) fn remove_supervisor_extra_tool(&mut self, tool: String, cx: &mut Context<Self>) {
+        if !self.is_connected() {
+            self.supervisor.allowlist_error =
+                Some("Connect to a worker before updating allowlists.".to_owned());
+            cx.notify();
+            return;
+        }
+        if self.supervisor.updating_allowlist {
+            return;
+        }
+        let scope = self.active_supervisor_scope();
+        let expected_version = if self.supervisor.scope == Some(scope) {
+            self.supervisor.version
+        } else {
+            0
+        };
+        self.supervisor.updating_allowlist = true;
+        self.supervisor.allowlist_error = None;
+        let tool_for_status = tool.clone();
+        self.dispatch(
+            cx,
+            ClientRequest::Supervisor(SupervisorRequest::RemoveExtraTool {
+                scope,
+                expected_version,
+                tool,
+            }),
+            move |view, response, cx| {
+                view.supervisor.updating_allowlist = false;
+                match response.result {
+                    Ok(ServerResponse::Supervisor(SupervisorResponse::Policy {
+                        scope: returned_scope,
+                        version,
+                        stored,
+                        policy,
+                        catalog,
+                        ..
+                    })) => {
+                        view.supervisor.apply_policy(
+                            returned_scope,
+                            version,
+                            stored,
+                            policy,
+                            *catalog,
+                        );
+                        view.supervisor.allowlist_error = None;
+                        view.invalidate_carry_on_sync();
+                        view.record_status(format!(
+                            "Removed extra read-only tool '{tool_for_status}' (v{version})"
+                        ));
+                    }
+                    Err(error) => {
+                        let is_conflict = error.code == ErrorCode::Conflict;
+                        view.supervisor.allowlist_error = Some(error.message.clone());
+                        view.record_backend_error("remove extra read-only tool", error);
+                        if is_conflict {
+                            view.refresh_supervisor_policy_inner(false, cx);
+                        }
+                    }
+                    Ok(other) => view.record_backend_error(
+                        "remove extra read-only tool",
+                        unexpected_response("supervisor policy", other),
+                    ),
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    /// Validates and merges one extra safe-shell program via the server-side
+    /// merge API (`SupervisorRequest::AllowExtraCommand`).
+    pub(crate) fn add_supervisor_extra_command(
+        &mut self,
+        surface: SupervisorSettingsSurface,
+        cx: &mut Context<Self>,
+    ) {
+        let raw = self
+            .supervisor_inputs(surface)
+            .extra_command
+            .as_ref()
+            .map(|input| input.read(cx).value().to_string())
+            .unwrap_or_default();
+        let trimmed = raw.trim().to_owned();
+        if let Err(message) = self.validate_extra_command_client(&trimmed) {
+            self.supervisor.allowlist_error = Some(message);
+            cx.notify();
+            return;
+        }
+        if !self.is_connected() {
+            self.supervisor.allowlist_error =
+                Some("Connect to a worker before updating allowlists.".to_owned());
+            cx.notify();
+            return;
+        }
+        if self.supervisor.updating_allowlist {
+            return;
+        }
+        let scope = self.active_supervisor_scope();
+        let expected_version = if self.supervisor.scope == Some(scope) {
+            self.supervisor.version
+        } else {
+            0
+        };
+        self.supervisor.updating_allowlist = true;
+        self.supervisor.allowlist_error = None;
+        let cmd_for_status = trimmed.clone();
+        self.dispatch(
+            cx,
+            ClientRequest::Supervisor(SupervisorRequest::AllowExtraCommand {
+                scope,
+                expected_version,
+                command: trimmed,
+            }),
+            move |view, response, cx| {
+                view.supervisor.updating_allowlist = false;
+                match response.result {
+                    Ok(ServerResponse::Supervisor(SupervisorResponse::Policy {
+                        scope: returned_scope,
+                        version,
+                        stored,
+                        policy,
+                        catalog,
+                        ..
+                    })) => {
+                        view.supervisor.apply_policy(
+                            returned_scope,
+                            version,
+                            stored,
+                            policy,
+                            *catalog,
+                        );
+                        view.supervisor.allowlist_error = None;
+                        view.supervisor_inputs_mut(surface).pending_clear_command = true;
+                        view.invalidate_carry_on_sync();
+                        view.record_status(format!(
+                            "Added extra safe-shell program '{cmd_for_status}' (v{version})"
+                        ));
+                    }
+                    Err(error) => {
+                        let is_conflict = error.code == ErrorCode::Conflict;
+                        view.supervisor.allowlist_error = Some(error.message.clone());
+                        view.record_backend_error("add extra safe-shell program", error);
+                        if is_conflict {
+                            view.refresh_supervisor_policy_inner(false, cx);
+                        }
+                    }
+                    Ok(other) => view.record_backend_error(
+                        "add extra safe-shell program",
+                        unexpected_response("supervisor policy", other),
+                    ),
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    /// Removes one extra safe-shell program via the server-side merge API
+    /// (`SupervisorRequest::RemoveExtraCommand`).
+    pub(crate) fn remove_supervisor_extra_command(
+        &mut self,
+        command: String,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_connected() {
+            self.supervisor.allowlist_error =
+                Some("Connect to a worker before updating allowlists.".to_owned());
+            cx.notify();
+            return;
+        }
+        if self.supervisor.updating_allowlist {
+            return;
+        }
+        let scope = self.active_supervisor_scope();
+        let expected_version = if self.supervisor.scope == Some(scope) {
+            self.supervisor.version
+        } else {
+            0
+        };
+        self.supervisor.updating_allowlist = true;
+        self.supervisor.allowlist_error = None;
+        let cmd_for_status = command.clone();
+        self.dispatch(
+            cx,
+            ClientRequest::Supervisor(SupervisorRequest::RemoveExtraCommand {
+                scope,
+                expected_version,
+                command,
+            }),
+            move |view, response, cx| {
+                view.supervisor.updating_allowlist = false;
+                match response.result {
+                    Ok(ServerResponse::Supervisor(SupervisorResponse::Policy {
+                        scope: returned_scope,
+                        version,
+                        stored,
+                        policy,
+                        catalog,
+                        ..
+                    })) => {
+                        view.supervisor.apply_policy(
+                            returned_scope,
+                            version,
+                            stored,
+                            policy,
+                            *catalog,
+                        );
+                        view.supervisor.allowlist_error = None;
+                        view.invalidate_carry_on_sync();
+                        view.record_status(format!(
+                            "Removed extra safe-shell program '{cmd_for_status}' (v{version})"
+                        ));
+                    }
+                    Err(error) => {
+                        let is_conflict = error.code == ErrorCode::Conflict;
+                        view.supervisor.allowlist_error = Some(error.message.clone());
+                        view.record_backend_error("remove extra safe-shell program", error);
+                        if is_conflict {
+                            view.refresh_supervisor_policy_inner(false, cx);
+                        }
+                    }
+                    Ok(other) => view.record_backend_error(
+                        "remove extra safe-shell program",
+                        unexpected_response("supervisor policy", other),
+                    ),
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    fn validate_extra_tool_client(&self, trimmed: &str) -> Result<(), String> {
+        if trimmed.is_empty() {
+            return Err("Enter a tool name to add.".to_owned());
+        }
+        if trimmed.len() > MAX_UI_ALLOWLIST_NAME_BYTES || trimmed.chars().any(char::is_control) {
+            return Err(format!("Invalid extra read-only tool name '{trimmed}'."));
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if self
+            .supervisor
+            .catalog
+            .forbidden_tools
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&lower))
+        {
+            return Err(format!(
+                "Tool '{trimmed}' cannot be added to extra_read_only_tools; it is never allowed."
+            ));
+        }
+        let already_present = self
+            .supervisor
+            .policy
+            .afk
+            .extra_read_only_tools
+            .iter()
+            .any(|existing| existing == trimmed);
+        if !already_present
+            && self.supervisor.policy.afk.extra_read_only_tools.len()
+                >= MAX_UI_EXTRA_ALLOWLIST_ENTRIES
+        {
+            return Err(format!(
+                "Extra read-only tools may contain at most {MAX_UI_EXTRA_ALLOWLIST_ENTRIES} entries."
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_extra_command_client(&self, trimmed: &str) -> Result<(), String> {
+        if trimmed.is_empty() {
+            return Err("Enter a safe-shell program name to add.".to_owned());
+        }
+        if trimmed.len() > MAX_UI_ALLOWLIST_NAME_BYTES
+            || trimmed.chars().any(char::is_control)
+            || !is_valid_extra_command_name_client(trimmed)
+        {
+            return Err(format!(
+                "Invalid extra safe-shell program name '{trimmed}'; use a bare program name \
+                 without paths or shell metacharacters."
+            ));
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+        if self
+            .supervisor
+            .catalog
+            .forbidden_commands
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&lower) || name.eq_ignore_ascii_case(stem))
+        {
+            return Err(format!(
+                "Command '{trimmed}' cannot be added to extra_read_only_commands; it is never \
+                 allowed."
+            ));
+        }
+        if self
+            .supervisor
+            .catalog
+            .builtin_read_only_commands
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&lower) || name.eq_ignore_ascii_case(stem))
+        {
+            return Err(format!(
+                "Command '{trimmed}' is already in the built-in safe-shell allowlist and cannot \
+                 be widened."
+            ));
+        }
+        let already_present = self
+            .supervisor
+            .policy
+            .afk
+            .extra_read_only_commands
+            .iter()
+            .any(|existing| existing == trimmed);
+        if !already_present
+            && self.supervisor.policy.afk.extra_read_only_commands.len()
+                >= MAX_UI_EXTRA_ALLOWLIST_ENTRIES
+        {
+            return Err(format!(
+                "Extra safe-shell programs may contain at most {MAX_UI_EXTRA_ALLOWLIST_ENTRIES} \
+                 entries."
+            ));
+        }
+        Ok(())
     }
 
     /// Queries the workspace event journal for supervisor decisions and

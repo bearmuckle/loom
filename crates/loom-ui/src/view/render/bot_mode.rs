@@ -183,7 +183,12 @@ impl LoomView {
             .child(self.render_bot_mode_away_overview(connected, cx))
             .child(self.render_bot_mode_proposals(connected, cx))
             .child(self.render_bot_mode_quick_settings(connected, phone, cx))
-            .child(self.render_bot_mode_decisions());
+            .child(self.render_bot_mode_decisions())
+            .child(self.render_supervisor_allowlists_section(
+                SupervisorSettingsSurface::BotMode,
+                connected,
+                cx,
+            ));
 
         let scroll_area = div()
             .relative()
@@ -775,7 +780,8 @@ impl LoomView {
                             ),
                         false,
                         phone,
-                    )),
+                    ))
+                    .child(self.render_supervisor_carry_on_row(SupervisorSettingsSurface::BotMode)),
             )
             .child(
                 div()
@@ -807,9 +813,416 @@ impl LoomView {
                             .accessibility_label("Save supervisor policy")
                             .disabled(!connected || busy)
                             .on_click(cx.listener(|view, _, _, cx| {
-                                view.save_supervisor_policy(cx);
+                                view.save_supervisor_policy_from(
+                                    SupervisorSettingsSurface::BotMode,
+                                    cx,
+                                );
                             })),
                     ),
+            )
+    }
+
+    /// Renders the editable Carry-on message row inside either Settings ->
+    /// Supervisor or bot-mode quick settings.
+    pub(super) fn render_supervisor_carry_on_row(
+        &self,
+        surface: SupervisorSettingsSurface,
+    ) -> impl IntoElement {
+        let prefix = match surface {
+            SupervisorSettingsSurface::Settings => "supervisor",
+            SupervisorSettingsSurface::BotMode => "bot-mode",
+        };
+        let input_id = format!("{prefix}-carry-on-message-input");
+        let input = self.supervisor_inputs(surface).carry_on_message.as_ref();
+        div()
+            .w_full()
+            .px_4()
+            .py_3()
+            .border_t_1()
+            .border_color(rgb(0x293244))
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(0xf3f4f6))
+                            .child("Carry-on message"),
+                    )
+                    .child(div().text_xs().text_color(rgb(0x8f98a6)).child(
+                        "Message attached when AFK mode rejects a non-read-only approval after \
+                         timeout",
+                    )),
+            )
+            .when_some(input, |el, input| {
+                el.child(focusable_input(
+                    input,
+                    KitInput::new(input)
+                        .id(input_id)
+                        .aria_label("Carry-on message")
+                        .small(),
+                ))
+            })
+    }
+
+    /// Renders the Allowlists section (read-only built-in and never-allowed
+    /// catalogs plus server-merged extra read-only tools and extra safe-shell
+    /// programs) for either Settings -> Supervisor or bot-mode quick settings.
+    pub(super) fn render_supervisor_allowlists_section(
+        &self,
+        surface: SupervisorSettingsSurface,
+        connected: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let prefix = match surface {
+            SupervisorSettingsSurface::Settings => "supervisor",
+            SupervisorSettingsSurface::BotMode => "bot-mode",
+        };
+        let busy = self.supervisor.loading_policy || self.supervisor.updating_allowlist;
+        let catalog = &self.supervisor.catalog;
+        let extra_tools = &self.supervisor.policy.afk.extra_read_only_tools;
+        let extra_commands = &self.supervisor.policy.afk.extra_read_only_commands;
+        let tool_input = self.supervisor_inputs(surface).extra_tool.as_ref();
+        let cmd_input = self.supervisor_inputs(surface).extra_command.as_ref();
+
+        let render_readonly_catalog_group =
+            |id: String, title: &'static str, items: &[String], tone_danger: bool| {
+                let joined = items.join(", ");
+                let (box_bg, box_border, box_text) = if tone_danger {
+                    (rgb(0x2a181c), rgb(0x5b2330), rgb(0xfca5a5))
+                } else {
+                    (rgb(0x1f2533), rgb(0x303a4f), rgb(0xcbd5e1))
+                };
+                div()
+                    .id(id)
+                    .test_support()
+                    .role(Role::Group)
+                    .aria_label(title)
+                    .aria_value(joined.clone())
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if tone_danger {
+                                rgb(0xfca5a5)
+                            } else {
+                                rgb(0x94a3b8)
+                            })
+                            .child(format!("{title} ({})", items.len())),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .px_2()
+                            .py_1p5()
+                            .rounded_sm()
+                            .bg(box_bg)
+                            .border_1()
+                            .border_color(box_border)
+                            .text_xs()
+                            .text_color(box_text)
+                            .child(joined),
+                    )
+            };
+
+        let mut extra_tool_chips = div().w_full().flex().flex_wrap().gap_1p5();
+        if extra_tools.is_empty() {
+            extra_tool_chips = extra_tool_chips.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(0x64748b))
+                    .child("None configured."),
+            );
+        } else {
+            for (idx, tool) in extra_tools.iter().enumerate() {
+                let remove_name = tool.clone();
+                let item_id = format!("{prefix}-extra-tool-item-{idx}");
+                let remove_id = format!("{prefix}-extra-tool-remove-{idx}");
+                extra_tool_chips = extra_tool_chips.child(
+                    div()
+                        .id(item_id)
+                        .test_support()
+                        .role(Role::Group)
+                        .aria_label(tool.clone())
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .bg(rgb(0x1f2937))
+                        .border_1()
+                        .border_color(rgb(0x374151))
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(0xf3f4f6))
+                                .child(tool.clone()),
+                        )
+                        .child(
+                            Button::new(remove_id)
+                                .label("Remove")
+                                .ghost()
+                                .xsmall()
+                                .accessibility_label(format!("Remove extra tool {tool}"))
+                                .disabled(!connected || busy)
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.remove_supervisor_extra_tool(remove_name.clone(), cx);
+                                })),
+                        ),
+                );
+            }
+        }
+
+        let mut extra_command_chips = div().w_full().flex().flex_wrap().gap_1p5();
+        if extra_commands.is_empty() {
+            extra_command_chips = extra_command_chips.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(0x64748b))
+                    .child("None configured."),
+            );
+        } else {
+            for (idx, command) in extra_commands.iter().enumerate() {
+                let remove_name = command.clone();
+                let item_id = format!("{prefix}-extra-command-item-{idx}");
+                let remove_id = format!("{prefix}-extra-command-remove-{idx}");
+                extra_command_chips = extra_command_chips.child(
+                    div()
+                        .id(item_id)
+                        .test_support()
+                        .role(Role::Group)
+                        .aria_label(command.clone())
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .bg(rgb(0x1f2937))
+                        .border_1()
+                        .border_color(rgb(0x374151))
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(0xf3f4f6))
+                                .child(command.clone()),
+                        )
+                        .child(
+                            Button::new(remove_id)
+                                .label("Remove")
+                                .ghost()
+                                .xsmall()
+                                .accessibility_label(format!("Remove extra command {command}"))
+                                .disabled(!connected || busy)
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.remove_supervisor_extra_command(remove_name.clone(), cx);
+                                })),
+                        ),
+                );
+            }
+        }
+
+        div()
+            .id(format!("{prefix}-allowlists"))
+            .test_support()
+            .role(Role::Region)
+            .aria_label("Allowlists")
+            .w_full()
+            .p_4()
+            .rounded_lg()
+            .bg(rgb(0x171c25))
+            .border_1()
+            .border_color(rgb(0x293244))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .id(format!("{prefix}-allowlists-heading"))
+                            .test_support()
+                            .role(Role::Heading)
+                            .aria_level(3)
+                            .aria_label("Allowlists")
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0xf3f4f6))
+                            .child("Allowlists"),
+                    )
+                    .child(div().text_xs().text_color(rgb(0x8f98a6)).child(
+                        "Extra tools and safe-shell programs merge directly on the server. Extra \
+                         programs only allow safe operands plus -h/--help/--version/-V and never \
+                         widen built-in commands such as git.",
+                    )),
+            )
+            .when_some(self.supervisor.allowlist_error.clone(), |el, error| {
+                el.child(
+                    div()
+                        .id(format!("{prefix}-allowlists-error"))
+                        .test_support()
+                        .role(Role::Alert)
+                        .aria_label(error.clone())
+                        .w_full()
+                        .p_2()
+                        .rounded_md()
+                        .bg(rgb(ERROR_CARD_SURFACE))
+                        .border_1()
+                        .border_color(rgb(ERROR_CARD_ACCENT))
+                        .text_xs()
+                        .text_color(rgb(ERROR_CARD_FOREGROUND))
+                        .child(error),
+                )
+            })
+            .child(
+                div()
+                    .id(format!("{prefix}-extra-tools"))
+                    .test_support()
+                    .role(Role::Group)
+                    .aria_label("Extra read-only tools")
+                    .aria_value(extra_tools.join(", "))
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0xf3f4f6))
+                            .child("Extra read-only tools"),
+                    )
+                    .child(extra_tool_chips)
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when_some(tool_input, |el, input| {
+                                el.child(
+                                    focusable_input(
+                                        input,
+                                        KitInput::new(input)
+                                            .id(format!("{prefix}-extra-tool-input"))
+                                            .aria_label("Extra read-only tools")
+                                            .small(),
+                                    )
+                                    .flex_1()
+                                    .min_w(px(140.)),
+                                )
+                            })
+                            .child(
+                                Button::new(format!("{prefix}-extra-tool-add"))
+                                    .label("Add")
+                                    .small()
+                                    .accessibility_label("Add extra read-only tool")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.add_supervisor_extra_tool(surface, cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id(format!("{prefix}-extra-commands"))
+                    .test_support()
+                    .role(Role::Group)
+                    .aria_label("Extra safe-shell programs")
+                    .aria_value(extra_commands.join(", "))
+                    .w_full()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(0x293244))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0xf3f4f6))
+                            .child("Extra safe-shell programs"),
+                    )
+                    .child(extra_command_chips)
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when_some(cmd_input, |el, input| {
+                                el.child(
+                                    focusable_input(
+                                        input,
+                                        KitInput::new(input)
+                                            .id(format!("{prefix}-extra-command-input"))
+                                            .aria_label("Extra safe-shell programs")
+                                            .small(),
+                                    )
+                                    .flex_1()
+                                    .min_w(px(140.)),
+                                )
+                            })
+                            .child(
+                                Button::new(format!("{prefix}-extra-command-add"))
+                                    .label("Add")
+                                    .small()
+                                    .accessibility_label("Add extra safe-shell program")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.add_supervisor_extra_command(surface, cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(0x293244))
+                    .flex()
+                    .flex_col()
+                    .gap_2p5()
+                    .child(render_readonly_catalog_group(
+                        format!("{prefix}-builtin-tools"),
+                        "Built-in read-only tools",
+                        &catalog.builtin_read_only_tools,
+                        false,
+                    ))
+                    .child(render_readonly_catalog_group(
+                        format!("{prefix}-builtin-commands"),
+                        "Built-in safe-shell programs",
+                        &catalog.builtin_read_only_commands,
+                        false,
+                    ))
+                    .child(render_readonly_catalog_group(
+                        format!("{prefix}-forbidden-tools"),
+                        "Never allowed tools",
+                        &catalog.forbidden_tools,
+                        true,
+                    ))
+                    .child(render_readonly_catalog_group(
+                        format!("{prefix}-forbidden-commands"),
+                        "Never allowed commands",
+                        &catalog.forbidden_commands,
+                        true,
+                    )),
             )
     }
 

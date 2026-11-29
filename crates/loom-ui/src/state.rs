@@ -16,9 +16,9 @@ use loom_core::{
 use loom_model::{ProviderSummary, ProviderUsageSummary, UsageLimits};
 use loom_protocol::{
     ActivityDetail, AgentPlanProgress, AgentRunState, GitDiff, GitRepositoryStatus,
-    QuestionStrategy, SessionFilesystemChange, SessionFilesystemFile, SupervisorDecisionRecord,
-    SupervisorOverview, SupervisorPolicy, SupervisorProposalRecord, SupervisorProposalStatus,
-    SupervisorScope, WorkspaceEvent, derive_supervisor_proposal_id,
+    QuestionStrategy, SessionFilesystemChange, SessionFilesystemFile, SupervisorAllowlistCatalog,
+    SupervisorDecisionRecord, SupervisorOverview, SupervisorPolicy, SupervisorProposalRecord,
+    SupervisorProposalStatus, SupervisorScope, WorkspaceEvent, derive_supervisor_proposal_id,
 };
 use serde::{Deserialize, Serialize};
 
@@ -65,23 +65,51 @@ pub(crate) enum SupervisorScopeChoice {
 }
 
 /// Client-side projection of supervisor policy, decisions, and open proposals.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SupervisorState {
     pub(crate) scope_choice: SupervisorScopeChoice,
     pub(crate) scope: Option<SupervisorScope>,
     pub(crate) version: u64,
     pub(crate) stored: bool,
     pub(crate) policy: SupervisorPolicy,
+    pub(crate) catalog: SupervisorAllowlistCatalog,
     pub(crate) decisions_workspace_id: Option<WorkspaceId>,
     pub(crate) decisions: Vec<SupervisorDecisionRecord>,
     pub(crate) proposals: Vec<SupervisorProposalRecord>,
     pub(crate) loading_policy: bool,
     pub(crate) saving_policy: bool,
+    pub(crate) updating_allowlist: bool,
     pub(crate) loading_decisions: bool,
     pub(crate) resolving_proposal: Option<SupervisorProposalId>,
     pub(crate) error: Option<String>,
+    pub(crate) allowlist_error: Option<String>,
     pub(crate) overview_since: Option<Timestamp>,
     pub(crate) last_viewed_at: Option<Timestamp>,
+}
+
+impl Default for SupervisorState {
+    fn default() -> Self {
+        Self {
+            scope_choice: SupervisorScopeChoice::default(),
+            scope: None,
+            version: 0,
+            stored: false,
+            policy: SupervisorPolicy::default(),
+            catalog: SupervisorAllowlistCatalog::current(),
+            decisions_workspace_id: None,
+            decisions: Vec::new(),
+            proposals: Vec::new(),
+            loading_policy: false,
+            saving_policy: false,
+            updating_allowlist: false,
+            loading_decisions: false,
+            resolving_proposal: None,
+            error: None,
+            allowlist_error: None,
+            overview_since: None,
+            last_viewed_at: None,
+        }
+    }
 }
 
 impl SupervisorState {
@@ -91,13 +119,22 @@ impl SupervisorState {
         version: u64,
         stored: bool,
         policy: SupervisorPolicy,
+        catalog: SupervisorAllowlistCatalog,
     ) {
         self.scope = Some(scope);
         self.version = version;
         self.stored = stored;
         self.policy = policy;
+        if !catalog.builtin_read_only_tools.is_empty()
+            || !catalog.builtin_read_only_commands.is_empty()
+            || !catalog.forbidden_tools.is_empty()
+            || !catalog.forbidden_commands.is_empty()
+        {
+            self.catalog = catalog;
+        }
         self.loading_policy = false;
         self.saving_policy = false;
+        self.updating_allowlist = false;
         self.error = None;
     }
 
@@ -1322,7 +1359,13 @@ mod tests {
         let decision_id = loom_core::SupervisorDecisionId::new();
         let proposal_id = SupervisorProposalId::new();
 
-        state.apply_policy(scope, 2, true, SupervisorPolicy::default());
+        state.apply_policy(
+            scope,
+            2,
+            true,
+            SupervisorPolicy::default(),
+            SupervisorAllowlistCatalog::current(),
+        );
         assert_eq!(state.scope, Some(scope));
         assert_eq!(state.version, 2);
         assert!(state.stored);

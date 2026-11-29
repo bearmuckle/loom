@@ -309,6 +309,16 @@ impl Render for LoomView {
             self.provider_setup_status.clear();
             self.clear_provider_add_form();
         }
+        if self.settings_section() == Some(SettingsSection::Supervisor) {
+            self.sync_supervisor_policy_inputs(SupervisorSettingsSurface::Settings, window, cx);
+        } else {
+            self.clear_supervisor_policy_inputs(SupervisorSettingsSurface::Settings);
+        }
+        if self.bot_mode {
+            self.sync_supervisor_policy_inputs(SupervisorSettingsSurface::BotMode, window, cx);
+        } else {
+            self.clear_supervisor_policy_inputs(SupervisorSettingsSurface::BotMode);
+        }
         if let Some(path) = self.pending_source_path.take() {
             let input = cx.new(|cx| {
                 InputState::new(window, cx)

@@ -723,6 +723,40 @@ pub enum SupervisorRequest {
         policy: SupervisorPolicy,
     },
 
+    /// Server-side merge: adds one tool name to `afk.extra_read_only_tools`
+    /// with optimistic concurrency without replacing the rest of the policy.
+    AllowExtraTool {
+        scope: SupervisorScope,
+        expected_version: u64,
+        tool: String,
+    },
+
+    /// Server-side merge: removes one tool name from `afk.extra_read_only_tools`
+    /// with optimistic concurrency (idempotent when absent).
+    RemoveExtraTool {
+        scope: SupervisorScope,
+        expected_version: u64,
+        tool: String,
+    },
+
+    /// Server-side merge: adds one safe-shell program name to
+    /// `afk.extra_read_only_commands` with optimistic concurrency without
+    /// replacing the rest of the policy.
+    AllowExtraCommand {
+        scope: SupervisorScope,
+        expected_version: u64,
+        command: String,
+    },
+
+    /// Server-side merge: removes one safe-shell program name from
+    /// `afk.extra_read_only_commands` with optimistic concurrency (idempotent
+    /// when absent).
+    RemoveExtraCommand {
+        scope: SupervisorScope,
+        expected_version: u64,
+        command: String,
+    },
+
     /// Lists journaled supervisor decisions and projected proposals, optionally
     /// filtered by scope and timestamp (`since`) for the overview on return.
     ListDecisions {

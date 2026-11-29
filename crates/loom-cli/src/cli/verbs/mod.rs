@@ -306,7 +306,7 @@ pub(crate) fn used_capabilities(verb: &Verb) -> CapabilitySet {
         Verb::SupervisorPolicyGet { .. } | Verb::SupervisorDecisions { .. } => {
             capabilities.push(Capability::ReadSupervisorDecisions);
         }
-        Verb::SupervisorPolicySet(_) => {
+        Verb::SupervisorPolicySet(_) | Verb::SupervisorPolicyAllowlist(_) => {
             capabilities.extend([
                 Capability::ReadSupervisorDecisions,
                 Capability::ConfigureSupervisor,
@@ -805,6 +805,9 @@ pub(crate) async fn run<C: Client>(
         }
         Verb::SupervisorPolicySet(args) => {
             supervisor::policy_set(client, invocation, args, out).await
+        }
+        Verb::SupervisorPolicyAllowlist(args) => {
+            supervisor::policy_allowlist(client, invocation, args, out).await
         }
         Verb::SupervisorDecisions {
             scope,

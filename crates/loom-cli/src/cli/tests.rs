@@ -14047,7 +14047,25 @@ fn supervisor_policy_get_set_and_decisions_json_match_pinned_snapshots() {
 
     let ws_str = ws.id.to_string();
 
-    // 1. `supervisor policy get` before any policy is stored -> dormant default snapshot.
+    // 0. Global `--help` documents the supervisor policy allowlist merge sub-verbs.
+    let help = run(&mut client, &["--help"]);
+    assert_eq!(help.code, exit::OK, "stderr: {}", help.stderr);
+    for needle in [
+        "supervisor policy get",
+        "supervisor policy set",
+        "supervisor policy allow-tool",
+        "supervisor policy deny-tool",
+        "supervisor policy allow-command",
+        "supervisor policy remove-command",
+    ] {
+        assert!(
+            help.stdout.contains(needle),
+            "expected `--help` to mention '{needle}'"
+        );
+    }
+
+    // 1. `supervisor policy get` before any policy is stored -> dormant default snapshot + catalog.
+    let catalog = loom_protocol::SupervisorAllowlistCatalog::current();
     let get_before = run(
         &mut client,
         &["supervisor", "policy", "get", "--workspace", &ws_str],
@@ -14064,11 +14082,39 @@ fn supervisor_policy_get_set_and_decisions_json_match_pinned_snapshots() {
              afk.question_strategy escalate\n\
              afk.deny_after_secs 300\n\
              afk.carry_on_message User is away; skip this change for now and carry on with read-only work or other tasks.\n\
+             afk.extra_read_only_tools none\n\
+             afk.extra_read_only_commands none\n\
              hung_watch.enabled true\n\
              hung_watch.threshold_secs 300\n\
              usage_guard.enabled true\n\
-             usage_guard.warn_at_pct 80\n"
+             usage_guard.warn_at_pct 80\n\
+             catalog.builtin_read_only_tools {}\n\
+             catalog.builtin_read_only_commands {}\n\
+             catalog.forbidden_tools {}\n\
+             catalog.forbidden_commands {}\n",
+            catalog.builtin_read_only_tools.join(","),
+            catalog.builtin_read_only_commands.join(","),
+            catalog.forbidden_tools.join(","),
+            catalog.forbidden_commands.join(","),
         )
+    );
+
+    let get_json = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "get",
+            "--workspace",
+            &ws_str,
+            "--json",
+        ],
+    );
+    assert_eq!(get_json.code, exit::OK, "stderr: {}", get_json.stderr);
+    let get_json_env = json_envelope(&get_json);
+    assert_eq!(
+        get_json_env["data"]["catalog"],
+        serde_json::to_value(&catalog).unwrap()
     );
 
     // 2. `supervisor policy set` updates fields and increments version to 1.
@@ -14106,11 +14152,232 @@ fn supervisor_policy_get_set_and_decisions_json_match_pinned_snapshots() {
              afk.question_strategy simplest\n\
              afk.deny_after_secs 45\n\
              afk.carry_on_message AFK carry on\n\
+             afk.extra_read_only_tools none\n\
+             afk.extra_read_only_commands none\n\
              hung_watch.enabled true\n\
              hung_watch.threshold_secs 180\n\
              usage_guard.enabled true\n\
              usage_guard.warn_at_pct 85\n"
         )
+    );
+
+    // 2b. Server-side merge sub-verbs: allow-tool, allow-command, deny-tool, remove-command.
+    let allow_tool_out = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "allow-tool",
+            "--workspace",
+            &ws_str,
+            "--tool",
+            "custom_inspector",
+        ],
+    );
+    assert_eq!(
+        allow_tool_out.code,
+        exit::OK,
+        "stderr: {}",
+        allow_tool_out.stderr
+    );
+    assert_eq!(
+        allow_tool_out.stdout,
+        format!(
+            "scope workspace:{ws_str}\n\
+             version 2\n\
+             stored true\n\
+             afk.enabled true\n\
+             afk.read_only_auto_approve true\n\
+             afk.question_strategy simplest\n\
+             afk.deny_after_secs 45\n\
+             afk.carry_on_message AFK carry on\n\
+             afk.extra_read_only_tools custom_inspector\n\
+             afk.extra_read_only_commands none\n\
+             hung_watch.enabled true\n\
+             hung_watch.threshold_secs 180\n\
+             usage_guard.enabled true\n\
+             usage_guard.warn_at_pct 85\n"
+        )
+    );
+
+    let allow_cmd_out = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "allow-command",
+            "--workspace",
+            &ws_str,
+            "--command",
+            "jq",
+            "--expected-version",
+            "2",
+        ],
+    );
+    assert_eq!(
+        allow_cmd_out.code,
+        exit::OK,
+        "stderr: {}",
+        allow_cmd_out.stderr
+    );
+    assert_eq!(
+        allow_cmd_out.stdout,
+        format!(
+            "scope workspace:{ws_str}\n\
+             version 3\n\
+             stored true\n\
+             afk.enabled true\n\
+             afk.read_only_auto_approve true\n\
+             afk.question_strategy simplest\n\
+             afk.deny_after_secs 45\n\
+             afk.carry_on_message AFK carry on\n\
+             afk.extra_read_only_tools custom_inspector\n\
+             afk.extra_read_only_commands jq\n\
+             hung_watch.enabled true\n\
+             hung_watch.threshold_secs 180\n\
+             usage_guard.enabled true\n\
+             usage_guard.warn_at_pct 85\n"
+        )
+    );
+
+    // Forbidden tool and command are rejected cleanly without bumping version.
+    let forbidden_tool = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "allow-tool",
+            "--workspace",
+            &ws_str,
+            "--tool",
+            "run_command",
+            "--json",
+        ],
+    );
+    assert_eq!(
+        forbidden_tool.code,
+        exit::for_code(loom_core::ErrorCode::InvalidRequest)
+    );
+    let forbidden_tool_json = json_envelope(&forbidden_tool);
+    assert_eq!(forbidden_tool_json["ok"], false);
+    assert_eq!(forbidden_tool_json["verb"], "supervisor policy allow-tool");
+    assert_eq!(forbidden_tool_json["error"]["code"], "invalid_request");
+
+    let forbidden_cmd = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "allow-command",
+            "--workspace",
+            &ws_str,
+            "--command",
+            "bash",
+            "--json",
+        ],
+    );
+    assert_eq!(
+        forbidden_cmd.code,
+        exit::for_code(loom_core::ErrorCode::InvalidRequest)
+    );
+    let forbidden_cmd_json = json_envelope(&forbidden_cmd);
+    assert_eq!(forbidden_cmd_json["ok"], false);
+    assert_eq!(
+        forbidden_cmd_json["verb"],
+        "supervisor policy allow-command"
+    );
+    assert_eq!(forbidden_cmd_json["error"]["code"], "invalid_request");
+
+    // Stale --expected-version on merge sub-verb fails with Conflict.
+    let stale_merge = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "allow-command",
+            "--workspace",
+            &ws_str,
+            "--command",
+            "yq",
+            "--expected-version",
+            "1",
+            "--json",
+        ],
+    );
+    assert_eq!(
+        stale_merge.code,
+        exit::for_code(loom_core::ErrorCode::Conflict)
+    );
+    let stale_merge_json = json_envelope(&stale_merge);
+    assert_eq!(stale_merge_json["ok"], false);
+    assert_eq!(stale_merge_json["error"]["code"], "conflict");
+
+    // Removing the extra tool and command preserves all other settings.
+    let deny_tool_out = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "deny-tool",
+            "--workspace",
+            &ws_str,
+            "--tool",
+            "custom_inspector",
+        ],
+    );
+    assert_eq!(
+        deny_tool_out.code,
+        exit::OK,
+        "stderr: {}",
+        deny_tool_out.stderr
+    );
+    assert!(deny_tool_out.stdout.contains("version 4\n"));
+    assert!(
+        deny_tool_out
+            .stdout
+            .contains("afk.extra_read_only_tools none\n")
+    );
+    assert!(
+        deny_tool_out
+            .stdout
+            .contains("afk.extra_read_only_commands jq\n")
+    );
+    assert!(
+        deny_tool_out
+            .stdout
+            .contains("afk.carry_on_message AFK carry on\n")
+    );
+
+    let remove_cmd_out = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "remove-command",
+            "--workspace",
+            &ws_str,
+            "--command",
+            "jq",
+            "--json",
+        ],
+    );
+    assert_eq!(
+        remove_cmd_out.code,
+        exit::OK,
+        "stderr: {}",
+        remove_cmd_out.stderr
+    );
+    let remove_cmd_json = json_envelope(&remove_cmd_out);
+    assert_eq!(remove_cmd_json["ok"], true);
+    assert_eq!(remove_cmd_json["verb"], "supervisor policy remove-command");
+    assert_eq!(remove_cmd_json["data"]["version"], 5);
+    assert_eq!(
+        remove_cmd_json["data"]["policy"]["afk"]["extra_read_only_commands"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        remove_cmd_json["data"]["policy"]["afk"]["carry_on_message"],
+        "AFK carry on"
     );
 
     // 3. Stale --expected-version returns Conflict.

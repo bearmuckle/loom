@@ -1119,6 +1119,22 @@ impl InProcessConnection {
             | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::SetPolicy {
                 scope: loom_protocol::SupervisorScope::Workspace(requested_workspace),
                 ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::AllowExtraTool {
+                scope: loom_protocol::SupervisorScope::Workspace(requested_workspace),
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::RemoveExtraTool {
+                scope: loom_protocol::SupervisorScope::Workspace(requested_workspace),
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::AllowExtraCommand {
+                scope: loom_protocol::SupervisorScope::Workspace(requested_workspace),
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::RemoveExtraCommand {
+                scope: loom_protocol::SupervisorScope::Workspace(requested_workspace),
+                ..
             }) => {
                 if auth.scope().sessions.is_some() || !self.retains_operator_authority() {
                     return Err(LoomError::new(
@@ -1137,6 +1153,22 @@ impl InProcessConnection {
                 scope: loom_protocol::SupervisorScope::Project(project_id),
             })
             | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::SetPolicy {
+                scope: loom_protocol::SupervisorScope::Project(project_id),
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::AllowExtraTool {
+                scope: loom_protocol::SupervisorScope::Project(project_id),
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::RemoveExtraTool {
+                scope: loom_protocol::SupervisorScope::Project(project_id),
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::AllowExtraCommand {
+                scope: loom_protocol::SupervisorScope::Project(project_id),
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::RemoveExtraCommand {
                 scope: loom_protocol::SupervisorScope::Project(project_id),
                 ..
             })
@@ -1270,6 +1302,10 @@ impl InProcessConnection {
                     | ProjectRequest::CleanupProjectChildWorktree { .. }
             ) | ClientRequest::Supervisor(
                 loom_protocol::SupervisorRequest::SetPolicy { .. }
+                    | loom_protocol::SupervisorRequest::AllowExtraTool { .. }
+                    | loom_protocol::SupervisorRequest::RemoveExtraTool { .. }
+                    | loom_protocol::SupervisorRequest::AllowExtraCommand { .. }
+                    | loom_protocol::SupervisorRequest::RemoveExtraCommand { .. }
                     | loom_protocol::SupervisorRequest::ResolveProposal { .. }
             ) | ClientRequest::Control(ControlRequest::SetArchiveRetentionPolicy { .. })
                 | ClientRequest::Workspace(

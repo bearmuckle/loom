@@ -6,12 +6,18 @@
 //! 2. For `run_command`, ONLY commands accepted by
 //!    [`loom_core::ReadOnlyCommandPolicy::enabled()`] (`ls`, `cat`,
 //!    `git status`/`log`/`diff`/`show`, `rg`, etc. with explicit safe options,
-//!    no shell metacharacters, and no escaping paths).
+//!    no shell metacharacters, and no escaping paths), OR — only when the
+//!    built-in policy does not accept the call — a bare program name explicitly
+//!    allowlisted in `policy.afk.extra_read_only_commands` invoked with only
+//!    safe help/version flags (`-h`, `--help`, `--version`, `-V`) and safe
+//!    operands.
 //!
 //! Everything else fails closed (`false`). Arbitrary shell commands are NEVER
-//! treated as read-only by guessing from free text.
+//! treated as read-only by guessing from free text, and extra commands can
+//! never widen built-in programs such as `git`.
 
 use loom_core::{ActionKind, ReadOnlyCommandPolicy};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Built-in Loom tools that provably only read or produce non-mutating queries.
@@ -33,7 +39,7 @@ pub const BUILTIN_READ_ONLY_TOOLS: &[&str] = &[
 
 /// Tool names that must never be blanket-allowlisted as read-only via policy
 /// configuration because their effect depends on their arguments or mutates state.
-const FORBIDDEN_BLANKET_READ_ONLY_TOOLS: &[&str] = &[
+pub const FORBIDDEN_BLANKET_READ_ONLY_TOOLS: &[&str] = &[
     "run_command",
     "claude_code_permission",
     "apply_patch",
@@ -61,14 +67,183 @@ const FORBIDDEN_BLANKET_READ_ONLY_TOOLS: &[&str] = &[
     "integrate_project_child",
 ];
 
+/// Program names that must never be added to `afk.extra_read_only_commands`
+/// because they are shells/wrappers, interpreters/runtimes, mutators,
+/// network/write-capable tools, or positional-subcommand mutators that cannot
+/// be classified safely even without dash-options.
+pub const FORBIDDEN_EXTRA_COMMANDS: &[&str] = &[
+    // Shells and wrappers
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "csh",
+    "tcsh",
+    "ksh",
+    "dash",
+    "ash",
+    "pwsh",
+    "powershell",
+    "cmd",
+    "busybox",
+    "sudo",
+    "doas",
+    "su",
+    "env",
+    "xargs",
+    "find",
+    "parallel",
+    "timeout",
+    "nice",
+    "nohup",
+    "watch",
+    "entr",
+    "stdbuf",
+    "script",
+    "rlwrap",
+    "chroot",
+    "unshare",
+    "nsenter",
+    "firejail",
+    // Interpreters and runtimes / build tools
+    "python",
+    "python2",
+    "python3",
+    "pypy",
+    "pypy3",
+    "node",
+    "nodejs",
+    "deno",
+    "bun",
+    "ruby",
+    "perl",
+    "php",
+    "lua",
+    "luajit",
+    "awk",
+    "gawk",
+    "nawk",
+    "mawk",
+    "sed",
+    "make",
+    "cmake",
+    "ninja",
+    "cargo",
+    "go",
+    "rustc",
+    "npm",
+    "npx",
+    "yarn",
+    "pnpm",
+    "pip",
+    "pip3",
+    // Known filesystem / process / system mutators
+    "rm",
+    "rmdir",
+    "mv",
+    "cp",
+    "ln",
+    "chmod",
+    "chown",
+    "chgrp",
+    "dd",
+    "shred",
+    "truncate",
+    "tee",
+    "mkdir",
+    "touch",
+    "install",
+    "unlink",
+    "vi",
+    "vim",
+    "nvim",
+    "emacs",
+    "nano",
+    "kill",
+    "killall",
+    "pkill",
+    "mount",
+    "umount",
+    "systemctl",
+    "patch",
+    "tar",
+    // Network / write-capable / positional-subcommand mutators
+    "curl",
+    "wget",
+    "nc",
+    "ncat",
+    "netcat",
+    "socat",
+    "ssh",
+    "scp",
+    "sftp",
+    "rsync",
+    "ftp",
+    "docker",
+    "podman",
+    "kubectl",
+    "gh",
+    "helm",
+    "terraform",
+    "sqlite3",
+    "psql",
+    "mysql",
+    "redis-cli",
+];
+
+/// Tiny help/version dash-option set permitted on extra safe-shell commands.
+///
+/// Any other dash-option (including `-v`, `-c`, `-e`, `-f`, `--exec`,
+/// `--eval`, `-o`, `--output`) fails closed.
+const EXTRA_COMMAND_ALLOWED_OPTIONS: &[&str] = &["-h", "--help", "--version", "-V"];
+
 /// Keys accepted on a `run_command` tool call (`RunCommandArguments` in `loom-tools`).
 const KNOWN_RUN_COMMAND_KEYS: &[&str] = &["command", "args", "cwd", "timeout_ms"];
 
-/// Shell structure characters refused in `cwd` (matching `loom_core::policy`).
+/// Shell structure characters refused in `cwd` and extra-command arguments
+/// (matching `loom_core::policy`).
 const SHELL_STRUCTURE: &[char] = &[
     '|', '&', ';', '<', '>', '`', '$', '(', ')', '{', '}', '*', '?', '[', ']', '\\', '"', '\'',
     '#', '!', '\n', '\r', '\0',
 ];
+
+/// Read-only catalog of built-in and forbidden tools and safe-shell programs,
+/// derived directly from the classifier's constants so clients never hardcode
+/// or drift from server rules.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SupervisorAllowlistCatalog {
+    #[serde(default)]
+    pub builtin_read_only_tools: Vec<String>,
+    #[serde(default)]
+    pub builtin_read_only_commands: Vec<String>,
+    #[serde(default)]
+    pub forbidden_tools: Vec<String>,
+    #[serde(default)]
+    pub forbidden_commands: Vec<String>,
+}
+
+impl SupervisorAllowlistCatalog {
+    /// Builds the live catalog from the classifier and `loom_core` constants.
+    pub fn current() -> Self {
+        Self {
+            builtin_read_only_tools: BUILTIN_READ_ONLY_TOOLS
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
+            builtin_read_only_commands: ReadOnlyCommandPolicy::builtin_program_names()
+                .map(str::to_owned)
+                .collect(),
+            forbidden_tools: FORBIDDEN_BLANKET_READ_ONLY_TOOLS
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
+            forbidden_commands: FORBIDDEN_EXTRA_COMMANDS
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
+        }
+    }
+}
 
 /// Returns `true` if `tool_name` is forbidden from appearing in
 /// `extra_read_only_tools`.
@@ -77,8 +252,31 @@ pub fn is_forbidden_blanket_read_only_tool(tool_name: &str) -> bool {
     FORBIDDEN_BLANKET_READ_ONLY_TOOLS.contains(&lower.as_str())
 }
 
+/// Returns `true` if `command` is forbidden from appearing in
+/// `extra_read_only_commands` (case-insensitive, stripping a trailing `.exe`).
+pub fn is_forbidden_extra_command(command: &str) -> bool {
+    let lower = command.trim().to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    FORBIDDEN_EXTRA_COMMANDS.contains(&lower.as_str()) || FORBIDDEN_EXTRA_COMMANDS.contains(&stem)
+}
+
+/// Returns `true` if `command` is a valid bare program name for
+/// `extra_read_only_commands` (`^[A-Za-z0-9][A-Za-z0-9._+-]*$`, no path
+/// separators, no whitespace, no shell metacharacters, no `.`/`..`).
+pub fn is_valid_extra_command_name(command: &str) -> bool {
+    let mut chars = command.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphanumeric() {
+        return false;
+    }
+    chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '+' | '-'))
+}
+
 /// Returns `true` only when `(tool_name, arguments)` is provably read-only
-/// under the explicit tool allowlist or [`ReadOnlyCommandPolicy`].
+/// under the explicit tool allowlist, [`ReadOnlyCommandPolicy`], or the
+/// conservative `extra_read_only_commands` allowlist.
 ///
 /// Fails closed on unknown tools, write tools, malformed `run_command`
 /// arguments, shell wrappers, shell metacharacters, and paths escaping the
@@ -87,9 +285,10 @@ pub fn is_read_only_tool_call(
     tool_name: &str,
     arguments: &Value,
     extra_read_only_tools: &[String],
+    extra_read_only_commands: &[String],
 ) -> bool {
     if tool_name == "run_command" {
-        return is_read_only_run_command(arguments);
+        return is_read_only_run_command(arguments, extra_read_only_commands);
     }
     if BUILTIN_READ_ONLY_TOOLS.contains(&tool_name) {
         return true;
@@ -102,15 +301,16 @@ pub fn is_read_only_tool_call(
         .any(|allowed| allowed.trim() == tool_name)
 }
 
-/// Evaluates a `run_command` tool call strictly through
-/// [`ReadOnlyCommandPolicy::enabled()`].
+/// Evaluates a `run_command` tool call through
+/// [`ReadOnlyCommandPolicy::enabled()`] first, and only if that does not accept
+/// it, falls back to the conservative `extra_read_only_commands` allowlist.
 ///
 /// Matches the exact argument shape of `loom-tools`
 /// (`{"command": "...", "args": [...], "cwd"?: "...", "timeout_ms"?: u64}`):
 /// a non-object payload, any unknown key, a missing or non-string `command`,
 /// non-array `args`, non-string element, non-string or escaping `cwd`, or
 /// invalid `timeout_ms` fails closed.
-fn is_read_only_run_command(arguments: &Value) -> bool {
+fn is_read_only_run_command(arguments: &Value, extra_read_only_commands: &[String]) -> bool {
     let Some(object) = arguments.as_object() else {
         return false;
     };
@@ -154,7 +354,60 @@ fn is_read_only_run_command(arguments: &Value) -> bool {
         Some(Value::Number(value)) if value.as_u64().is_some() => {}
         Some(_) => return false,
     }
-    ReadOnlyCommandPolicy::enabled().classify(command, &args) == ActionKind::Read
+    if ReadOnlyCommandPolicy::enabled().classify(command, &args) == ActionKind::Read {
+        return true;
+    }
+    is_read_only_extra_command(command, &args, extra_read_only_commands)
+}
+
+/// Evaluates `command` against `extra_read_only_commands` under conservative
+/// fail-closed rules:
+/// - `command` must be a bare program name (no path separators), not forbidden,
+///   not a built-in `ReadOnlyCommandPolicy` program (so extras can never widen
+///   built-ins like `git`), and explicitly listed in `extra_read_only_commands`.
+/// - Every argument must be free of shell metacharacters, control characters,
+///   `..`, and absolute/drive paths.
+/// - Dash-options are restricted to `-h`, `--help`, `--version`, and `-V`.
+fn is_read_only_extra_command(
+    command: &str,
+    args: &[String],
+    extra_read_only_commands: &[String],
+) -> bool {
+    if !is_valid_extra_command_name(command) {
+        return false;
+    }
+    if is_forbidden_extra_command(command) || ReadOnlyCommandPolicy::is_builtin_program(command) {
+        return false;
+    }
+    if !extra_read_only_commands
+        .iter()
+        .any(|allowed| allowed.trim() == command)
+    {
+        return false;
+    }
+    args.iter().all(|arg| is_safe_extra_command_arg(arg))
+}
+
+fn is_safe_extra_command_arg(arg: &str) -> bool {
+    if arg
+        .chars()
+        .any(|ch| ch.is_control() || SHELL_STRUCTURE.contains(&ch))
+    {
+        return false;
+    }
+    if arg.contains("..") {
+        return false;
+    }
+    if arg.starts_with('-') {
+        return EXTRA_COMMAND_ALLOWED_OPTIONS.contains(&arg);
+    }
+    if arg.starts_with('/') || arg.starts_with('\\') {
+        return false;
+    }
+    if arg.len() >= 2 && arg.as_bytes()[1] == b':' {
+        return false;
+    }
+    true
 }
 
 /// Whether `path` stays strictly inside the session tree (relative path, no

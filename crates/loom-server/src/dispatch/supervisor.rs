@@ -7,9 +7,10 @@ use loom_core::{
     WorkspaceId,
 };
 use loom_protocol::{
-    ClientRequest, ServerResponse, SupervisorAction, SupervisorDecisionRecord, SupervisorPolicy,
-    SupervisorProposalRecord, SupervisorProposalResolution, SupervisorProposalStatus,
-    SupervisorRequest, SupervisorResponse, SupervisorScope, WorkspaceEvent, WorkspaceFeedEvent,
+    ClientRequest, ServerResponse, SupervisorAction, SupervisorAllowlistCatalog,
+    SupervisorDecisionRecord, SupervisorPolicy, SupervisorProposalRecord,
+    SupervisorProposalResolution, SupervisorProposalStatus, SupervisorRequest, SupervisorResponse,
+    SupervisorScope, WorkspaceEvent, WorkspaceFeedEvent,
 };
 use loom_supervisor::project_proposals;
 
@@ -46,6 +47,7 @@ impl InProcessConnection {
                         stored: true,
                         policy: stored.policy,
                         updated_at: Some(stored.updated_at),
+                        catalog: Box::new(SupervisorAllowlistCatalog::current()),
                     },
                     None => SupervisorResponse::Policy {
                         scope,
@@ -53,6 +55,7 @@ impl InProcessConnection {
                         stored: false,
                         policy: SupervisorPolicy::default(),
                         updated_at: None,
+                        catalog: Box::new(SupervisorAllowlistCatalog::current()),
                     },
                 }
             }
@@ -61,15 +64,7 @@ impl InProcessConnection {
                 expected_version,
                 policy,
             } => {
-                if matches!(scope, SupervisorScope::Workspace(_))
-                    && !self.retains_operator_authority()
-                {
-                    return Err(LoomError::new(
-                        ErrorCode::AuthorizationDenied,
-                        "workspace supervisor policy requires operator authority",
-                        false,
-                    ));
-                }
+                self.authorize_supervisor_policy_write(scope)?;
                 self.validate_supervisor_scope(scope)?;
                 let stored = self.backend.supervisor.set_policy(
                     self.backend.persistence.as_ref(),
@@ -83,6 +78,95 @@ impl InProcessConnection {
                     stored: true,
                     policy: stored.policy,
                     updated_at: Some(stored.updated_at),
+                    catalog: Box::new(SupervisorAllowlistCatalog::current()),
+                }
+            }
+            SupervisorRequest::AllowExtraTool {
+                scope,
+                expected_version,
+                tool,
+            } => {
+                self.authorize_supervisor_policy_write(scope)?;
+                self.validate_supervisor_scope(scope)?;
+                let stored = self.backend.supervisor.update_policy(
+                    self.backend.persistence.as_ref(),
+                    scope,
+                    expected_version,
+                    |policy| policy.allow_extra_read_only_tool(&tool),
+                )?;
+                SupervisorResponse::Policy {
+                    scope,
+                    version: stored.version,
+                    stored: true,
+                    policy: stored.policy,
+                    updated_at: Some(stored.updated_at),
+                    catalog: Box::new(SupervisorAllowlistCatalog::current()),
+                }
+            }
+            SupervisorRequest::RemoveExtraTool {
+                scope,
+                expected_version,
+                tool,
+            } => {
+                self.authorize_supervisor_policy_write(scope)?;
+                self.validate_supervisor_scope(scope)?;
+                let stored = self.backend.supervisor.update_policy(
+                    self.backend.persistence.as_ref(),
+                    scope,
+                    expected_version,
+                    |policy| policy.remove_extra_read_only_tool(&tool),
+                )?;
+                SupervisorResponse::Policy {
+                    scope,
+                    version: stored.version,
+                    stored: true,
+                    policy: stored.policy,
+                    updated_at: Some(stored.updated_at),
+                    catalog: Box::new(SupervisorAllowlistCatalog::current()),
+                }
+            }
+            SupervisorRequest::AllowExtraCommand {
+                scope,
+                expected_version,
+                command,
+            } => {
+                self.authorize_supervisor_policy_write(scope)?;
+                self.validate_supervisor_scope(scope)?;
+                let stored = self.backend.supervisor.update_policy(
+                    self.backend.persistence.as_ref(),
+                    scope,
+                    expected_version,
+                    |policy| policy.allow_extra_read_only_command(&command),
+                )?;
+                SupervisorResponse::Policy {
+                    scope,
+                    version: stored.version,
+                    stored: true,
+                    policy: stored.policy,
+                    updated_at: Some(stored.updated_at),
+                    catalog: Box::new(SupervisorAllowlistCatalog::current()),
+                }
+            }
+            SupervisorRequest::RemoveExtraCommand {
+                scope,
+                expected_version,
+                command,
+            } => {
+                self.authorize_supervisor_policy_write(scope)?;
+                self.validate_supervisor_scope(scope)?;
+                let stored = self.backend.supervisor.update_policy(
+                    self.backend.persistence.as_ref(),
+                    scope,
+                    expected_version,
+                    |policy| policy.remove_extra_read_only_command(&command),
+                )?;
+                SupervisorResponse::Policy {
+                    scope,
+                    version: stored.version,
+                    stored: true,
+                    policy: stored.policy,
+                    updated_at: Some(stored.updated_at),
+                    catalog: Box::new(SupervisorAllowlistCatalog::current()),
                 }
             }
             SupervisorRequest::ListDecisions {
@@ -142,6 +226,17 @@ impl InProcessConnection {
             }
         };
         Ok(ServerResponse::Supervisor(response))
+    }
+
+    fn authorize_supervisor_policy_write(&self, scope: SupervisorScope) -> Result<()> {
+        if matches!(scope, SupervisorScope::Workspace(_)) && !self.retains_operator_authority() {
+            return Err(LoomError::new(
+                ErrorCode::AuthorizationDenied,
+                "workspace supervisor policy requires operator authority",
+                false,
+            ));
+        }
+        Ok(())
     }
 
     fn validate_supervisor_scope(&self, scope: SupervisorScope) -> Result<WorkspaceId> {

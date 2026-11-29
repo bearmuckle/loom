@@ -825,6 +825,12 @@ pub(crate) struct LoomView {
     pub(crate) bot_mode_sessions_expanded: bool,
     /// Scroll state for the main bot-mode supervisor view.
     bot_mode_scroll_handle: ScrollHandle,
+    /// Dedicated form inputs for Settings -> Supervisor (carry-on message and
+    /// allowlist add fields), kept separate from bot-mode inputs so both can
+    /// mount safely when Settings opens over bot mode.
+    pub(crate) supervisor_settings_inputs: SupervisorPolicyInputs,
+    /// Dedicated form inputs for bot-mode policy quick settings.
+    pub(crate) bot_mode_policy_inputs: SupervisorPolicyInputs,
     session_repositories: Vec<SessionRepository>,
     session_directories: Vec<SessionDirectory>,
     selected_repository_id: Option<RepositoryId>,
@@ -1622,6 +1628,25 @@ pub(crate) struct ProviderAddForm {
     pub(crate) status: Option<String>,
 }
 
+/// Which surface owns a set of supervisor policy text inputs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SupervisorSettingsSurface {
+    Settings,
+    BotMode,
+}
+
+/// Lazily initialized text inputs for editing the supervisor carry-on message
+/// and adding extra read-only tools / safe-shell programs.
+#[derive(Default)]
+pub(crate) struct SupervisorPolicyInputs {
+    pub(crate) carry_on_message: Option<Entity<InputState>>,
+    pub(crate) extra_tool: Option<Entity<InputState>>,
+    pub(crate) extra_command: Option<Entity<InputState>>,
+    pub(crate) synced_carry_on: Option<String>,
+    pub(crate) pending_clear_tool: bool,
+    pub(crate) pending_clear_command: bool,
+}
+
 /// A small uppercase section heading inside a settings pane.
 fn settings_section_heading(label: &str) -> impl IntoElement {
     div()
@@ -2345,6 +2370,8 @@ impl LoomView {
             bot_mode: false,
             bot_mode_sessions_expanded: false,
             bot_mode_scroll_handle: ScrollHandle::new(),
+            supervisor_settings_inputs: SupervisorPolicyInputs::default(),
+            bot_mode_policy_inputs: SupervisorPolicyInputs::default(),
             session_repositories: Vec::new(),
             session_directories: Vec::new(),
             selected_repository_id: None,

@@ -1864,6 +1864,9 @@ impl LoomView {
                                 ),
                                 false,
                                 phone,
+                            ))
+                            .child(self.render_supervisor_carry_on_row(
+                                SupervisorSettingsSurface::Settings,
                             )),
                     )
                     .child(
@@ -1894,10 +1897,18 @@ impl LoomView {
                                     .small()
                                     .disabled(!connected || busy)
                                     .on_click(cx.listener(|view, _, _, cx| {
-                                        view.save_supervisor_policy(cx);
+                                        view.save_supervisor_policy_from(
+                                            SupervisorSettingsSurface::Settings,
+                                            cx,
+                                        );
                                     })),
                             ),
                     )
+                    .child(self.render_supervisor_allowlists_section(
+                        SupervisorSettingsSurface::Settings,
+                        connected,
+                        cx,
+                    ))
                     .into_any_element()
             }
             SettingsSection::Providers => {

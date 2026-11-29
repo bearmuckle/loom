@@ -9,7 +9,9 @@ pub mod engine;
 pub mod policy;
 
 pub use classify::{
-    BUILTIN_READ_ONLY_TOOLS, is_forbidden_blanket_read_only_tool, is_read_only_tool_call,
+    BUILTIN_READ_ONLY_TOOLS, FORBIDDEN_BLANKET_READ_ONLY_TOOLS, FORBIDDEN_EXTRA_COMMANDS,
+    SupervisorAllowlistCatalog, is_forbidden_blanket_read_only_tool, is_forbidden_extra_command,
+    is_read_only_tool_call, is_valid_extra_command_name,
 };
 pub use engine::{
     Action, Observation, SupervisorDecisionOutcome, SupervisorDecisionRecord, SupervisorNoticeKind,
@@ -20,6 +22,8 @@ pub use engine::{
 pub use policy::{
     AfkPolicy, CURRENT_POLICY_SCHEMA_VERSION, DEFAULT_AFK_DENY_AFTER_SECS,
     DEFAULT_CARRY_ON_MESSAGE, DEFAULT_HUNG_THRESHOLD_SECS, DEFAULT_USAGE_WARN_AT_PCT,
-    HungWatchPolicy, MAX_CARRY_ON_MESSAGE_BYTES, MAX_EXTRA_READ_ONLY_TOOLS, MAX_TOOL_NAME_BYTES,
-    QuestionStrategy, StoredSupervisorPolicy, SupervisorPolicy, SupervisorScope, UsageGuardPolicy,
+    HungWatchPolicy, MAX_CARRY_ON_MESSAGE_BYTES, MAX_COMMAND_NAME_BYTES,
+    MAX_EXTRA_READ_ONLY_COMMANDS, MAX_EXTRA_READ_ONLY_TOOLS, MAX_TOOL_NAME_BYTES, QuestionStrategy,
+    StoredSupervisorPolicy, SupervisorPolicy, SupervisorScope, UsageGuardPolicy,
+    validate_extra_read_only_command, validate_extra_read_only_tool,
 };

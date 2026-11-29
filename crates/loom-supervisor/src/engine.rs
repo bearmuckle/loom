@@ -163,7 +163,12 @@ pub fn decide(policy: &SupervisorPolicy, observation: &Observation, now: Timesta
             if !policy.afk.enabled {
                 return Vec::new();
             }
-            if is_read_only_tool_call(tool_name, arguments, &policy.afk.extra_read_only_tools) {
+            if is_read_only_tool_call(
+                tool_name,
+                arguments,
+                &policy.afk.extra_read_only_tools,
+                &policy.afk.extra_read_only_commands,
+            ) {
                 if policy.afk.read_only_auto_approve {
                     return vec![Action::Approve {
                         run_id: *run_id,

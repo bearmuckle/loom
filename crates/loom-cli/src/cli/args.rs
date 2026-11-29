@@ -121,8 +121,8 @@ Verbs:
                                     store a worker-wide archive-retention
                                     policy; the next sweep applies it
   supervisor policy get (--workspace <id> | --project <id>)
-                                    report the supervisor policy for a
-                                    workspace or project
+                                    report the supervisor policy and allowlist
+                                    catalog for a workspace or project
   supervisor policy set (--workspace <id> | --project <id>)
                         [--expected-version <n>] [--afk <bool>]
                         [--read-only-auto-approve <bool>]
@@ -133,6 +133,24 @@ Verbs:
                         [--policy-json <json>] [--request-id <uuid>]
                                     store a workspace or project supervisor
                                     policy with optimistic concurrency
+  supervisor policy allow-tool (--workspace <id> | --project <id>) --tool <name>
+                               [--expected-version <n>] [--request-id <uuid>]
+                                    merge one extra read-only tool into the
+                                    stored policy on the server
+  supervisor policy deny-tool (--workspace <id> | --project <id>) --tool <name>
+                              [--expected-version <n>] [--request-id <uuid>]
+                                    remove one extra read-only tool from the
+                                    stored policy on the server
+  supervisor policy allow-command (--workspace <id> | --project <id>)
+                                  --command <name> [--expected-version <n>]
+                                  [--request-id <uuid>]
+                                    merge one extra safe-shell program into the
+                                    stored policy on the server
+  supervisor policy remove-command (--workspace <id> | --project <id>)
+                                   --command <name> [--expected-version <n>]
+                                   [--request-id <uuid>]
+                                    remove one extra safe-shell program from the
+                                    stored policy on the server
   supervisor decisions [--workspace <id> | --project <id>] [--since <unix-ms>]
                        [--limit <n>]
                                     list journaled supervisor decisions and
@@ -866,6 +884,25 @@ impl ProjectChildAction {
     }
 }
 
+/// Server-side allowlist merge verb for `supervisor policy allow-tool`,
+/// `deny-tool`, `allow-command`, and `remove-command`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SupervisorAllowlistOp {
+    AllowTool,
+    DenyTool,
+    AllowCommand,
+    RemoveCommand,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SupervisorPolicyAllowlistArgs {
+    pub scope: SupervisorScope,
+    pub op: SupervisorAllowlistOp,
+    pub name: String,
+    pub expected_version: Option<u64>,
+    pub request_id: Option<RequestId>,
+}
+
 /// The flags of `supervisor policy set`.
 #[derive(Clone, Debug)]
 pub(crate) struct SupervisorPolicySetArgs {
@@ -963,6 +1000,7 @@ pub(crate) enum Verb {
         scope: SupervisorScope,
     },
     SupervisorPolicySet(Box<SupervisorPolicySetArgs>),
+    SupervisorPolicyAllowlist(SupervisorPolicyAllowlistArgs),
     SupervisorDecisions {
         scope: Option<SupervisorScope>,
         since: Option<Timestamp>,
@@ -1158,6 +1196,7 @@ impl Verb {
             | Verb::RetentionSet(_)
             | Verb::SupervisorPolicyGet { .. }
             | Verb::SupervisorPolicySet(_)
+            | Verb::SupervisorPolicyAllowlist(_)
             | Verb::SupervisorDecisions { .. }
             | Verb::SupervisorResolve { .. }
             | Verb::CachePrune(_)
@@ -1291,6 +1330,12 @@ pub(crate) fn verb_name(verb: &Verb) -> &'static str {
         Verb::RetentionSet(_) => "retention set",
         Verb::SupervisorPolicyGet { .. } => "supervisor policy get",
         Verb::SupervisorPolicySet(_) => "supervisor policy set",
+        Verb::SupervisorPolicyAllowlist(args) => match args.op {
+            SupervisorAllowlistOp::AllowTool => "supervisor policy allow-tool",
+            SupervisorAllowlistOp::DenyTool => "supervisor policy deny-tool",
+            SupervisorAllowlistOp::AllowCommand => "supervisor policy allow-command",
+            SupervisorAllowlistOp::RemoveCommand => "supervisor policy remove-command",
+        },
         Verb::SupervisorDecisions { .. } => "supervisor decisions",
         Verb::SupervisorResolve { .. } => "supervisor resolve",
         Verb::CachePrune(_) => "cache prune",
@@ -2796,6 +2841,8 @@ fn arity(name: &str) -> Option<bool> {
         | "--usage-guard"
         | "--usage-warn-pct"
         | "--policy-json"
+        | "--tool"
+        | "--command"
         | "--since" => true,
         "--accept" | "--reject" => false,
         _ => return None,
@@ -3374,7 +3421,11 @@ fn parse_supervisor(flags: &mut FlagSet, rest: &[String]) -> Result<Verb, String
     match sub_verb.as_str() {
         "policy" => {
             let Some(action) = rest.get(1) else {
-                return Err("supervisor policy requires 'get' or 'set'".to_owned());
+                return Err(
+                    "supervisor policy requires 'get', 'set', 'allow-tool', 'deny-tool', \
+                     'allow-command', or 'remove-command'"
+                        .to_owned(),
+                );
             };
             if rest.len() > 2 {
                 return Err(format!(
@@ -3467,8 +3518,71 @@ fn parse_supervisor(flags: &mut FlagSet, rest: &[String]) -> Result<Verb, String
                         },
                     )))
                 }
+                "allow-tool" | "deny-tool" => {
+                    let op = if action == "allow-tool" {
+                        SupervisorAllowlistOp::AllowTool
+                    } else {
+                        SupervisorAllowlistOp::DenyTool
+                    };
+                    let Some(name) = flags.value("--tool") else {
+                        return Err(format!("supervisor policy {action} requires --tool <name>"));
+                    };
+                    let expected_version = match flags.value("--expected-version") {
+                        Some(v) => Some(
+                            v.parse::<u64>()
+                                .map_err(|_| format!("invalid --expected-version '{v}'"))?,
+                        ),
+                        None => None,
+                    };
+                    let request_id = match flags.value("--request-id") {
+                        Some(v) => Some(parse_id("request id", &v)?),
+                        None => None,
+                    };
+                    Ok(Verb::SupervisorPolicyAllowlist(
+                        SupervisorPolicyAllowlistArgs {
+                            scope,
+                            op,
+                            name,
+                            expected_version,
+                            request_id,
+                        },
+                    ))
+                }
+                "allow-command" | "remove-command" => {
+                    let op = if action == "allow-command" {
+                        SupervisorAllowlistOp::AllowCommand
+                    } else {
+                        SupervisorAllowlistOp::RemoveCommand
+                    };
+                    let Some(name) = flags.value("--command") else {
+                        return Err(format!(
+                            "supervisor policy {action} requires --command <name>"
+                        ));
+                    };
+                    let expected_version = match flags.value("--expected-version") {
+                        Some(v) => Some(
+                            v.parse::<u64>()
+                                .map_err(|_| format!("invalid --expected-version '{v}'"))?,
+                        ),
+                        None => None,
+                    };
+                    let request_id = match flags.value("--request-id") {
+                        Some(v) => Some(parse_id("request id", &v)?),
+                        None => None,
+                    };
+                    Ok(Verb::SupervisorPolicyAllowlist(
+                        SupervisorPolicyAllowlistArgs {
+                            scope,
+                            op,
+                            name,
+                            expected_version,
+                            request_id,
+                        },
+                    ))
+                }
                 other => Err(format!(
-                    "unknown supervisor policy sub-verb '{other}'; use get or set"
+                    "unknown supervisor policy sub-verb '{other}'; use get, set, allow-tool, \
+                     deny-tool, allow-command, or remove-command"
                 )),
             }
         }

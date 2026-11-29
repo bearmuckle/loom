@@ -156,6 +156,23 @@ impl ReadOnlyCommandPolicy {
             ActionKind::Command
         }
     }
+
+    /// Returns the program names handled by the built-in read-only command
+    /// allowlist, in declaration order.
+    pub fn builtin_program_names() -> impl Iterator<Item = &'static str> {
+        READ_ONLY_PROGRAMS.iter().map(|spec| spec.program)
+    }
+
+    /// Returns `true` if `program` is already handled by the built-in
+    /// read-only command allowlist (case-insensitive, stripping a trailing
+    /// `.exe` suffix so Windows aliases cannot shadow built-ins).
+    pub fn is_builtin_program(program: &str) -> bool {
+        let lower = program.trim().to_ascii_lowercase();
+        let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+        READ_ONLY_PROGRAMS
+            .iter()
+            .any(|spec| spec.program == lower || spec.program == stem)
+    }
 }
 
 /// One program the read-only allowlist accepts, with the arguments it may carry.

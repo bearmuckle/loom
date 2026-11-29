@@ -1,24 +1,27 @@
-//! Supervisor CLI verbs: `supervisor policy get|set`, `supervisor decisions`,
-//! and `supervisor resolve`.
+//! Supervisor CLI verbs: `supervisor policy get|set|allow-tool|deny-tool|allow-command|remove-command`,
+//! `supervisor decisions`, and `supervisor resolve`.
 
 use std::io::Write;
 
 use loom_core::{RequestId, SupervisorProposalId, Timestamp};
 use loom_protocol::{
-    ClientRequest, QuestionStrategy, ServerResponse, SupervisorAction, SupervisorDecisionOutcome,
-    SupervisorDecisionRecord, SupervisorOverview, SupervisorPolicy, SupervisorProposalRecord,
-    SupervisorProposalStatus, SupervisorRequest, SupervisorResponse, SupervisorScope,
+    ClientRequest, QuestionStrategy, ServerResponse, SupervisorAction, SupervisorAllowlistCatalog,
+    SupervisorDecisionOutcome, SupervisorDecisionRecord, SupervisorOverview, SupervisorPolicy,
+    SupervisorProposalRecord, SupervisorProposalStatus, SupervisorRequest, SupervisorResponse,
+    SupervisorScope,
 };
 use serde_json::{Value, json};
 
-use crate::cli::args::{Invocation, SupervisorPolicySetArgs};
+use crate::cli::args::{
+    Invocation, SupervisorAllowlistOp, SupervisorPolicyAllowlistArgs, SupervisorPolicySetArgs,
+};
 use crate::cli::client::Client;
 use crate::cli::text::escape;
 
 use super::{Caller, Failure, Outcome, emit, handshake};
 
 /// `supervisor policy get`: read the stored (or dormant default) supervisor
-/// policy for a workspace or project scope.
+/// policy and read-only allowlist catalog for a workspace or project scope.
 pub(super) async fn policy_get<C: Client>(
     client: &mut C,
     invocation: &Invocation,
@@ -32,21 +35,23 @@ pub(super) async fn policy_get<C: Client>(
             scope,
         }))
         .await?;
-    let (version, stored, policy, updated_at) = match response {
+    let (version, stored, policy, updated_at, catalog) = match response {
         ServerResponse::Supervisor(SupervisorResponse::Policy {
             version,
             stored,
             policy,
             updated_at,
+            catalog,
             ..
-        }) => (version, stored, policy, updated_at),
+        }) => (version, stored, policy, updated_at, catalog),
         _ => return Err(Failure::unexpected(request_id, "supervisor policy")),
     };
     if !invocation.globals.json {
         emit_policy(out, scope, version, stored, &policy)?;
+        emit_catalog(out, &catalog)?;
     }
     Ok(Outcome::new(
-        policy_json(scope, version, stored, &policy, updated_at),
+        policy_json(scope, version, stored, &policy, updated_at, &catalog),
         caller.primary,
     ))
 }
@@ -121,21 +126,95 @@ pub(super) async fn policy_set<C: Client>(
             }),
         )
         .await?;
-    let (version, stored, policy, updated_at) = match response {
+    let (version, stored, policy, updated_at, catalog) = match response {
         ServerResponse::Supervisor(SupervisorResponse::Policy {
             version,
             stored,
             policy,
             updated_at,
+            catalog,
             ..
-        }) => (version, stored, policy, updated_at),
+        }) => (version, stored, policy, updated_at, catalog),
         _ => return Err(Failure::unexpected(request_id, "supervisor policy")),
     };
     if !invocation.globals.json {
         emit_policy(out, args.scope, version, stored, &policy)?;
     }
     Ok(Outcome::new(
-        policy_json(args.scope, version, stored, &policy, updated_at),
+        policy_json(args.scope, version, stored, &policy, updated_at, &catalog),
+        args.request_id.or(caller.primary),
+    )
+    .with_replayed(caller.replayed()))
+}
+
+/// `supervisor policy allow-tool|deny-tool|allow-command|remove-command`:
+/// perform a server-side allowlist merge against the stored policy without
+/// replacing unrelated policy fields.
+pub(super) async fn policy_allowlist<C: Client>(
+    client: &mut C,
+    invocation: &Invocation,
+    args: &SupervisorPolicyAllowlistArgs,
+    out: &mut dyn Write,
+) -> Result<Outcome, Failure> {
+    let mut caller = Caller::new(client);
+    handshake(&mut caller, &invocation.verb).await?;
+
+    let expected_version = match args.expected_version {
+        Some(version) => version,
+        None => match caller
+            .call(ClientRequest::Supervisor(SupervisorRequest::GetPolicy {
+                scope: args.scope,
+            }))
+            .await?
+        {
+            (_, ServerResponse::Supervisor(SupervisorResponse::Policy { version, .. })) => version,
+            (request_id, _) => return Err(Failure::unexpected(request_id, "supervisor policy")),
+        },
+    };
+
+    let request = match args.op {
+        SupervisorAllowlistOp::AllowTool => SupervisorRequest::AllowExtraTool {
+            scope: args.scope,
+            expected_version,
+            tool: args.name.clone(),
+        },
+        SupervisorAllowlistOp::DenyTool => SupervisorRequest::RemoveExtraTool {
+            scope: args.scope,
+            expected_version,
+            tool: args.name.clone(),
+        },
+        SupervisorAllowlistOp::AllowCommand => SupervisorRequest::AllowExtraCommand {
+            scope: args.scope,
+            expected_version,
+            command: args.name.clone(),
+        },
+        SupervisorAllowlistOp::RemoveCommand => SupervisorRequest::RemoveExtraCommand {
+            scope: args.scope,
+            expected_version,
+            command: args.name.clone(),
+        },
+    };
+
+    let request_id = args.request_id.unwrap_or_default();
+    let (request_id, response) = caller
+        .call_with_id(request_id, ClientRequest::Supervisor(request))
+        .await?;
+    let (version, stored, policy, updated_at, catalog) = match response {
+        ServerResponse::Supervisor(SupervisorResponse::Policy {
+            version,
+            stored,
+            policy,
+            updated_at,
+            catalog,
+            ..
+        }) => (version, stored, policy, updated_at, catalog),
+        _ => return Err(Failure::unexpected(request_id, "supervisor policy")),
+    };
+    if !invocation.globals.json {
+        emit_policy(out, args.scope, version, stored, &policy)?;
+    }
+    Ok(Outcome::new(
+        policy_json(args.scope, version, stored, &policy, updated_at, &catalog),
         args.request_id.or(caller.primary),
     )
     .with_replayed(caller.replayed()))
@@ -234,6 +313,18 @@ pub(super) async fn resolve<C: Client>(
     )
 }
 
+fn format_name_list(names: &[String]) -> String {
+    if names.is_empty() {
+        "none".to_owned()
+    } else {
+        names
+            .iter()
+            .map(|name| escape(name))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
 fn emit_policy(
     out: &mut dyn Write,
     scope: SupervisorScope,
@@ -270,6 +361,20 @@ fn emit_policy(
     )?;
     emit(
         out,
+        &format!(
+            "afk.extra_read_only_tools {}\n",
+            format_name_list(&policy.afk.extra_read_only_tools)
+        ),
+    )?;
+    emit(
+        out,
+        &format!(
+            "afk.extra_read_only_commands {}\n",
+            format_name_list(&policy.afk.extra_read_only_commands)
+        ),
+    )?;
+    emit(
+        out,
         &format!("hung_watch.enabled {}\n", policy.hung_watch.enabled),
     )?;
     emit(
@@ -288,6 +393,38 @@ fn emit_policy(
         &format!(
             "usage_guard.warn_at_pct {}\n",
             policy.usage_guard.warn_at_pct
+        ),
+    )?;
+    Ok(())
+}
+
+fn emit_catalog(out: &mut dyn Write, catalog: &SupervisorAllowlistCatalog) -> Result<(), Failure> {
+    emit(
+        out,
+        &format!(
+            "catalog.builtin_read_only_tools {}\n",
+            format_name_list(&catalog.builtin_read_only_tools)
+        ),
+    )?;
+    emit(
+        out,
+        &format!(
+            "catalog.builtin_read_only_commands {}\n",
+            format_name_list(&catalog.builtin_read_only_commands)
+        ),
+    )?;
+    emit(
+        out,
+        &format!(
+            "catalog.forbidden_tools {}\n",
+            format_name_list(&catalog.forbidden_tools)
+        ),
+    )?;
+    emit(
+        out,
+        &format!(
+            "catalog.forbidden_commands {}\n",
+            format_name_list(&catalog.forbidden_commands)
         ),
     )?;
     Ok(())
@@ -351,6 +488,7 @@ fn policy_json(
     stored: bool,
     policy: &SupervisorPolicy,
     updated_at: Option<Timestamp>,
+    catalog: &SupervisorAllowlistCatalog,
 ) -> Value {
     json!({
         "scope": scope.to_string(),
@@ -358,5 +496,6 @@ fn policy_json(
         "stored": stored,
         "updated_at": updated_at.map(|ts| ts.as_unix_millis()),
         "policy": policy,
+        "catalog": catalog,
     })
 }

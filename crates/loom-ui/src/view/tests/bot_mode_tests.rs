@@ -476,3 +476,454 @@ fn bot_mode_open_proposals_wire_accept_reject_and_quick_settings_save(cx: &mut T
         "expected SetPolicy request from quick settings Save"
     );
 }
+
+#[cfg(not(target_family = "wasm"))]
+#[gpui_kit::test]
+fn settings_and_bot_mode_allowlists_and_carry_on_message_are_visible_and_wired(
+    cx: &mut TestAppContext,
+) {
+    use crate::backend_host::{BackendWorker, Job};
+    use loom_protocol::SupervisorAllowlistCatalog;
+
+    fn recv_supervisor_job(requests: &std::sync::mpsc::Receiver<Job>) -> Job {
+        for _ in 0..16 {
+            let job = requests
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("expected supervisor request");
+            if matches!(job.request.request, ClientRequest::Supervisor(_)) {
+                return job;
+            }
+        }
+        panic!("did not receive a Supervisor request");
+    }
+
+    cx.update(gpui_kit::init);
+    let (backend, requests) = BackendWorker::deferred_for_test();
+    let (handle, view) = open_bot_mode_window(cx, move |view| {
+        view.backend = backend.clone();
+        view.node_backends.clear();
+        view.node_backends
+            .insert(view.default_backend_node_id.clone(), backend);
+        view.bot_mode = true;
+        let ws = view.active_session.workspace_id;
+        view.supervisor.apply_policy(
+            SupervisorScope::Workspace(ws),
+            1,
+            true,
+            view.supervisor.policy.clone(),
+            SupervisorAllowlistCatalog::current(),
+        );
+    });
+
+    // 1. Bot-mode quick settings: Allowlists section, read-only catalogs, and carry-on message
+    //    are visible and exposed to accessibility.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("bot-mode-carry-on-message-input").visible());
+
+        // Scroll to the Allowlists section at the bottom of the bot-mode column.
+        view.update(cx, |view, cx| {
+            view.bot_mode_scroll_handle.scroll_to_bottom();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let allowlists = window.find("bot-mode-allowlists");
+        assert!(allowlists.visible());
+        assert_eq!(allowlists.role(), Some(Role::Region));
+        assert_eq!(allowlists.label(), Some("Allowlists"));
+
+        assert!(
+            window
+                .find("bot-mode-builtin-tools")
+                .value()
+                .is_some_and(|v| v.contains("read_file"))
+        );
+        assert!(
+            window
+                .find("bot-mode-builtin-commands")
+                .value()
+                .is_some_and(|v| v.contains("git") && v.contains("ls"))
+        );
+        assert!(
+            window
+                .find("bot-mode-forbidden-tools")
+                .value()
+                .is_some_and(|v| v.contains("run_command"))
+        );
+        assert!(
+            window
+                .find("bot-mode-forbidden-commands")
+                .value()
+                .is_some_and(|v| v.contains("bash") && v.contains("python"))
+        );
+
+        // Forbidden tool name shows a clear Role::Alert error and does not add it.
+        let tool_input = view
+            .read(cx)
+            .bot_mode_policy_inputs
+            .extra_tool
+            .clone()
+            .expect("bot-mode extra tool input");
+        tool_input.update(cx, |state, cx| {
+            state.set_value("run_command", window, cx);
+        });
+        window.click("bot-mode-extra-tool-add", cx);
+        window.render_frame(cx);
+        let err = window.find("bot-mode-allowlists-error");
+        assert!(err.visible());
+        assert_eq!(err.role(), Some(Role::Alert));
+        assert!(
+            err.label().is_some_and(
+                |label| label.contains("run_command") && label.contains("never allowed")
+            )
+        );
+        assert!(
+            view.read(cx)
+                .supervisor
+                .policy
+                .afk
+                .extra_read_only_tools
+                .is_empty()
+        );
+
+        // Forbidden command name (`bash`) and built-in (`git`) both show clear errors.
+        let cmd_input = view
+            .read(cx)
+            .bot_mode_policy_inputs
+            .extra_command
+            .clone()
+            .expect("bot-mode extra command input");
+        cmd_input.update(cx, |state, cx| {
+            state.set_value("bash", window, cx);
+        });
+        window.click("bot-mode-extra-command-add", cx);
+        window.render_frame(cx);
+        let err = window.find("bot-mode-allowlists-error");
+        assert!(err.visible());
+        assert!(err.label().is_some_and(|label| label.contains("bash")));
+        assert!(
+            view.read(cx)
+                .supervisor
+                .policy
+                .afk
+                .extra_read_only_commands
+                .is_empty()
+        );
+
+        cmd_input.update(cx, |state, cx| {
+            state.set_value("git", window, cx);
+        });
+        window.click("bot-mode-extra-command-add", cx);
+        window.render_frame(cx);
+        let err = window.find("bot-mode-allowlists-error");
+        assert!(err.visible());
+        assert!(err.label().is_some_and(|label| label.contains("git")));
+
+        // Add a valid extra tool (`custom_inspector`) -> dispatches AllowExtraTool merge request.
+        tool_input.update(cx, |state, cx| {
+            state.set_value("custom_inspector", window, cx);
+        });
+        window.click("bot-mode-extra-tool-add", cx);
+    })
+    .unwrap();
+
+    let add_tool_job = recv_supervisor_job(&requests);
+    let scope = view.read_with(cx, |view, _| view.active_supervisor_scope());
+    match &add_tool_job.request.request {
+        ClientRequest::Supervisor(SupervisorRequest::AllowExtraTool {
+            scope: req_scope,
+            expected_version,
+            tool,
+        }) => {
+            assert_eq!(*req_scope, scope);
+            assert_eq!(*expected_version, 1);
+            assert_eq!(tool, "custom_inspector");
+        }
+        other => panic!("expected AllowExtraTool, got {other:?}"),
+    }
+    let mut updated_policy = view.read_with(cx, |view, _| view.supervisor.policy.clone());
+    updated_policy
+        .afk
+        .extra_read_only_tools
+        .push("custom_inspector".to_owned());
+    add_tool_job
+        .reply
+        .send(ResponseEnvelope::success(
+            add_tool_job.request.request_id,
+            ServerResponse::Supervisor(SupervisorResponse::Policy {
+                scope,
+                version: 2,
+                stored: true,
+                policy: updated_policy.clone(),
+                updated_at: Some(Timestamp::now()),
+                catalog: Box::new(SupervisorAllowlistCatalog::current()),
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    // Remove the extra tool and add a valid extra command (`jq`) from bot-mode quick settings.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("bot-mode-extra-tool-item-0").visible());
+        window.click("bot-mode-extra-tool-remove-0", cx);
+    })
+    .unwrap();
+
+    let remove_tool_job = recv_supervisor_job(&requests);
+    match &remove_tool_job.request.request {
+        ClientRequest::Supervisor(SupervisorRequest::RemoveExtraTool {
+            expected_version,
+            tool,
+            ..
+        }) => {
+            assert_eq!(*expected_version, 2);
+            assert_eq!(tool, "custom_inspector");
+        }
+        other => panic!("expected RemoveExtraTool, got {other:?}"),
+    }
+    updated_policy.afk.extra_read_only_tools.clear();
+    remove_tool_job
+        .reply
+        .send(ResponseEnvelope::success(
+            remove_tool_job.request.request_id,
+            ServerResponse::Supervisor(SupervisorResponse::Policy {
+                scope,
+                version: 3,
+                stored: true,
+                policy: updated_policy.clone(),
+                updated_at: Some(Timestamp::now()),
+                catalog: Box::new(SupervisorAllowlistCatalog::current()),
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    // Edit carry-on message in bot-mode quick settings and click Save policy.
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.bot_mode_scroll_handle
+                .set_offset(gpui_kit::point(px(0.), px(0.)));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let carry_on = view
+            .read(cx)
+            .bot_mode_policy_inputs
+            .carry_on_message
+            .clone()
+            .expect("bot-mode carry-on input");
+        carry_on.update(cx, |state, cx| {
+            state.set_value("Bot-mode custom carry on", window, cx);
+        });
+        window.click("bot-mode-policy-save", cx);
+    })
+    .unwrap();
+
+    let bot_save_job = recv_supervisor_job(&requests);
+    match &bot_save_job.request.request {
+        ClientRequest::Supervisor(SupervisorRequest::SetPolicy { policy, .. }) => {
+            assert_eq!(policy.afk.carry_on_message, "Bot-mode custom carry on");
+        }
+        other => panic!("expected SetPolicy from bot-mode save, got {other:?}"),
+    }
+    updated_policy.afk.carry_on_message = "Bot-mode custom carry on".to_owned();
+    bot_save_job
+        .reply
+        .send(ResponseEnvelope::success(
+            bot_save_job.request.request_id,
+            ServerResponse::Supervisor(SupervisorResponse::Policy {
+                scope,
+                version: 4,
+                stored: true,
+                policy: updated_policy.clone(),
+                updated_at: Some(Timestamp::now()),
+                catalog: Box::new(SupervisorAllowlistCatalog::current()),
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    // 2. Open Settings -> Supervisor and verify Allowlists, add/remove command, and carry-on
+    //    message are visible and wired there too.
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.bot_mode = false;
+            view.show_surface(CoveringSurface::Settings(SettingsSection::Supervisor));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        view.update(cx, |view, cx| {
+            view.settings_scroll_handle.scroll_to_bottom();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let allowlists = window
+            .within("settings-dialog")
+            .find("supervisor-allowlists");
+        assert!(allowlists.visible());
+        assert_eq!(allowlists.role(), Some(Role::Region));
+        assert_eq!(allowlists.label(), Some("Allowlists"));
+        assert!(
+            window
+                .within("settings-dialog")
+                .find("supervisor-builtin-tools")
+                .value()
+                .is_some_and(|v| v.contains("read_file"))
+        );
+        assert!(
+            window
+                .within("settings-dialog")
+                .find("supervisor-builtin-commands")
+                .value()
+                .is_some_and(|v| v.contains("git"))
+        );
+        assert!(
+            window
+                .within("settings-dialog")
+                .find("supervisor-forbidden-tools")
+                .value()
+                .is_some_and(|v| v.contains("run_command"))
+        );
+        assert!(
+            window
+                .within("settings-dialog")
+                .find("supervisor-forbidden-commands")
+                .value()
+                .is_some_and(|v| v.contains("rm"))
+        );
+
+        // Add valid extra safe-shell program `jq` from Settings -> Supervisor.
+        let cmd_input = view
+            .read(cx)
+            .supervisor_settings_inputs
+            .extra_command
+            .clone()
+            .expect("settings extra command input");
+        cmd_input.update(cx, |state, cx| {
+            state.set_value("jq", window, cx);
+        });
+        window
+            .within("settings-dialog")
+            .click("supervisor-extra-command-add", cx);
+    })
+    .unwrap();
+
+    let add_cmd_job = recv_supervisor_job(&requests);
+    match &add_cmd_job.request.request {
+        ClientRequest::Supervisor(SupervisorRequest::AllowExtraCommand {
+            expected_version,
+            command,
+            ..
+        }) => {
+            assert_eq!(*expected_version, 4);
+            assert_eq!(command, "jq");
+        }
+        other => panic!("expected AllowExtraCommand, got {other:?}"),
+    }
+    updated_policy
+        .afk
+        .extra_read_only_commands
+        .push("jq".to_owned());
+    add_cmd_job
+        .reply
+        .send(ResponseEnvelope::success(
+            add_cmd_job.request.request_id,
+            ServerResponse::Supervisor(SupervisorResponse::Policy {
+                scope,
+                version: 5,
+                stored: true,
+                policy: updated_policy.clone(),
+                updated_at: Some(Timestamp::now()),
+                catalog: Box::new(SupervisorAllowlistCatalog::current()),
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    // Remove `jq` and edit carry-on message in Settings -> Supervisor.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .within("settings-dialog")
+                .find("supervisor-extra-command-item-0")
+                .visible()
+        );
+        window
+            .within("settings-dialog")
+            .click("supervisor-extra-command-remove-0", cx);
+    })
+    .unwrap();
+
+    let remove_cmd_job = recv_supervisor_job(&requests);
+    match &remove_cmd_job.request.request {
+        ClientRequest::Supervisor(SupervisorRequest::RemoveExtraCommand {
+            expected_version,
+            command,
+            ..
+        }) => {
+            assert_eq!(*expected_version, 5);
+            assert_eq!(command, "jq");
+        }
+        other => panic!("expected RemoveExtraCommand, got {other:?}"),
+    }
+    updated_policy.afk.extra_read_only_commands.clear();
+    remove_cmd_job
+        .reply
+        .send(ResponseEnvelope::success(
+            remove_cmd_job.request.request_id,
+            ServerResponse::Supervisor(SupervisorResponse::Policy {
+                scope,
+                version: 6,
+                stored: true,
+                policy: updated_policy.clone(),
+                updated_at: Some(Timestamp::now()),
+                catalog: Box::new(SupervisorAllowlistCatalog::current()),
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.settings_scroll_handle
+                .set_offset(gpui_kit::point(px(0.), px(-240.)));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .within("settings-dialog")
+                .find("supervisor-carry-on-message-input")
+                .visible()
+        );
+        let carry_on = view
+            .read(cx)
+            .supervisor_settings_inputs
+            .carry_on_message
+            .clone()
+            .expect("settings carry-on input");
+        carry_on.update(cx, |state, cx| {
+            state.set_value("Settings custom carry on", window, cx);
+        });
+        window
+            .within("settings-dialog")
+            .click("supervisor-policy-save", cx);
+    })
+    .unwrap();
+
+    let settings_save_job = recv_supervisor_job(&requests);
+    match &settings_save_job.request.request {
+        ClientRequest::Supervisor(SupervisorRequest::SetPolicy { policy, .. }) => {
+            assert_eq!(policy.afk.carry_on_message, "Settings custom carry on");
+        }
+        other => panic!("expected SetPolicy from settings save, got {other:?}"),
+    }
+}

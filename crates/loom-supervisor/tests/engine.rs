@@ -1,10 +1,12 @@
 use loom_core::{AgentSessionId, ProjectId, RunId, Timestamp, ToolCallId, WorkspaceId};
 use loom_supervisor::{
-    Action, AfkPolicy, CURRENT_POLICY_SCHEMA_VERSION, HungWatchPolicy, Observation,
-    QuestionStrategy, SupervisorDecisionOutcome, SupervisorDecisionRecord, SupervisorNoticeKind,
-    SupervisorOverview, SupervisorPolicy, SupervisorProposalResolution, SupervisorProposalStatus,
-    SupervisorScope, UsageGuardPolicy, decide, derive_decision_id, derive_proposal_id,
-    derive_request_id, is_read_only_tool_call, project_proposals, rule_based_simplest_answer,
+    Action, AfkPolicy, CURRENT_POLICY_SCHEMA_VERSION, FORBIDDEN_BLANKET_READ_ONLY_TOOLS,
+    FORBIDDEN_EXTRA_COMMANDS, HungWatchPolicy, MAX_EXTRA_READ_ONLY_COMMANDS,
+    MAX_EXTRA_READ_ONLY_TOOLS, Observation, QuestionStrategy, SupervisorAllowlistCatalog,
+    SupervisorDecisionOutcome, SupervisorDecisionRecord, SupervisorNoticeKind, SupervisorOverview,
+    SupervisorPolicy, SupervisorProposalResolution, SupervisorProposalStatus, SupervisorScope,
+    UsageGuardPolicy, decide, derive_decision_id, derive_proposal_id, derive_request_id,
+    is_read_only_tool_call, project_proposals, rule_based_simplest_answer,
 };
 use serde_json::json;
 
@@ -243,6 +245,7 @@ fn property_decide_never_returns_action_outside_enabled_behaviours() {
                                 deny_after_secs: 10,
                                 carry_on_message: "carry on".to_owned(),
                                 extra_read_only_tools: Vec::new(),
+                                extra_read_only_commands: Vec::new(),
                             },
                             hung_watch: HungWatchPolicy {
                                 enabled: hung_enabled,
@@ -313,12 +316,13 @@ fn read_only_classifier_allows_only_allowlisted_tools_and_safe_commands() {
         "wait_for_project_children",
         "list_project_message_recipients",
     ] {
-        assert!(is_read_only_tool_call(tool, &json!({}), &[]));
+        assert!(is_read_only_tool_call(tool, &json!({}), &[], &[]));
     }
     assert!(is_read_only_tool_call(
         "custom_inspector",
         &json!({}),
-        &extra
+        &extra,
+        &[],
     ));
 
     // Safe allowlisted shell commands, including scoped relative cwd and timeout_ms.
@@ -331,13 +335,19 @@ fn read_only_classifier_allows_only_allowlisted_tools_and_safe_commands() {
         ("rg", json!(["SupervisorPolicy", "crates"])),
     ] {
         assert!(
-            is_read_only_tool_call("run_command", &json!({"command": cmd, "args": args}), &[],),
+            is_read_only_tool_call(
+                "run_command",
+                &json!({"command": cmd, "args": args}),
+                &[],
+                &[],
+            ),
             "expected {cmd} {args} to be read-only"
         );
     }
     assert!(is_read_only_tool_call(
         "run_command",
         &json!({"command": "ls", "args": ["-la"], "cwd": "crates/loom-core", "timeout_ms": 5000}),
+        &[],
         &[],
     ));
 
@@ -417,7 +427,7 @@ fn read_only_classifier_allows_only_allowlisted_tools_and_safe_commands() {
         ),
     ] {
         assert!(
-            !is_read_only_tool_call(tool, &args, &extra),
+            !is_read_only_tool_call(tool, &args, &extra, &[]),
             "expected {tool} {args} to fail closed"
         );
     }
@@ -436,7 +446,7 @@ fn read_only_classifier_allows_only_allowlisted_tools_and_safe_commands() {
     ] {
         let extra_with_forbidden = vec![forbidden.to_owned()];
         assert!(
-            !is_read_only_tool_call(forbidden, &json!({}), &extra_with_forbidden),
+            !is_read_only_tool_call(forbidden, &json!({}), &extra_with_forbidden, &[]),
             "expected forbidden tool {forbidden} to fail closed even if listed in extra_read_only_tools"
         );
         let mut bad_policy = SupervisorPolicy::default();
@@ -598,4 +608,213 @@ fn request_ids_and_proposals_are_deterministic_and_project_overview() {
     // Rules-only answerer never returns empty text.
     assert!(!rule_based_simplest_answer("Should we refactor?").is_empty());
     assert!(!rule_based_simplest_answer("Continue? (y/n)").is_empty());
+}
+
+#[test]
+fn extra_read_only_commands_classifier_and_validation_fail_closed() {
+    let extra_tools = vec!["custom_inspector".to_owned()];
+    let extra_commands = vec!["jq".to_owned()];
+
+    // Built-in safe shell commands still pass; built-in mutating git subcommands still fail.
+    for (cmd, args) in [
+        ("ls", json!(["-la"])),
+        ("cat", json!(["Cargo.toml"])),
+        ("git", json!(["status"])),
+    ] {
+        assert!(
+            is_read_only_tool_call(
+                "run_command",
+                &json!({"command": cmd, "args": args}),
+                &extra_tools,
+                &extra_commands,
+            ),
+            "expected built-in {cmd} {args} to stay read-only"
+        );
+    }
+    for (cmd, args) in [
+        ("git", json!(["push"])),
+        ("git", json!(["commit", "-m", "nope"])),
+    ] {
+        assert!(
+            !is_read_only_tool_call(
+                "run_command",
+                &json!({"command": cmd, "args": args}),
+                &extra_tools,
+                &extra_commands,
+            ),
+            "expected {cmd} {args} to fail closed"
+        );
+    }
+
+    // Even if someone forces "git" into extra_read_only_commands in memory,
+    // extras must never widen built-in programs.
+    let poisoned_git = vec!["git".to_owned()];
+    assert!(!is_read_only_tool_call(
+        "run_command",
+        &json!({"command": "git", "args": ["push"]}),
+        &[],
+        &poisoned_git,
+    ));
+    assert!(!is_read_only_tool_call(
+        "run_command",
+        &json!({"command": "git", "args": ["commit", "file.rs"]}),
+        &[],
+        &poisoned_git,
+    ));
+
+    // Adding `jq` allows safe operands and the tiny help/version flag set.
+    for args in [
+        json!([".", "file.json"]),
+        json!([".items", "crates/loom-core/Cargo.toml"]),
+        json!(["-h"]),
+        json!(["--help"]),
+        json!(["--version"]),
+        json!(["-V"]),
+    ] {
+        assert!(
+            is_read_only_tool_call(
+                "run_command",
+                &json!({"command": "jq", "args": args}),
+                &[],
+                &extra_commands,
+            ),
+            "expected jq {args} to be read-only via extra_read_only_commands"
+        );
+    }
+
+    // Disallowed options, metacharacters, `..`, absolute paths, unknown keys,
+    // path-qualified binaries, and non-allowlisted commands all fail closed.
+    for payload in [
+        json!({"command": "jq", "args": ["-c", ".", "file.json"]}),
+        json!({"command": "jq", "args": ["--eval", ".", "file.json"]}),
+        json!({"command": "jq", "args": ["-v"]}),
+        json!({"command": "jq", "args": ["-e", ".", "file.json"]}),
+        json!({"command": "jq", "args": ["-f", "script.jq", "file.json"]}),
+        json!({"command": "jq", "args": ["--exec", "sh"]}),
+        json!({"command": "jq", "args": ["-o", "out.json"]}),
+        json!({"command": "jq", "args": ["--output", "out.json"]}),
+        json!({"command": "jq", "args": [".", "../secret.json"]}),
+        json!({"command": "jq", "args": ["..", "file.json"]}),
+        json!({"command": "jq", "args": [".", "/etc/passwd"]}),
+        json!({"command": "jq", "args": [".; rm -rf /", "file.json"]}),
+        json!({"command": "jq", "args": ["$(whoami)", "file.json"]}),
+        json!({"command": "jq", "args": [".", "file.json"], "cwd": "../outside"}),
+        json!({"command": "jq", "args": [".", "file.json"], "env": {"A": "1"}}),
+        json!({"command": "/bin/jq", "args": [".", "file.json"]}),
+        json!({"command": "./jq", "args": [".", "file.json"]}),
+        json!({"command": "yq", "args": [".", "file.yaml"]}),
+    ] {
+        assert!(
+            !is_read_only_tool_call("run_command", &payload, &extra_tools, &extra_commands),
+            "expected {payload} to fail closed"
+        );
+    }
+
+    // Extra tools still cannot sneak `run_command` through even if forced in memory.
+    let poisoned_tools = vec!["run_command".to_owned()];
+    assert!(!is_read_only_tool_call(
+        "run_command",
+        &json!({"command": "yq", "args": [".", "file.yaml"]}),
+        &poisoned_tools,
+        &[],
+    ));
+
+    // Policy validation rejects forbidden commands, built-in commands (including git),
+    // paths, metacharacters, empty strings, and >64 entries.
+    for rejected in [
+        "python", "python3", "bash", "sh", "rm", "curl", "find", "git", "GIT", "git.exe",
+        "bash.exe", "ls", "cat", "rg", "/bin/jq", "./jq", "..", ".", "", "   ", "jq;sh",
+        "jq | cat", "-jq", "jq\n",
+    ] {
+        let mut policy = SupervisorPolicy::default();
+        policy.afk.extra_read_only_commands = vec![rejected.to_owned()];
+        assert!(
+            policy.validate().is_err(),
+            "expected extra_read_only_commands to reject '{rejected}'"
+        );
+    }
+
+    // Too many entries (> 64) fail validation for both tools and commands.
+    let mut too_many_cmds = SupervisorPolicy::default();
+    too_many_cmds.afk.extra_read_only_commands = (0..=MAX_EXTRA_READ_ONLY_COMMANDS)
+        .map(|i| format!("cmd{i}"))
+        .collect();
+    assert!(too_many_cmds.validate().is_err());
+
+    let mut too_many_tools = SupervisorPolicy::default();
+    too_many_tools.afk.extra_read_only_tools = (0..=MAX_EXTRA_READ_ONLY_TOOLS)
+        .map(|i| format!("tool_{i}"))
+        .collect();
+    assert!(too_many_tools.validate().is_err());
+
+    // Stored v1 policies without `extra_read_only_commands` keep loading cleanly.
+    let legacy_v1 = json!({
+        "schema_version": 1,
+        "afk": {
+            "enabled": true,
+            "read_only_auto_approve": true,
+            "question_strategy": "escalate",
+            "deny_after_secs": 300,
+            "carry_on_message": "Carry on",
+            "extra_read_only_tools": ["my_tool"]
+        }
+    });
+    let loaded = SupervisorPolicy::from_json_value(legacy_v1).unwrap();
+    assert_eq!(loaded.schema_version, CURRENT_POLICY_SCHEMA_VERSION);
+    assert_eq!(loaded.afk.extra_read_only_tools, vec!["my_tool".to_owned()]);
+    assert!(loaded.afk.extra_read_only_commands.is_empty());
+
+    // Normalize trims and deduplicates extra commands and tools.
+    let mut policy = SupervisorPolicy::default();
+    policy.afk.extra_read_only_commands = vec![" jq ".to_owned(), "jq".to_owned(), "yq".to_owned()];
+    let normalized = policy.normalized().unwrap();
+    assert_eq!(
+        normalized.afk.extra_read_only_commands,
+        vec!["jq".to_owned(), "yq".to_owned()]
+    );
+
+    // Policy merge helpers are idempotent on duplicate add / absent remove and preserve other fields.
+    let mut merged = SupervisorPolicy::default();
+    merged.afk.enabled = true;
+    merged.afk.carry_on_message = "Custom carry on".to_owned();
+    merged.allow_extra_read_only_tool(" my_tool ").unwrap();
+    merged.allow_extra_read_only_tool("my_tool").unwrap();
+    assert_eq!(merged.afk.extra_read_only_tools, vec!["my_tool".to_owned()]);
+    merged.allow_extra_read_only_command(" jq ").unwrap();
+    merged.allow_extra_read_only_command("jq").unwrap();
+    assert_eq!(merged.afk.extra_read_only_commands, vec!["jq".to_owned()]);
+    merged.remove_extra_read_only_tool("absent_tool").unwrap();
+    merged.remove_extra_read_only_command("absent_cmd").unwrap();
+    merged.remove_extra_read_only_tool("my_tool").unwrap();
+    merged.remove_extra_read_only_command("jq").unwrap();
+    assert!(merged.afk.extra_read_only_tools.is_empty());
+    assert!(merged.afk.extra_read_only_commands.is_empty());
+    assert!(merged.afk.enabled);
+    assert_eq!(merged.afk.carry_on_message, "Custom carry on");
+
+    // Catalog reflects the classifier constants directly.
+    let catalog = SupervisorAllowlistCatalog::current();
+    assert!(
+        catalog
+            .builtin_read_only_tools
+            .contains(&"read_file".to_owned())
+    );
+    assert!(
+        catalog
+            .builtin_read_only_commands
+            .contains(&"git".to_owned())
+    );
+    assert!(
+        catalog
+            .builtin_read_only_commands
+            .contains(&"ls".to_owned())
+    );
+    assert_eq!(
+        catalog.forbidden_tools.len(),
+        FORBIDDEN_BLANKET_READ_ONLY_TOOLS.len()
+    );
+    assert_eq!(
+        catalog.forbidden_commands.len(),
+        FORBIDDEN_EXTRA_COMMANDS.len()
+    );
 }
