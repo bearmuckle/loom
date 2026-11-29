@@ -77,6 +77,7 @@ uuid_id!(CredentialId);
 uuid_id!(AccessRequestId);
 uuid_id!(SupervisorDecisionId);
 uuid_id!(SupervisorProposalId);
+uuid_id!(SupervisorPresetId);
 
 impl RequestId {
     /// Returns the immutable Unix-millisecond issue time for UUIDv7 request IDs.

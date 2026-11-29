@@ -3,8 +3,8 @@
 //! live decision feed.
 
 use loom_protocol::{
-    SupervisorDecisionOutcome, SupervisorDecisionRecord, SupervisorProposalRecord,
-    format_preference_model_id,
+    FieldProvenance, QuestionStrategy, SupervisorDecisionOutcome, SupervisorDecisionRecord,
+    SupervisorPolicyField, SupervisorProposalRecord, format_preference_model_id,
 };
 
 use crate::view::supervisor::supervisor_action_summary;
@@ -194,7 +194,14 @@ impl LoomView {
                 SupervisorSettingsSurface::BotMode,
                 connected,
                 cx,
-            ));
+            ))
+            .child(self.render_supervisor_instructions_and_presets_section(
+                SupervisorSettingsSurface::BotMode,
+                connected,
+                phone,
+                cx,
+            ))
+            .child(self.render_bot_mode_composer(connected, phone, cx));
 
         let scroll_area = div()
             .relative()
@@ -590,8 +597,14 @@ impl LoomView {
                         &status_text,
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap_1()
+                            .children(self.render_supervisor_scope_preset_pill(
+                                SupervisorSettingsSurface::BotMode,
+                                connected,
+                                cx,
+                            ))
                             .child(
                                 Button::new("bot-mode-scope-workspace")
                                     .label("Workspace")
@@ -638,7 +651,7 @@ impl LoomView {
                             .flex()
                             .flex_wrap()
                             .items_center()
-                            .gap_3()
+                            .gap_2()
                             .child(settings_stepper(
                                 "bot-mode-deny-after-value",
                                 Button::new("bot-mode-deny-after-decrease")
@@ -663,6 +676,13 @@ impl LoomView {
                                         cx.notify();
                                     })),
                             ))
+                            .children(self.render_supervisor_provenance_controls(
+                                SupervisorSettingsSurface::BotMode,
+                                connected,
+                                "deny-after",
+                                SupervisorPolicyField::AfkDenyAfterSecs,
+                                cx,
+                            ))
                             .child(
                                 Switch::new("bot-mode-afk-toggle")
                                     .checked(policy.afk.enabled)
@@ -677,7 +697,14 @@ impl LoomView {
                                             });
                                         }
                                     }),
-                            ),
+                            )
+                            .children(self.render_supervisor_provenance_controls(
+                                SupervisorSettingsSurface::BotMode,
+                                connected,
+                                "afk-enabled",
+                                SupervisorPolicyField::AfkEnabled,
+                                cx,
+                            )),
                         false,
                         phone,
                     ))
@@ -688,7 +715,7 @@ impl LoomView {
                             .flex()
                             .flex_wrap()
                             .items_center()
-                            .gap_3()
+                            .gap_2()
                             .child(settings_stepper(
                                 "bot-mode-hung-threshold-value",
                                 Button::new("bot-mode-hung-threshold-decrease")
@@ -719,6 +746,13 @@ impl LoomView {
                                         cx.notify();
                                     })),
                             ))
+                            .children(self.render_supervisor_provenance_controls(
+                                SupervisorSettingsSurface::BotMode,
+                                connected,
+                                "hung-threshold",
+                                SupervisorPolicyField::HungWatchThresholdSecs,
+                                cx,
+                            ))
                             .child(
                                 Switch::new("bot-mode-hung-watch-toggle")
                                     .checked(policy.hung_watch.enabled)
@@ -733,7 +767,14 @@ impl LoomView {
                                             });
                                         }
                                     }),
-                            ),
+                            )
+                            .children(self.render_supervisor_provenance_controls(
+                                SupervisorSettingsSurface::BotMode,
+                                connected,
+                                "hung-watch",
+                                SupervisorPolicyField::HungWatchEnabled,
+                                cx,
+                            )),
                         false,
                         phone,
                     ))
@@ -744,7 +785,7 @@ impl LoomView {
                             .flex()
                             .flex_wrap()
                             .items_center()
-                            .gap_3()
+                            .gap_2()
                             .child(settings_stepper(
                                 "bot-mode-usage-warn-value",
                                 Button::new("bot-mode-usage-warn-decrease")
@@ -771,6 +812,13 @@ impl LoomView {
                                         cx.notify();
                                     })),
                             ))
+                            .children(self.render_supervisor_provenance_controls(
+                                SupervisorSettingsSurface::BotMode,
+                                connected,
+                                "usage-warn",
+                                SupervisorPolicyField::UsageGuardWarnAtPct,
+                                cx,
+                            ))
                             .child(
                                 Switch::new("bot-mode-usage-guard-toggle")
                                     .checked(policy.usage_guard.enabled)
@@ -785,11 +833,22 @@ impl LoomView {
                                             });
                                         }
                                     }),
-                            ),
+                            )
+                            .children(self.render_supervisor_provenance_controls(
+                                SupervisorSettingsSurface::BotMode,
+                                connected,
+                                "usage-guard",
+                                SupervisorPolicyField::UsageGuardEnabled,
+                                cx,
+                            )),
                         false,
                         phone,
                     ))
-                    .child(self.render_supervisor_carry_on_row(SupervisorSettingsSurface::BotMode)),
+                    .child(self.render_supervisor_carry_on_row(
+                        SupervisorSettingsSurface::BotMode,
+                        connected,
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -835,6 +894,8 @@ impl LoomView {
     pub(super) fn render_supervisor_carry_on_row(
         &self,
         surface: SupervisorSettingsSurface,
+        connected: bool,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let prefix = match surface {
             SupervisorSettingsSurface::Settings => "supervisor",
@@ -858,9 +919,24 @@ impl LoomView {
                     .gap_0p5()
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(rgb(0xf3f4f6))
-                            .child("Carry-on message"),
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(0xf3f4f6))
+                                    .child("Carry-on message"),
+                            )
+                            .children(self.render_supervisor_provenance_controls(
+                                surface,
+                                connected,
+                                "carry-on-message",
+                                SupervisorPolicyField::AfkCarryOnMessage,
+                                cx,
+                            )),
                     )
                     .child(div().text_xs().text_color(rgb(0x8f98a6)).child(
                         "Message attached when AFK mode rejects a non-read-only approval after \
@@ -1068,18 +1144,34 @@ impl LoomView {
                                 }),
                         )
                         .child(
-                            Button::new(remove_id)
-                                .label("Remove")
-                                .ghost()
-                                .xsmall()
-                                .accessibility_label(format!("Remove model preference {kind}"))
-                                .disabled(!connected || busy)
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.remove_supervisor_model_preference(
-                                        remove_kind.clone(),
-                                        cx,
-                                    );
-                                })),
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_1()
+                                .children(self.render_supervisor_provenance_controls(
+                                    surface,
+                                    connected,
+                                    &format!("model-pref-{idx}"),
+                                    SupervisorPolicyField::ModelPreference(Some(kind.clone())),
+                                    cx,
+                                ))
+                                .child(
+                                    Button::new(remove_id)
+                                        .label("Remove")
+                                        .ghost()
+                                        .xsmall()
+                                        .accessibility_label(format!(
+                                            "Remove model preference {kind}"
+                                        ))
+                                        .disabled(!connected || busy)
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            view.remove_supervisor_model_preference(
+                                                remove_kind.clone(),
+                                                cx,
+                                            );
+                                        })),
+                                ),
                         ),
                 );
             }
@@ -1525,10 +1617,25 @@ impl LoomView {
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xf3f4f6))
-                            .child("Extra read-only tools"),
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xf3f4f6))
+                                    .child("Extra read-only tools"),
+                            )
+                            .children(self.render_supervisor_provenance_controls(
+                                surface,
+                                connected,
+                                "extra-tools",
+                                SupervisorPolicyField::AfkExtraReadOnlyTools,
+                                cx,
+                            )),
                     )
                     .child(extra_tool_chips)
                     .child(
@@ -1578,10 +1685,25 @@ impl LoomView {
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xf3f4f6))
-                            .child("Extra safe-shell programs"),
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xf3f4f6))
+                                    .child("Extra safe-shell programs"),
+                            )
+                            .children(self.render_supervisor_provenance_controls(
+                                surface,
+                                connected,
+                                "extra-commands",
+                                SupervisorPolicyField::AfkExtraReadOnlyCommands,
+                                cx,
+                            )),
                     )
                     .child(extra_command_chips)
                     .child(
@@ -1695,6 +1817,942 @@ impl LoomView {
                     .take(50)
                     .enumerate()
                     .map(|(idx, decision)| render_bot_mode_decision_row(idx, decision)),
+            )
+    }
+
+    pub(super) fn render_supervisor_scope_preset_pill(
+        &self,
+        surface: SupervisorSettingsSurface,
+        connected: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        let preset_id = self.supervisor.applied_preset_id?;
+        let prefix = match surface {
+            SupervisorSettingsSurface::Settings => "supervisor",
+            SupervisorSettingsSurface::BotMode => "bot-mode",
+        };
+        let preset_name = self
+            .supervisor
+            .applied_preset_name
+            .as_deref()
+            .unwrap_or("Preset");
+        let preset_version = self.supervisor.applied_preset_version.unwrap_or(1);
+        let pill_text = format!("Preset: {preset_name} v{preset_version}");
+        let busy = self.supervisor.policy_busy();
+
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .id(format!("{prefix}-applied-preset-pill"))
+                        .test_support()
+                        .role(Role::Label)
+                        .aria_label(format!("Applied preset {preset_id}"))
+                        .aria_value(pill_text.clone())
+                        .px_2()
+                        .py_0p5()
+                        .rounded_sm()
+                        .bg(rgb(0x202b3b))
+                        .text_xs()
+                        .text_color(rgb(0x93c5fd))
+                        .child(pill_text),
+                )
+                .child(
+                    Button::new(format!("{prefix}-preset-detach"))
+                        .label("Detach")
+                        .ghost()
+                        .xsmall()
+                        .accessibility_label("Detach applied preset")
+                        .disabled(!connected || busy)
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.detach_supervisor_preset(cx);
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn render_supervisor_provenance_controls(
+        &self,
+        surface: SupervisorSettingsSurface,
+        connected: bool,
+        slug: &str,
+        field: SupervisorPolicyField,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        self.supervisor.applied_preset_id?;
+        let prefix = match surface {
+            SupervisorSettingsSurface::Settings => "supervisor",
+            SupervisorSettingsSurface::BotMode => "bot-mode",
+        };
+        let prov = self.supervisor.field_provenance(&field);
+        let (label, bg, fg) = match prov {
+            FieldProvenance::Preset => ("Preset", 0x202b3b, 0x93c5fd),
+            FieldProvenance::Override => ("Override", 0x2a2313, 0xfcd34d),
+            FieldProvenance::Local => return None,
+        };
+        let busy = self.supervisor.policy_busy();
+        let mut group = div().flex().items_center().gap_1().child(
+            div()
+                .id(format!("{prefix}-provenance-{slug}"))
+                .test_support()
+                .role(Role::Label)
+                .aria_label(label)
+                .aria_value(label)
+                .px_1p5()
+                .py_0p5()
+                .rounded_sm()
+                .bg(rgb(bg))
+                .text_xs()
+                .text_color(rgb(fg))
+                .child(label),
+        );
+        if prov == FieldProvenance::Override {
+            group = group.child(
+                Button::new(format!("{prefix}-reset-{slug}"))
+                    .label("Reset")
+                    .ghost()
+                    .xsmall()
+                    .accessibility_label(format!("Reset {slug} override to preset"))
+                    .disabled(!connected || busy)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.clear_supervisor_override(field.clone(), cx);
+                    })),
+            );
+        }
+        Some(group.into_any_element())
+    }
+
+    pub(super) fn render_supervisor_instructions_and_presets_section(
+        &self,
+        surface: SupervisorSettingsSurface,
+        connected: bool,
+        phone: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let prefix = match surface {
+            SupervisorSettingsSurface::Settings => "supervisor",
+            SupervisorSettingsSurface::BotMode => "bot-mode",
+        };
+        let busy = self.supervisor.policy_busy();
+        let inputs = self.supervisor_inputs(surface);
+        let instr_input = inputs.instructions.as_ref();
+
+        let instructions_card = div()
+            .id(format!("{prefix}-instructions-section"))
+            .test_support()
+            .role(Role::Region)
+            .aria_label("Behavior instructions")
+            .w_full()
+            .p_3()
+            .rounded_lg()
+            .bg(rgb(0x171c25))
+            .border_1()
+            .border_color(rgb(0x293244))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1p5()
+                            .min_w(px(0.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xf3f4f6))
+                                    .child("Behavior instructions"),
+                            )
+                            .children(self.render_supervisor_provenance_controls(
+                                surface,
+                                connected,
+                                "instructions",
+                                SupervisorPolicyField::Instructions,
+                                cx,
+                            )),
+                    )
+                    .child(
+                        Button::new(format!("{prefix}-instructions-save"))
+                            .label("Save instructions")
+                            .ghost()
+                            .xsmall()
+                            .accessibility_label("Save supervisor behavior instructions")
+                            .disabled(!connected || busy)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.save_supervisor_policy_from(surface, cx);
+                            })),
+                    ),
+            )
+            .when_some(instr_input, |el, input| {
+                el.child(
+                    div()
+                        .id(format!("{prefix}-instructions-input"))
+                        .test_support()
+                        .w_full()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(0x293244))
+                        .bg(rgb(0x11151d))
+                        .p_1p5()
+                        .child(
+                            Textarea::new(input)
+                                .aria_label("Behavior instructions")
+                                .h(px(56.)),
+                        ),
+                )
+            });
+
+        let mut preset_rows = div().w_full().flex().flex_col().gap_1p5();
+        if self.supervisor.presets.is_empty() {
+            preset_rows = preset_rows.child(div().text_xs().text_color(rgb(0x64748b)).child(
+                if self.supervisor.loading_presets {
+                    "Loading global presets…"
+                } else {
+                    "No supervisor presets loaded yet."
+                },
+            ));
+        } else {
+            for (idx, preset) in self.supervisor.presets.iter().enumerate() {
+                let preset_id = preset.id;
+                let preset_for_edit = preset.clone();
+                let is_applied = self.supervisor.applied_preset_id == Some(preset.id);
+                let row = div()
+                    .id(format!("{prefix}-preset-row-{idx}"))
+                    .test_support()
+                    .role(Role::Group)
+                    .aria_label(preset.name.clone())
+                    .w_full()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded_md()
+                    .bg(rgb(0x1b1d24))
+                    .border_1()
+                    .border_color(if is_applied {
+                        rgb(0x3b82f6)
+                    } else {
+                        rgb(0x30343f)
+                    })
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1p5()
+                            .min_w(px(0.))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xf3f4f6))
+                                    .child(preset.name.clone()),
+                            )
+                            .when(preset.builtin, |el| {
+                                el.child(
+                                    div()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .bg(rgb(0x20242c))
+                                        .text_xs()
+                                        .text_color(rgb(0x94a3b8))
+                                        .child("Built-in"),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(0x8f98a6))
+                                    .child(format!("v{}", preset.version)),
+                            )
+                            .when(is_applied, |el| {
+                                el.child(
+                                    div()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .bg(rgb(0x202b3b))
+                                        .text_xs()
+                                        .text_color(rgb(0x93c5fd))
+                                        .child("Applied"),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new(format!("{prefix}-preset-apply-{idx}"))
+                                    .label(if is_applied { "Re-apply" } else { "Apply" })
+                                    .ghost()
+                                    .xsmall()
+                                    .accessibility_label(format!("Apply preset {}", preset.name))
+                                    .disabled(!connected || busy)
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.apply_supervisor_preset(preset_id, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new(format!("{prefix}-preset-edit-{idx}"))
+                                    .label("Edit")
+                                    .ghost()
+                                    .xsmall()
+                                    .accessibility_label(format!("Edit preset {}", preset.name))
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.open_edit_preset_editor(preset_for_edit.clone(), cx);
+                                    })),
+                            )
+                            .when(!preset.builtin, |el| {
+                                el.child(
+                                    Button::new(format!("{prefix}-preset-delete-{idx}"))
+                                        .label("Delete")
+                                        .ghost()
+                                        .xsmall()
+                                        .accessibility_label(format!(
+                                            "Delete preset {}",
+                                            preset.name
+                                        ))
+                                        .disabled(!connected || busy || is_applied)
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            view.delete_supervisor_preset(preset_id, cx);
+                                        })),
+                                )
+                            }),
+                    );
+                preset_rows = preset_rows.child(row);
+            }
+        }
+
+        let editor_card = self.supervisor.preset_editor.as_ref().map(|draft| {
+            let strategy_label = match draft.bundle.afk.question_strategy {
+                QuestionStrategy::Escalate => "Strategy: Escalate",
+                QuestionStrategy::Simplest => "Strategy: Simplest",
+            };
+            let thinking_label = match inputs.preset_model_thinking {
+                Some(level) => format!("Thinking: {level}"),
+                None => "Thinking: none".to_owned(),
+            };
+            let title = if draft.preset_id.is_some() {
+                if draft.builtin {
+                    "Edit built-in preset".to_owned()
+                } else {
+                    format!("Edit preset (v{})", draft.expected_version)
+                }
+            } else {
+                "New global preset".to_owned()
+            };
+
+            let mut editor_tools = div().w_full().flex().flex_wrap().gap_1();
+            for (i, tool) in draft.bundle.afk.extra_read_only_tools.iter().enumerate() {
+                let tool_name = tool.clone();
+                editor_tools = editor_tools.child(
+                    Button::new(format!("{prefix}-preset-editor-tool-rm-{i}"))
+                        .label(format!("{tool_name} ×"))
+                        .ghost()
+                        .xsmall()
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.remove_preset_editor_extra_tool(&tool_name, cx);
+                        })),
+                );
+            }
+
+            let mut editor_cmds = div().w_full().flex().flex_wrap().gap_1();
+            for (i, cmd) in draft.bundle.afk.extra_read_only_commands.iter().enumerate() {
+                let cmd_name = cmd.clone();
+                editor_cmds = editor_cmds.child(
+                    Button::new(format!("{prefix}-preset-editor-cmd-rm-{i}"))
+                        .label(format!("{cmd_name} ×"))
+                        .ghost()
+                        .xsmall()
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.remove_preset_editor_extra_command(&cmd_name, cx);
+                        })),
+                );
+            }
+
+            let mut editor_models = div().w_full().flex().flex_wrap().gap_1();
+            for (i, (kind, pref)) in draft.bundle.model_preferences.iter().enumerate() {
+                let rm_kind = kind.clone();
+                editor_models = editor_models.child(
+                    Button::new(format!("{prefix}-preset-editor-model-rm-{i}"))
+                        .label(format!(
+                            "{kind}={} ×",
+                            format_preference_model_id(&pref.model)
+                        ))
+                        .ghost()
+                        .xsmall()
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.remove_preset_editor_model_pref(&rm_kind, cx);
+                        })),
+                );
+            }
+
+            div()
+                .id(format!("{prefix}-preset-editor"))
+                .test_support()
+                .role(Role::Group)
+                .aria_label("Preset editor")
+                .w_full()
+                .p_3()
+                .rounded_md()
+                .bg(rgb(0x11151d))
+                .border_1()
+                .border_color(rgb(0x334155))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(0xf3f4f6))
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new(format!("{prefix}-preset-editor-cancel"))
+                                        .label("Cancel")
+                                        .ghost()
+                                        .xsmall()
+                                        .disabled(busy)
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.close_preset_editor(cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new(format!("{prefix}-preset-editor-save"))
+                                        .label(if self.supervisor.saving_preset {
+                                            "Saving…"
+                                        } else {
+                                            "Save preset"
+                                        })
+                                        .primary()
+                                        .xsmall()
+                                        .disabled(!connected || busy)
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            view.save_preset_editor(surface, cx);
+                                        })),
+                                ),
+                        ),
+                )
+                .when_some(inputs.preset_name.as_ref(), |el, input| {
+                    el.child(focusable_input(
+                        input,
+                        KitInput::new(input)
+                            .id(format!("{prefix}-preset-editor-name"))
+                            .aria_label("Preset name")
+                            .small(),
+                    ))
+                })
+                .when_some(inputs.preset_instructions.as_ref(), |el, input| {
+                    el.child(
+                        div()
+                            .id(format!("{prefix}-preset-editor-instructions"))
+                            .test_support()
+                            .w_full()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(0x293244))
+                            .bg(rgb(0x171c25))
+                            .p_1p5()
+                            .child(
+                                Textarea::new(input)
+                                    .aria_label("Preset behavior instructions")
+                                    .h(px(64.)),
+                            ),
+                    )
+                })
+                .when_some(inputs.preset_carry_on.as_ref(), |el, input| {
+                    el.child(focusable_input(
+                        input,
+                        KitInput::new(input)
+                            .id(format!("{prefix}-preset-editor-carry-on"))
+                            .aria_label("Preset carry-on message")
+                            .small(),
+                    ))
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            Button::new(format!("{prefix}-preset-editor-afk"))
+                                .label(format!("AFK: {}", draft.bundle.afk.enabled))
+                                .ghost()
+                                .xsmall()
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.toggle_preset_editor_afk(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new(format!("{prefix}-preset-editor-ro"))
+                                .label(format!(
+                                    "RO approve: {}",
+                                    draft.bundle.afk.read_only_auto_approve
+                                ))
+                                .ghost()
+                                .xsmall()
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.toggle_preset_editor_ro_auto_approve(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new(format!("{prefix}-preset-editor-strategy"))
+                                .label(strategy_label)
+                                .ghost()
+                                .xsmall()
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.cycle_preset_editor_strategy(cx);
+                                })),
+                        )
+                        .child(settings_stepper(
+                            match surface {
+                                SupervisorSettingsSurface::Settings => {
+                                    "supervisor-preset-editor-deny-after"
+                                }
+                                SupervisorSettingsSurface::BotMode => {
+                                    "bot-mode-preset-editor-deny-after"
+                                }
+                            },
+                            Button::new(format!("{prefix}-preset-editor-deny-dec"))
+                                .label("-")
+                                .xsmall()
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.adjust_preset_editor_deny_after(-30, cx);
+                                })),
+                            format!("Deny {}s", draft.bundle.afk.deny_after_secs),
+                            Button::new(format!("{prefix}-preset-editor-deny-inc"))
+                                .label("+")
+                                .xsmall()
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.adjust_preset_editor_deny_after(30, cx);
+                                })),
+                        ))
+                        .child(
+                            Button::new(format!("{prefix}-preset-editor-hung"))
+                                .label(format!(
+                                    "Hung {} ({}s)",
+                                    draft.bundle.hung_watch.enabled,
+                                    draft.bundle.hung_watch.threshold_secs
+                                ))
+                                .ghost()
+                                .xsmall()
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.toggle_preset_editor_hung_watch(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new(format!("{prefix}-preset-editor-hung-step"))
+                                .label("+60s")
+                                .ghost()
+                                .xsmall()
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.adjust_preset_editor_hung_threshold(60, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new(format!("{prefix}-preset-editor-usage"))
+                                .label(format!(
+                                    "Usage {} ({}%)",
+                                    draft.bundle.usage_guard.enabled,
+                                    draft.bundle.usage_guard.warn_at_pct
+                                ))
+                                .ghost()
+                                .xsmall()
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.toggle_preset_editor_usage_guard(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new(format!("{prefix}-preset-editor-usage-step"))
+                                .label("+5%")
+                                .ghost()
+                                .xsmall()
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.adjust_preset_editor_usage_warn(5, cx);
+                                })),
+                        ),
+                )
+                .child(editor_tools)
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .when_some(inputs.preset_extra_tool.as_ref(), |el, input| {
+                            el.child(
+                                focusable_input(
+                                    input,
+                                    KitInput::new(input)
+                                        .id(format!("{prefix}-preset-editor-tool-input"))
+                                        .small(),
+                                )
+                                .flex_1()
+                                .min_w(px(120.)),
+                            )
+                        })
+                        .child(
+                            Button::new(format!("{prefix}-preset-editor-tool-add"))
+                                .label("+ Tool")
+                                .ghost()
+                                .xsmall()
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.add_preset_editor_extra_tool(surface, cx);
+                                })),
+                        )
+                        .when_some(inputs.preset_extra_command.as_ref(), |el, input| {
+                            el.child(
+                                focusable_input(
+                                    input,
+                                    KitInput::new(input)
+                                        .id(format!("{prefix}-preset-editor-cmd-input"))
+                                        .small(),
+                                )
+                                .flex_1()
+                                .min_w(px(120.)),
+                            )
+                        })
+                        .child(
+                            Button::new(format!("{prefix}-preset-editor-cmd-add"))
+                                .label("+ Cmd")
+                                .ghost()
+                                .xsmall()
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.add_preset_editor_extra_command(surface, cx);
+                                })),
+                        ),
+                )
+                .child(editor_models)
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .when_some(inputs.preset_model_kind.as_ref(), |el, input| {
+                            el.child(
+                                focusable_input(
+                                    input,
+                                    KitInput::new(input)
+                                        .id(format!("{prefix}-preset-editor-model-kind"))
+                                        .small(),
+                                )
+                                .w(px(120.)),
+                            )
+                        })
+                        .when_some(inputs.preset_model_id.as_ref(), |el, input| {
+                            el.child(
+                                focusable_input(
+                                    input,
+                                    KitInput::new(input)
+                                        .id(format!("{prefix}-preset-editor-model-id"))
+                                        .small(),
+                                )
+                                .flex_1()
+                                .min_w(px(140.)),
+                            )
+                        })
+                        .child(
+                            Button::new(format!("{prefix}-preset-editor-model-thinking"))
+                                .label(thinking_label)
+                                .ghost()
+                                .xsmall()
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.cycle_preset_editor_model_thinking(surface, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new(format!("{prefix}-preset-editor-model-add"))
+                                .label("+ Model")
+                                .ghost()
+                                .xsmall()
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.add_preset_editor_model_pref(surface, cx);
+                                })),
+                        ),
+                )
+        });
+
+        let presets_card = div()
+            .id(format!("{prefix}-presets"))
+            .test_support()
+            .role(Role::Region)
+            .aria_label("Supervisor presets")
+            .w_full()
+            .p_3()
+            .rounded_lg()
+            .bg(rgb(0x171c25))
+            .border_1()
+            .border_color(rgb(0x293244))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id(format!("{prefix}-presets-heading"))
+                            .test_support()
+                            .role(Role::Heading)
+                            .aria_level(3)
+                            .aria_label("Supervisor presets")
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0xf3f4f6))
+                            .child("Global presets"),
+                    )
+                    .child(
+                        Button::new(format!("{prefix}-preset-new"))
+                            .label("+ New preset")
+                            .ghost()
+                            .xsmall()
+                            .accessibility_label("Create supervisor preset")
+                            .disabled(busy)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.open_new_preset_editor(cx);
+                            })),
+                    ),
+            )
+            .when_some(self.supervisor.preset_error.clone(), |el, error| {
+                el.child(
+                    div()
+                        .id(format!("{prefix}-presets-error"))
+                        .test_support()
+                        .role(Role::Alert)
+                        .aria_label(error.clone())
+                        .w_full()
+                        .p_2()
+                        .rounded_md()
+                        .bg(rgb(ERROR_CARD_SURFACE))
+                        .border_1()
+                        .border_color(rgb(ERROR_CARD_ACCENT))
+                        .text_xs()
+                        .text_color(rgb(ERROR_CARD_FOREGROUND))
+                        .child(error),
+                )
+            })
+            .child(preset_rows);
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .when(phone, |el| el.flex_col().gap_2())
+                    .when(!phone, |el| el.flex_row().items_start().gap_3())
+                    .child(
+                        div()
+                            .when(!phone, |el| el.flex_1().min_w(px(0.)))
+                            .when(phone, |el| el.w_full())
+                            .child(instructions_card),
+                    )
+                    .child(
+                        div()
+                            .when(!phone, |el| el.flex_1().min_w(px(0.)))
+                            .when(phone, |el| el.w_full())
+                            .child(presets_card),
+                    ),
+            )
+            .children(editor_card)
+    }
+
+    fn render_bot_mode_composer(
+        &self,
+        connected: bool,
+        phone: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let input = self
+            .supervisor_inputs(SupervisorSettingsSurface::BotMode)
+            .bot_chat_input
+            .as_ref();
+        let sending = self.supervisor.sending_chat;
+        let has_messages = !self.supervisor.chat_messages.is_empty();
+
+        div()
+            .id("bot-mode-composer")
+            .test_support()
+            .role(Role::Region)
+            .aria_label("Supervisor conversation")
+            .w_full()
+            .p_3()
+            .rounded_lg()
+            .bg(rgb(0x171c25))
+            .border_1()
+            .border_color(rgb(0x293244))
+            .when(phone, |el| el.p_2p5())
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .when_some(self.supervisor.chat_error.clone(), |el, err| {
+                el.child(
+                    div()
+                        .id("bot-mode-composer-error")
+                        .test_support()
+                        .role(Role::Alert)
+                        .text_xs()
+                        .text_color(rgb(ERROR_CARD_FOREGROUND))
+                        .child(err),
+                )
+            })
+            .when(has_messages, |el| {
+                let mut rows = div()
+                    .id("bot-mode-composer-messages")
+                    .test_support()
+                    .w_full()
+                    .max_h(px(140.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5();
+                for (idx, entry) in self.supervisor.chat_messages.iter().enumerate() {
+                    let source_tag = if entry.used_fallback {
+                        "rules-only fallback".to_owned()
+                    } else if let Some(model) = entry.model_id.as_deref() {
+                        format!("model: {}", format_preference_model_id(model))
+                    } else {
+                        "supervisor".to_owned()
+                    };
+                    rows = rows.child(
+                        div()
+                            .id(format!("bot-mode-composer-reply-{idx}"))
+                            .test_support()
+                            .role(Role::Group)
+                            .aria_label(format!("Supervisor reply: {}", entry.reply))
+                            .w_full()
+                            .p_2()
+                            .rounded_md()
+                            .bg(rgb(0x171c25))
+                            .border_1()
+                            .border_color(rgb(0x293244))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(0x94a3b8))
+                                            .child(format!("You: {}", entry.user)),
+                                    )
+                                    .child(
+                                        div()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .bg(if entry.used_fallback {
+                                                rgb(0x2a2313)
+                                            } else {
+                                                rgb(0x202b3b)
+                                            })
+                                            .text_xs()
+                                            .text_color(if entry.used_fallback {
+                                                rgb(0xfcd34d)
+                                            } else {
+                                                rgb(0x93c5fd)
+                                            })
+                                            .child(source_tag),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(0xe5e7eb))
+                                    .child(entry.reply.clone()),
+                            ),
+                    );
+                }
+                el.child(rows)
+            })
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(920.))
+                    .mx_auto()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when_some(input, |el, input| {
+                        el.child(
+                            focusable_input(
+                                input,
+                                KitInput::new(input)
+                                    .id("bot-mode-composer-input")
+                                    .aria_label("Ask the supervisor bot")
+                                    .small(),
+                            )
+                            .flex_1()
+                            .min_w(px(0.)),
+                        )
+                    })
+                    .child(
+                        Button::new("bot-mode-composer-send")
+                            .label(if sending { "Asking…" } else { "Ask" })
+                            .primary()
+                            .small()
+                            .accessibility_label("Send supervisor chat message")
+                            .disabled(!connected || sending)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.send_bot_mode_chat(cx);
+                            })),
+                    ),
             )
     }
 }

@@ -17,7 +17,7 @@ use loom_core::{
     ToolCallId, WorkspaceId,
 };
 use loom_model::ModelId;
-use loom_protocol::{QuestionStrategy, SupervisorScope};
+use loom_protocol::{QuestionStrategy, SupervisorPolicyField, SupervisorScope};
 
 /// The budget `--max-bytes` defaults to.
 pub(crate) const DEFAULT_MAX_BYTES: usize = 4096;
@@ -120,12 +120,35 @@ Verbs:
                 [--sub-agent <duration>]
                                     store a worker-wide archive-retention
                                     policy; the next sweep applies it
+  supervisor preset list            list all global supervisor presets
+  supervisor preset get (<preset-id> | --preset <id|name>)
+                                    inspect a global supervisor preset bundle
+  supervisor preset save --name <name> [--instructions <text>]
+                         [--afk <bool>] [--read-only-auto-approve <bool>]
+                         [--question-strategy simplest|escalate]
+                         [--deny-after <secs>] [--carry-on-message <text>]
+                         [--hung-watch <bool>] [--hung-threshold <secs>]
+                         [--usage-guard <bool>] [--usage-warn-pct <1..100>]
+                         [--policy-json <json>] [--request-id <uuid>]
+                                    create a new global supervisor preset
+  supervisor preset update (<id|name> | --preset <id|name>) [--name <name>]
+                           [--expected-version <n>] [--instructions <text>]
+                           [--afk <bool>] [--read-only-auto-approve <bool>]
+                           [--question-strategy simplest|escalate]
+                           [--deny-after <secs>] [--carry-on-message <text>]
+                           [--hung-watch <bool>] [--hung-threshold <secs>]
+                           [--usage-guard <bool>] [--usage-warn-pct <1..100>]
+                           [--policy-json <json>] [--request-id <uuid>]
+                                    update an existing global supervisor preset
+  supervisor preset delete (<id|name> | --preset <id|name>)
+                           [--request-id <uuid>]
+                                    delete a custom unapplied global preset
   supervisor policy get (--workspace <id> | --project <id>)
-                                    report the supervisor policy and allowlist
-                                    catalog for a workspace or project
+                                    report the supervisor policy, preset link,
+                                    provenance, and allowlist catalog
   supervisor policy set (--workspace <id> | --project <id>)
-                        [--expected-version <n>] [--afk <bool>]
-                        [--read-only-auto-approve <bool>]
+                        [--expected-version <n>] [--instructions <text>]
+                        [--afk <bool>] [--read-only-auto-approve <bool>]
                         [--question-strategy simplest|escalate]
                         [--deny-after <secs>] [--carry-on-message <text>]
                         [--hung-watch <bool>] [--hung-threshold <secs>]
@@ -133,6 +156,27 @@ Verbs:
                         [--policy-json <json>] [--request-id <uuid>]
                                     store a workspace or project supervisor
                                     policy with optimistic concurrency
+  supervisor policy apply-preset (--workspace <id> | --project <id>)
+                                 --preset <id|name> [--expected-version <n>]
+                                 [--request-id <uuid>]
+                                    link a global preset live to a scope
+  supervisor policy detach-preset (--workspace <id> | --project <id>)
+                                  [--expected-version <n>] [--request-id <uuid>]
+                                    materialize effective policy and unlink preset
+  supervisor policy set-override (--workspace <id> | --project <id>)
+                                 [--instructions <text>] [--afk <bool>]
+                                 [--read-only-auto-approve <bool>]
+                                 [--question-strategy simplest|escalate]
+                                 [--deny-after <secs>] [--carry-on-message <text>]
+                                 [--hung-watch <bool>] [--hung-threshold <secs>]
+                                 [--usage-guard <bool>] [--usage-warn-pct <1..100>]
+                                 [--overrides-json <json>]
+                                 [--expected-version <n>] [--request-id <uuid>]
+                                    merge field-level overrides on a linked policy
+  supervisor policy clear-override (--workspace <id> | --project <id>)
+                                   --field <field> [--expected-version <n>]
+                                   [--request-id <uuid>]
+                                    clear one override and restore preset value
   supervisor policy allow-tool (--workspace <id> | --project <id>) --tool <name>
                                [--expected-version <n>] [--request-id <uuid>]
                                     merge one extra read-only tool into the
@@ -934,11 +978,11 @@ pub(crate) struct SupervisorPolicyUnsetModelArgs {
     pub request_id: Option<RequestId>,
 }
 
-/// The flags of `supervisor policy set`.
-#[derive(Clone, Debug)]
-pub(crate) struct SupervisorPolicySetArgs {
-    pub scope: SupervisorScope,
-    pub expected_version: Option<u64>,
+/// Policy value flags shared across `supervisor policy set`, `preset save|update`,
+/// and `policy set-override`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SupervisorPolicyKnobFlags {
+    pub instructions: Option<String>,
     pub afk_enabled: Option<bool>,
     pub read_only_auto_approve: Option<bool>,
     pub question_strategy: Option<QuestionStrategy>,
@@ -948,7 +992,71 @@ pub(crate) struct SupervisorPolicySetArgs {
     pub hung_threshold_secs: Option<u64>,
     pub usage_guard_enabled: Option<bool>,
     pub usage_warn_at_pct: Option<u8>,
+}
+
+/// The flags of `supervisor preset save`.
+#[derive(Clone, Debug)]
+pub(crate) struct SupervisorPresetSaveArgs {
+    pub name: String,
+    pub knobs: SupervisorPolicyKnobFlags,
     pub policy_json: Option<String>,
+    pub request_id: Option<RequestId>,
+}
+
+/// The flags of `supervisor preset update`.
+#[derive(Clone, Debug)]
+pub(crate) struct SupervisorPresetUpdateArgs {
+    pub preset: String,
+    pub name: Option<String>,
+    pub expected_version: Option<u64>,
+    pub knobs: SupervisorPolicyKnobFlags,
+    pub policy_json: Option<String>,
+    pub request_id: Option<RequestId>,
+}
+
+/// The flags of `supervisor policy set`.
+#[derive(Clone, Debug)]
+pub(crate) struct SupervisorPolicySetArgs {
+    pub scope: SupervisorScope,
+    pub expected_version: Option<u64>,
+    pub knobs: SupervisorPolicyKnobFlags,
+    pub policy_json: Option<String>,
+    pub request_id: Option<RequestId>,
+}
+
+/// The flags of `supervisor policy apply-preset`.
+#[derive(Clone, Debug)]
+pub(crate) struct SupervisorPolicyApplyPresetArgs {
+    pub scope: SupervisorScope,
+    pub preset: String,
+    pub expected_version: Option<u64>,
+    pub request_id: Option<RequestId>,
+}
+
+/// The flags of `supervisor policy detach-preset`.
+#[derive(Clone, Debug)]
+pub(crate) struct SupervisorPolicyDetachPresetArgs {
+    pub scope: SupervisorScope,
+    pub expected_version: Option<u64>,
+    pub request_id: Option<RequestId>,
+}
+
+/// The flags of `supervisor policy set-override`.
+#[derive(Clone, Debug)]
+pub(crate) struct SupervisorPolicySetOverrideArgs {
+    pub scope: SupervisorScope,
+    pub knobs: SupervisorPolicyKnobFlags,
+    pub overrides_json: Option<String>,
+    pub expected_version: Option<u64>,
+    pub request_id: Option<RequestId>,
+}
+
+/// The flags of `supervisor policy clear-override`.
+#[derive(Clone, Debug)]
+pub(crate) struct SupervisorPolicyClearOverrideArgs {
+    pub scope: SupervisorScope,
+    pub field: SupervisorPolicyField,
+    pub expected_version: Option<u64>,
     pub request_id: Option<RequestId>,
 }
 
@@ -1027,6 +1135,16 @@ pub(crate) enum Verb {
     },
     RetentionGet,
     RetentionSet(RetentionSetArgs),
+    SupervisorPresetList,
+    SupervisorPresetGet {
+        preset: String,
+    },
+    SupervisorPresetSave(Box<SupervisorPresetSaveArgs>),
+    SupervisorPresetUpdate(Box<SupervisorPresetUpdateArgs>),
+    SupervisorPresetDelete {
+        preset: String,
+        request_id: Option<RequestId>,
+    },
     SupervisorPolicyGet {
         scope: SupervisorScope,
     },
@@ -1034,6 +1152,10 @@ pub(crate) enum Verb {
     SupervisorPolicyAllowlist(SupervisorPolicyAllowlistArgs),
     SupervisorPolicySetModel(Box<SupervisorPolicySetModelArgs>),
     SupervisorPolicyUnsetModel(SupervisorPolicyUnsetModelArgs),
+    SupervisorPolicyApplyPreset(SupervisorPolicyApplyPresetArgs),
+    SupervisorPolicyDetachPreset(SupervisorPolicyDetachPresetArgs),
+    SupervisorPolicySetOverride(Box<SupervisorPolicySetOverrideArgs>),
+    SupervisorPolicyClearOverride(SupervisorPolicyClearOverrideArgs),
     SupervisorDecisions {
         scope: Option<SupervisorScope>,
         since: Option<Timestamp>,
@@ -1227,11 +1349,20 @@ impl Verb {
             | Verb::Ls { .. }
             | Verb::RetentionGet
             | Verb::RetentionSet(_)
+            | Verb::SupervisorPresetList
+            | Verb::SupervisorPresetGet { .. }
+            | Verb::SupervisorPresetSave(_)
+            | Verb::SupervisorPresetUpdate(_)
+            | Verb::SupervisorPresetDelete { .. }
             | Verb::SupervisorPolicyGet { .. }
             | Verb::SupervisorPolicySet(_)
             | Verb::SupervisorPolicyAllowlist(_)
             | Verb::SupervisorPolicySetModel(_)
             | Verb::SupervisorPolicyUnsetModel(_)
+            | Verb::SupervisorPolicyApplyPreset(_)
+            | Verb::SupervisorPolicyDetachPreset(_)
+            | Verb::SupervisorPolicySetOverride(_)
+            | Verb::SupervisorPolicyClearOverride(_)
             | Verb::SupervisorDecisions { .. }
             | Verb::SupervisorResolve { .. }
             | Verb::CachePrune(_)
@@ -1363,6 +1494,11 @@ pub(crate) fn verb_name(verb: &Verb) -> &'static str {
         Verb::Result { .. } => "result",
         Verb::RetentionGet => "retention get",
         Verb::RetentionSet(_) => "retention set",
+        Verb::SupervisorPresetList => "supervisor preset list",
+        Verb::SupervisorPresetGet { .. } => "supervisor preset get",
+        Verb::SupervisorPresetSave(_) => "supervisor preset save",
+        Verb::SupervisorPresetUpdate(_) => "supervisor preset update",
+        Verb::SupervisorPresetDelete { .. } => "supervisor preset delete",
         Verb::SupervisorPolicyGet { .. } => "supervisor policy get",
         Verb::SupervisorPolicySet(_) => "supervisor policy set",
         Verb::SupervisorPolicyAllowlist(args) => match args.op {
@@ -1373,6 +1509,10 @@ pub(crate) fn verb_name(verb: &Verb) -> &'static str {
         },
         Verb::SupervisorPolicySetModel(_) => "supervisor policy set-model",
         Verb::SupervisorPolicyUnsetModel(_) => "supervisor policy unset-model",
+        Verb::SupervisorPolicyApplyPreset(_) => "supervisor policy apply-preset",
+        Verb::SupervisorPolicyDetachPreset(_) => "supervisor policy detach-preset",
+        Verb::SupervisorPolicySetOverride(_) => "supervisor policy set-override",
+        Verb::SupervisorPolicyClearOverride(_) => "supervisor policy clear-override",
         Verb::SupervisorDecisions { .. } => "supervisor decisions",
         Verb::SupervisorResolve { .. } => "supervisor resolve",
         Verb::CachePrune(_) => "cache prune",
@@ -2868,6 +3008,10 @@ fn arity(name: &str) -> Option<bool> {
         "--source" | "--state" | "--state-file" | "--question" | "--option" | "--threshold" => true,
         "--apply" => false,
         "--expected-version"
+        | "--instructions"
+        | "--preset"
+        | "--overrides-json"
+        | "--field"
         | "--afk"
         | "--read-only-auto-approve"
         | "--question-strategy"
@@ -3453,16 +3597,200 @@ fn parse_supervisor_scope(
     }
 }
 
+fn parse_expected_version(flags: &mut FlagSet) -> Result<Option<u64>, String> {
+    match flags.value("--expected-version") {
+        Some(v) => {
+            Ok(Some(v.parse::<u64>().map_err(|_| {
+                format!("invalid --expected-version '{v}'")
+            })?))
+        }
+        None => Ok(None),
+    }
+}
+
+fn parse_policy_knobs(flags: &mut FlagSet) -> Result<SupervisorPolicyKnobFlags, String> {
+    let instructions = flags.value("--instructions");
+    let afk_enabled = match flags.value("--afk") {
+        Some(v) => Some(parse_bool_flag("--afk", &v)?),
+        None => None,
+    };
+    let read_only_auto_approve = match flags.value("--read-only-auto-approve") {
+        Some(v) => Some(parse_bool_flag("--read-only-auto-approve", &v)?),
+        None => None,
+    };
+    let question_strategy = match flags.value("--question-strategy") {
+        Some(v) => Some(match v.trim().to_ascii_lowercase().as_str() {
+            "simplest" => QuestionStrategy::Simplest,
+            "escalate" => QuestionStrategy::Escalate,
+            other => {
+                return Err(format!(
+                    "--question-strategy must be 'simplest' or 'escalate', got '{other}'"
+                ));
+            }
+        }),
+        None => None,
+    };
+    let deny_after_secs = match flags.value("--deny-after") {
+        Some(v) => Some(
+            v.parse::<u64>()
+                .map_err(|_| format!("invalid --deny-after '{v}'"))?,
+        ),
+        None => None,
+    };
+    let carry_on_message = flags.value("--carry-on-message");
+    let hung_watch_enabled = match flags.value("--hung-watch") {
+        Some(v) => Some(parse_bool_flag("--hung-watch", &v)?),
+        None => None,
+    };
+    let hung_threshold_secs = match flags.value("--hung-threshold") {
+        Some(v) => Some(
+            v.parse::<u64>()
+                .map_err(|_| format!("invalid --hung-threshold '{v}'"))?,
+        ),
+        None => None,
+    };
+    let usage_guard_enabled = match flags.value("--usage-guard") {
+        Some(v) => Some(parse_bool_flag("--usage-guard", &v)?),
+        None => None,
+    };
+    let usage_warn_at_pct = match flags.value("--usage-warn-pct") {
+        Some(v) => Some(
+            v.parse::<u8>()
+                .map_err(|_| format!("invalid --usage-warn-pct '{v}'"))?,
+        ),
+        None => None,
+    };
+    Ok(SupervisorPolicyKnobFlags {
+        instructions,
+        afk_enabled,
+        read_only_auto_approve,
+        question_strategy,
+        deny_after_secs,
+        carry_on_message,
+        hung_watch_enabled,
+        hung_threshold_secs,
+        usage_guard_enabled,
+        usage_warn_at_pct,
+    })
+}
+
+fn parse_preset_ref(
+    flags: &mut FlagSet,
+    positional: Option<&String>,
+    verb: &str,
+) -> Result<String, String> {
+    let flag_val = flags.value("--preset");
+    match (positional.map(String::as_str), flag_val.as_deref()) {
+        (Some(_), Some(_)) => Err(format!(
+            "{verb}: pass either a positional preset or --preset, not both"
+        )),
+        (Some(p), None) | (None, Some(p)) if !p.trim().is_empty() => Ok(p.to_owned()),
+        _ => Err(format!("{verb} requires <id|name> or --preset <id|name>")),
+    }
+}
+
 fn parse_supervisor(flags: &mut FlagSet, rest: &[String]) -> Result<Verb, String> {
     let Some(sub_verb) = rest.first() else {
-        return Err("supervisor requires 'policy', 'decisions', or 'resolve'".to_owned());
+        return Err("supervisor requires 'preset', 'policy', 'decisions', or 'resolve'".to_owned());
     };
     match sub_verb.as_str() {
+        "preset" => {
+            let Some(action) = rest.get(1) else {
+                return Err(
+                    "supervisor preset requires 'list', 'get', 'save', 'update', or 'delete'"
+                        .to_owned(),
+                );
+            };
+            flags.verb = format!("supervisor preset {action}");
+            match action.as_str() {
+                "list" => {
+                    if rest.len() > 2 {
+                        return Err(format!(
+                            "supervisor preset list takes no positional arguments, got '{}'",
+                            rest[2]
+                        ));
+                    }
+                    Ok(Verb::SupervisorPresetList)
+                }
+                "get" => {
+                    if rest.len() > 3 {
+                        return Err(format!(
+                            "supervisor preset get takes at most one preset id/name, got '{}'",
+                            rest[3]
+                        ));
+                    }
+                    let preset = parse_preset_ref(flags, rest.get(2), "supervisor preset get")?;
+                    Ok(Verb::SupervisorPresetGet { preset })
+                }
+                "save" => {
+                    if rest.len() > 2 {
+                        return Err(format!(
+                            "supervisor preset save takes no positional arguments, got '{}'",
+                            rest[2]
+                        ));
+                    }
+                    let Some(name) = flags.value("--name") else {
+                        return Err("supervisor preset save requires --name <name>".to_owned());
+                    };
+                    let knobs = parse_policy_knobs(flags)?;
+                    let policy_json = flags.value("--policy-json");
+                    let request_id = parse_request_id(flags)?;
+                    Ok(Verb::SupervisorPresetSave(Box::new(
+                        SupervisorPresetSaveArgs {
+                            name,
+                            knobs,
+                            policy_json,
+                            request_id,
+                        },
+                    )))
+                }
+                "update" => {
+                    if rest.len() > 3 {
+                        return Err(format!(
+                            "supervisor preset update takes at most one preset id/name, got '{}'",
+                            rest[3]
+                        ));
+                    }
+                    let preset = parse_preset_ref(flags, rest.get(2), "supervisor preset update")?;
+                    let name = flags.value("--name");
+                    let expected_version = parse_expected_version(flags)?;
+                    let knobs = parse_policy_knobs(flags)?;
+                    let policy_json = flags.value("--policy-json");
+                    let request_id = parse_request_id(flags)?;
+                    Ok(Verb::SupervisorPresetUpdate(Box::new(
+                        SupervisorPresetUpdateArgs {
+                            preset,
+                            name,
+                            expected_version,
+                            knobs,
+                            policy_json,
+                            request_id,
+                        },
+                    )))
+                }
+                "delete" => {
+                    if rest.len() > 3 {
+                        return Err(format!(
+                            "supervisor preset delete takes at most one preset id/name, got '{}'",
+                            rest[3]
+                        ));
+                    }
+                    let preset = parse_preset_ref(flags, rest.get(2), "supervisor preset delete")?;
+                    let request_id = parse_request_id(flags)?;
+                    Ok(Verb::SupervisorPresetDelete { preset, request_id })
+                }
+                other => Err(format!(
+                    "unknown supervisor preset sub-verb '{other}'; use list, get, save, update, \
+                     or delete"
+                )),
+            }
+        }
         "policy" => {
             let Some(action) = rest.get(1) else {
                 return Err(
                     "supervisor policy requires 'get', 'set', 'allow-tool', 'deny-tool', \
-                     'allow-command', or 'remove-command'"
+                     'allow-command', 'remove-command', 'set-model', 'unset-model', \
+                     'apply-preset', 'detach-preset', 'set-override', or 'clear-override'"
                         .to_owned(),
                 );
             };
@@ -3477,81 +3805,15 @@ fn parse_supervisor(flags: &mut FlagSet, rest: &[String]) -> Result<Verb, String
             match action.as_str() {
                 "get" => Ok(Verb::SupervisorPolicyGet { scope }),
                 "set" => {
-                    let expected_version = match flags.value("--expected-version") {
-                        Some(v) => Some(
-                            v.parse::<u64>()
-                                .map_err(|_| format!("invalid --expected-version '{v}'"))?,
-                        ),
-                        None => None,
-                    };
-                    let afk_enabled = match flags.value("--afk") {
-                        Some(v) => Some(parse_bool_flag("--afk", &v)?),
-                        None => None,
-                    };
-                    let read_only_auto_approve = match flags.value("--read-only-auto-approve") {
-                        Some(v) => Some(parse_bool_flag("--read-only-auto-approve", &v)?),
-                        None => None,
-                    };
-                    let question_strategy = match flags.value("--question-strategy") {
-                        Some(v) => Some(match v.trim().to_ascii_lowercase().as_str() {
-                            "simplest" => QuestionStrategy::Simplest,
-                            "escalate" => QuestionStrategy::Escalate,
-                            other => {
-                                return Err(format!(
-                                    "--question-strategy must be 'simplest' or 'escalate', got '{other}'"
-                                ));
-                            }
-                        }),
-                        None => None,
-                    };
-                    let deny_after_secs = match flags.value("--deny-after") {
-                        Some(v) => Some(
-                            v.parse::<u64>()
-                                .map_err(|_| format!("invalid --deny-after '{v}'"))?,
-                        ),
-                        None => None,
-                    };
-                    let carry_on_message = flags.value("--carry-on-message");
-                    let hung_watch_enabled = match flags.value("--hung-watch") {
-                        Some(v) => Some(parse_bool_flag("--hung-watch", &v)?),
-                        None => None,
-                    };
-                    let hung_threshold_secs = match flags.value("--hung-threshold") {
-                        Some(v) => Some(
-                            v.parse::<u64>()
-                                .map_err(|_| format!("invalid --hung-threshold '{v}'"))?,
-                        ),
-                        None => None,
-                    };
-                    let usage_guard_enabled = match flags.value("--usage-guard") {
-                        Some(v) => Some(parse_bool_flag("--usage-guard", &v)?),
-                        None => None,
-                    };
-                    let usage_warn_at_pct = match flags.value("--usage-warn-pct") {
-                        Some(v) => Some(
-                            v.parse::<u8>()
-                                .map_err(|_| format!("invalid --usage-warn-pct '{v}'"))?,
-                        ),
-                        None => None,
-                    };
+                    let expected_version = parse_expected_version(flags)?;
+                    let knobs = parse_policy_knobs(flags)?;
                     let policy_json = flags.value("--policy-json");
-                    let request_id = match flags.value("--request-id") {
-                        Some(v) => Some(parse_id("request id", &v)?),
-                        None => None,
-                    };
+                    let request_id = parse_request_id(flags)?;
                     Ok(Verb::SupervisorPolicySet(Box::new(
                         SupervisorPolicySetArgs {
                             scope,
                             expected_version,
-                            afk_enabled,
-                            read_only_auto_approve,
-                            question_strategy,
-                            deny_after_secs,
-                            carry_on_message,
-                            hung_watch_enabled,
-                            hung_threshold_secs,
-                            usage_guard_enabled,
-                            usage_warn_at_pct,
+                            knobs,
                             policy_json,
                             request_id,
                         },
@@ -3566,17 +3828,8 @@ fn parse_supervisor(flags: &mut FlagSet, rest: &[String]) -> Result<Verb, String
                     let Some(name) = flags.value("--tool") else {
                         return Err(format!("supervisor policy {action} requires --tool <name>"));
                     };
-                    let expected_version = match flags.value("--expected-version") {
-                        Some(v) => Some(
-                            v.parse::<u64>()
-                                .map_err(|_| format!("invalid --expected-version '{v}'"))?,
-                        ),
-                        None => None,
-                    };
-                    let request_id = match flags.value("--request-id") {
-                        Some(v) => Some(parse_id("request id", &v)?),
-                        None => None,
-                    };
+                    let expected_version = parse_expected_version(flags)?;
+                    let request_id = parse_request_id(flags)?;
                     Ok(Verb::SupervisorPolicyAllowlist(
                         SupervisorPolicyAllowlistArgs {
                             scope,
@@ -3598,17 +3851,8 @@ fn parse_supervisor(flags: &mut FlagSet, rest: &[String]) -> Result<Verb, String
                             "supervisor policy {action} requires --command <name>"
                         ));
                     };
-                    let expected_version = match flags.value("--expected-version") {
-                        Some(v) => Some(
-                            v.parse::<u64>()
-                                .map_err(|_| format!("invalid --expected-version '{v}'"))?,
-                        ),
-                        None => None,
-                    };
-                    let request_id = match flags.value("--request-id") {
-                        Some(v) => Some(parse_id("request id", &v)?),
-                        None => None,
-                    };
+                    let expected_version = parse_expected_version(flags)?;
+                    let request_id = parse_request_id(flags)?;
                     Ok(Verb::SupervisorPolicyAllowlist(
                         SupervisorPolicyAllowlistArgs {
                             scope,
@@ -3637,17 +3881,8 @@ fn parse_supervisor(flags: &mut FlagSet, rest: &[String]) -> Result<Verb, String
                         None => None,
                     };
                     let fallbacks = flags.values("--fallback");
-                    let expected_version = match flags.value("--expected-version") {
-                        Some(v) => Some(
-                            v.parse::<u64>()
-                                .map_err(|_| format!("invalid --expected-version '{v}'"))?,
-                        ),
-                        None => None,
-                    };
-                    let request_id = match flags.value("--request-id") {
-                        Some(v) => Some(parse_id("request id", &v)?),
-                        None => None,
-                    };
+                    let expected_version = parse_expected_version(flags)?;
+                    let request_id = parse_request_id(flags)?;
                     Ok(Verb::SupervisorPolicySetModel(Box::new(
                         SupervisorPolicySetModelArgs {
                             scope,
@@ -3664,17 +3899,8 @@ fn parse_supervisor(flags: &mut FlagSet, rest: &[String]) -> Result<Verb, String
                     let Some(kind) = flags.value("--kind") else {
                         return Err("supervisor policy unset-model requires --kind <k>".to_owned());
                     };
-                    let expected_version = match flags.value("--expected-version") {
-                        Some(v) => Some(
-                            v.parse::<u64>()
-                                .map_err(|_| format!("invalid --expected-version '{v}'"))?,
-                        ),
-                        None => None,
-                    };
-                    let request_id = match flags.value("--request-id") {
-                        Some(v) => Some(parse_id("request id", &v)?),
-                        None => None,
-                    };
+                    let expected_version = parse_expected_version(flags)?;
+                    let request_id = parse_request_id(flags)?;
                     Ok(Verb::SupervisorPolicyUnsetModel(
                         SupervisorPolicyUnsetModelArgs {
                             scope,
@@ -3684,9 +3910,73 @@ fn parse_supervisor(flags: &mut FlagSet, rest: &[String]) -> Result<Verb, String
                         },
                     ))
                 }
+                "apply-preset" => {
+                    let Some(preset) = flags.value("--preset") else {
+                        return Err(
+                            "supervisor policy apply-preset requires --preset <id|name>".to_owned()
+                        );
+                    };
+                    let expected_version = parse_expected_version(flags)?;
+                    let request_id = parse_request_id(flags)?;
+                    Ok(Verb::SupervisorPolicyApplyPreset(
+                        SupervisorPolicyApplyPresetArgs {
+                            scope,
+                            preset,
+                            expected_version,
+                            request_id,
+                        },
+                    ))
+                }
+                "detach-preset" => {
+                    let expected_version = parse_expected_version(flags)?;
+                    let request_id = parse_request_id(flags)?;
+                    Ok(Verb::SupervisorPolicyDetachPreset(
+                        SupervisorPolicyDetachPresetArgs {
+                            scope,
+                            expected_version,
+                            request_id,
+                        },
+                    ))
+                }
+                "set-override" => {
+                    let knobs = parse_policy_knobs(flags)?;
+                    let overrides_json = flags.value("--overrides-json");
+                    let expected_version = parse_expected_version(flags)?;
+                    let request_id = parse_request_id(flags)?;
+                    Ok(Verb::SupervisorPolicySetOverride(Box::new(
+                        SupervisorPolicySetOverrideArgs {
+                            scope,
+                            knobs,
+                            overrides_json,
+                            expected_version,
+                            request_id,
+                        },
+                    )))
+                }
+                "clear-override" => {
+                    let Some(raw_field) = flags.value("--field") else {
+                        return Err(
+                            "supervisor policy clear-override requires --field <name>".to_owned()
+                        );
+                    };
+                    let field = raw_field
+                        .parse::<SupervisorPolicyField>()
+                        .map_err(|error| error.message)?;
+                    let expected_version = parse_expected_version(flags)?;
+                    let request_id = parse_request_id(flags)?;
+                    Ok(Verb::SupervisorPolicyClearOverride(
+                        SupervisorPolicyClearOverrideArgs {
+                            scope,
+                            field,
+                            expected_version,
+                            request_id,
+                        },
+                    ))
+                }
                 other => Err(format!(
                     "unknown supervisor policy sub-verb '{other}'; use get, set, allow-tool, \
-                     deny-tool, allow-command, remove-command, set-model, or unset-model"
+                     deny-tool, allow-command, remove-command, set-model, unset-model, \
+                     apply-preset, detach-preset, set-override, or clear-override"
                 )),
             }
         }

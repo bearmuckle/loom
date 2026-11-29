@@ -536,6 +536,16 @@ CREATE TABLE IF NOT EXISTS supervisor_policies (
     updated_at INTEGER NOT NULL CHECK(updated_at >= 0),
     PRIMARY KEY(scope_kind, scope_id)
 ) WITHOUT ROWID, STRICT;
+-- Global supervisor presets shared across all workspaces and projects.
+CREATE TABLE IF NOT EXISTS supervisor_presets (
+    id TEXT PRIMARY KEY NOT NULL CHECK(length(trim(id)) BETWEEN 1 AND 128),
+    name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 128),
+    builtin INTEGER NOT NULL DEFAULT 0 CHECK(builtin IN (0, 1)),
+    version INTEGER NOT NULL CHECK(version >= 1),
+    json TEXT NOT NULL CHECK(length(CAST(json AS BLOB)) <= 65536),
+    created_at INTEGER NOT NULL CHECK(created_at >= 0),
+    updated_at INTEGER NOT NULL CHECK(updated_at >= created_at)
+) WITHOUT ROWID, STRICT;
 -- People the backend knows. Identity is derived by the server from the
 -- credential a connection authenticated with; the display name is the one the
 -- operator bound to that credential.
@@ -1623,6 +1633,12 @@ fn migrate_schema_transaction(connection: &Connection, from_version: u32) -> Res
                 }
                 version = 26;
             }
+            // v27 adds the global `supervisor_presets` table via the idempotent
+            // baseline schema batch below and seeds the built-in Engineering
+            // lead preset iff absent.
+            26 => {
+                version = 27;
+            }
             other => return Err(unsupported_database_error(other)),
         }
     }
@@ -1630,6 +1646,7 @@ fn migrate_schema_transaction(connection: &Connection, from_version: u32) -> Res
     // revision that already had them, so re-apply the idempotent batches to
     // fill in anything an older database is missing.
     apply_baseline_schema(&transaction)?;
+    crate::supervisor::seed_builtin_supervisor_presets_in_tx(&transaction, Timestamp::now())?;
     let invalid_foreign_keys: bool = transaction
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
@@ -1745,6 +1762,7 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<()> {
         )
     })?;
     apply_baseline_schema(&transaction)?;
+    crate::supervisor::seed_builtin_supervisor_presets_in_tx(&transaction, Timestamp::now())?;
     transaction
         .pragma_update(None, "user_version", DATABASE_SCHEMA_VERSION)
         .map_err(|error| {

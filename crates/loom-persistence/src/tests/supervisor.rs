@@ -81,3 +81,135 @@ fn supervisor_policy_persists_across_reopen_and_enforces_optimistic_version() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn supervisor_presets_seed_once_enforce_concurrency_and_block_builtin_or_applied_delete() {
+    use loom_core::SupervisorPresetId;
+    use loom_supervisor::{
+        AfkPolicyOverrides, ENGINEERING_LEAD_PRESET_ID, SupervisorPolicyDocument,
+        SupervisorPolicyOverrides,
+    };
+
+    let dir = std::env::temp_dir().join(format!("loom-supervisor-presets-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("state.db");
+    let persistence = FilePersistence::new(&db_path).unwrap();
+    persistence
+        .seed_builtin_supervisor_presets(Timestamp::from_unix_millis(1_000))
+        .unwrap();
+
+    // Built-in Engineering lead is seeded on initial DB creation.
+    let seeded = persistence
+        .load_supervisor_preset(ENGINEERING_LEAD_PRESET_ID)
+        .unwrap()
+        .expect("built-in Engineering lead preset must be seeded");
+    assert!(seeded.builtin);
+    assert_eq!(seeded.version, 1);
+
+    // Edit the built-in preset and verify second boot/seed does not overwrite edits.
+    let mut edited_bundle = seeded.bundle.clone();
+    edited_bundle.instructions = "Edited lead instructions".to_owned();
+    let edited = persistence
+        .save_supervisor_preset(
+            ENGINEERING_LEAD_PRESET_ID,
+            1,
+            "Engineering lead",
+            &edited_bundle,
+            true,
+            Timestamp::from_unix_millis(seeded.created_at.as_unix_millis() + 1_000),
+        )
+        .unwrap();
+    assert_eq!(edited.version, 2);
+    assert_eq!(edited.bundle.instructions, "Edited lead instructions");
+
+    persistence
+        .seed_builtin_supervisor_presets(Timestamp::from_unix_millis(3_000))
+        .unwrap();
+    drop(persistence);
+    let reopened = FilePersistence::open(&db_path).unwrap();
+    let after_reopen = reopened
+        .load_supervisor_preset(ENGINEERING_LEAD_PRESET_ID)
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_reopen.version, 2);
+    assert_eq!(after_reopen.bundle.instructions, "Edited lead instructions");
+
+    // Deleting built-in preset is rejected.
+    let err = reopened
+        .delete_supervisor_preset(ENGINEERING_LEAD_PRESET_ID)
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidRequest);
+
+    // Create a custom preset; duplicate name is rejected with Conflict.
+    let custom_id = SupervisorPresetId::new();
+    let custom_bundle = SupervisorPolicy {
+        instructions: "Fast reviewer".to_owned(),
+        ..Default::default()
+    };
+    let custom = reopened
+        .save_supervisor_preset(
+            custom_id,
+            0,
+            "Fast reviewer",
+            &custom_bundle,
+            false,
+            Timestamp::from_unix_millis(4_000),
+        )
+        .unwrap();
+    assert!(!custom.builtin);
+    assert_eq!(custom.version, 1);
+
+    let dup_err = reopened
+        .save_supervisor_preset(
+            SupervisorPresetId::new(),
+            0,
+            "fast reviewer",
+            &custom_bundle,
+            false,
+            Timestamp::from_unix_millis(4_500),
+        )
+        .unwrap_err();
+    assert_eq!(dup_err.code, ErrorCode::Conflict);
+
+    // Apply custom preset to a workspace policy and save document.
+    let ws_scope = SupervisorScope::Workspace(WorkspaceId::new());
+    let doc = SupervisorPolicyDocument {
+        policy: SupervisorPolicy::default(),
+        applied_preset_id: Some(custom_id),
+        overrides: SupervisorPolicyOverrides {
+            afk: AfkPolicyOverrides {
+                enabled: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    };
+    let stored_policy = reopened
+        .save_supervisor_policy_document(ws_scope, 0, &doc, Timestamp::from_unix_millis(5_000))
+        .unwrap();
+    assert_eq!(stored_policy.applied_preset_id, Some(custom_id));
+    assert_eq!(stored_policy.overrides.afk.enabled, Some(true));
+
+    // Deleting a preset while applied is rejected with Conflict.
+    let in_use_err = reopened.delete_supervisor_preset(custom_id).unwrap_err();
+    assert_eq!(in_use_err.code, ErrorCode::Conflict);
+
+    // Detach and verify delete succeeds cleanly.
+    let detached_doc = SupervisorPolicyDocument {
+        policy: custom_bundle.clone(),
+        applied_preset_id: None,
+        overrides: SupervisorPolicyOverrides::default(),
+    };
+    reopened
+        .save_supervisor_policy_document(
+            ws_scope,
+            1,
+            &detached_doc,
+            Timestamp::from_unix_millis(6_000),
+        )
+        .unwrap();
+    reopened.delete_supervisor_preset(custom_id).unwrap();
+    assert_eq!(reopened.load_supervisor_preset(custom_id).unwrap(), None);
+
+    let _ = fs::remove_dir_all(&dir);
+}

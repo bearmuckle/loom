@@ -102,6 +102,7 @@ mod run_projection;
 mod serve;
 mod services;
 mod supervisor_driver;
+mod supervisor_model;
 pub mod update;
 mod util;
 

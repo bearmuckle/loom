@@ -92,6 +92,7 @@ impl LoomView {
             self.show_surface(CoveringSurface::Settings(section));
             if section == SettingsSection::Supervisor {
                 self.refresh_supervisor_policy(cx);
+                self.refresh_supervisor_presets(cx);
             }
         }
         cx.notify();

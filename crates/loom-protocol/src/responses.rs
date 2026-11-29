@@ -484,11 +484,28 @@ pub enum ServerResponse {
     Supervisor(SupervisorResponse),
 }
 
+/// Preset link, override map, and per-field provenance flattened into
+/// [`SupervisorResponse::Policy`] and boxed to keep `ServerResponse` compact.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SupervisorPolicyMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_preset_id: Option<SupervisorPresetId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_preset_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_preset_version: Option<u64>,
+    #[serde(default, skip_serializing_if = "SupervisorPolicyOverrides::is_empty")]
+    pub overrides: SupervisorPolicyOverrides,
+    #[serde(default)]
+    pub provenance: SupervisorPolicyProvenance,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum SupervisorResponse {
-    /// The supervisor policy for `scope`. When `stored` is `false`, `version`
-    /// is `0` and the supervisor is dormant for that scope.
+    /// The effective supervisor policy for `scope`, plus its preset link,
+    /// field-level overrides, and per-field provenance. When `stored` is
+    /// `false`, `version` is `0` and the supervisor is dormant for that scope.
     Policy {
         scope: SupervisorScope,
         version: u64,
@@ -498,6 +515,29 @@ pub enum SupervisorResponse {
         updated_at: Option<Timestamp>,
         #[serde(default)]
         catalog: Box<SupervisorAllowlistCatalog>,
+        #[serde(default, flatten)]
+        meta: Box<SupervisorPolicyMeta>,
+    },
+
+    /// Global supervisor preset list.
+    Presets { presets: Vec<SupervisorPreset> },
+
+    /// Single global supervisor preset.
+    Preset { preset: Box<SupervisorPreset> },
+
+    /// Confirmation that a global supervisor preset was deleted.
+    PresetDeleted { preset_id: SupervisorPresetId },
+
+    /// Reply from a bot-mode supervisor conversation turn.
+    ChatReply {
+        scope: SupervisorScope,
+        reply: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_id: Option<String>,
+        #[serde(default)]
+        used_fallback: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fallback_reason: Option<String>,
     },
 
     /// Journaled supervisor decisions and projected proposals.

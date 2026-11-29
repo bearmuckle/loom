@@ -1368,10 +1368,26 @@ loom-cli jev triage --session <session-id> --apply --threshold 0.95
 loom-cli project send <child-session-id> --text "prefer the smaller diff" \
   --request-id 0199f0f4-0000-7000-8000-000000000004
 
-# Configure the built-in supervisor, merge allowlist or model-preference entries, inspect its decision log, and resolve a proposal.
+# Inspect global supervisor presets, apply/override one live on a scope, manage allowlists/models, inspect decisions, and resolve proposals.
+loom-cli --token-file ~/.config/loom/token supervisor preset list --json
+loom-cli --token-file ~/.config/loom/token supervisor preset get 01900000-0000-4000-8000-000000000001
+loom-cli --token-file ~/.config/loom/token supervisor preset save --name "Strict review" \
+  --instructions "Keep diffs narrow and flag missing tests." --afk true --deny-after 90
+loom-cli --token-file ~/.config/loom/token supervisor preset update "Strict review" \
+  --expected-version 1 --usage-warn-pct 75
+loom-cli --token-file ~/.config/loom/token supervisor policy apply-preset --workspace <workspace-id> \
+  --preset "Strict review" --expected-version 0
+loom-cli --token-file ~/.config/loom/token supervisor policy set-override --workspace <workspace-id> \
+  --expected-version 1 --deny-after 45
+loom-cli --token-file ~/.config/loom/token supervisor policy clear-override --workspace <workspace-id> \
+  --expected-version 2 --field afk.deny_after_secs
+loom-cli --token-file ~/.config/loom/token supervisor policy detach-preset --workspace <workspace-id> \
+  --expected-version 3
+loom-cli --token-file ~/.config/loom/token supervisor preset delete "Strict review"
 loom-cli supervisor policy get --workspace <workspace-id>
 loom-cli supervisor policy set --workspace <workspace-id> --expected-version 0 \
-  --afk true --question-strategy simplest --deny-after 120 --usage-warn-pct 80
+  --instructions "Prioritize fast verification." --afk true --question-strategy simplest \
+  --deny-after 120 --usage-warn-pct 80
 loom-cli supervisor policy allow-tool --workspace <workspace-id> --tool custom_inspector
 loom-cli supervisor policy deny-tool --workspace <workspace-id> --tool custom_inspector
 loom-cli supervisor policy allow-command --workspace <workspace-id> --command jq
@@ -1385,6 +1401,22 @@ loom-cli supervisor resolve <proposal-id> --accept
 
 Protocol notes for headless clients driving supervisor proposals and runs:
 
+- `SupervisorResponse::Policy` returns the effective `policy` alongside flattened
+  `SupervisorPolicyMeta` fields (`applied_preset_id`, `applied_preset_name`,
+  `applied_preset_version`, sparse `overrides`, and per-field `provenance`:
+  `preset` | `override` | `local`). Presets live globally across workspaces;
+  updating a preset immediately updates every linked scope's effective policy
+  (except locally overridden fields) and emits
+  `WorkspaceEvent::SupervisorPresetChanged` plus
+  `WorkspaceEvent::SupervisorEffectivePolicyChanged`.
+- `SupervisorRequest::ApplyPreset` links a scope live (pre-filling overrides from
+  differing local settings except blank local `instructions`, which inherit the
+  preset); `DetachPreset` materializes the effective policy locally and clears
+  the link. `SupervisorRequest::Chat` and AFK `QuestionStrategy::Simplest`
+  combine the effective `instructions` with the non-negotiable rules floor and
+  fall back deterministically when no live supervisor model is available or on
+  model error/timeout (model output can never widen tool approvals beyond the
+  rules engine).
 - `RunRequest::StartSessionAgentRun`, `RunRequest::StartSessionAgentRunWithOptions`, and
   `RunRequest::SetAgentRunModel` carry an optional `thinking` field (`off`, `low`,
   `medium`, `high`, or `max`), omitted when unset for backward compatibility. OpenAI

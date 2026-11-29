@@ -188,6 +188,26 @@ pub enum Observation {
     },
 }
 
+/// Fail-closed rules floor guard for tool-call approvals.
+///
+/// Even if supervisor instructions or an external model suggest approving a
+/// call, execution is permitted **only** when `afk.enabled`,
+/// `afk.read_only_auto_approve`, and the allowlist classifier agree.
+pub fn rules_floor_allows_approval(
+    policy: &SupervisorPolicy,
+    tool_name: &str,
+    arguments: &serde_json::Value,
+) -> bool {
+    policy.afk.enabled
+        && policy.afk.read_only_auto_approve
+        && is_read_only_tool_call(
+            tool_name,
+            arguments,
+            &policy.afk.extra_read_only_tools,
+            &policy.afk.extra_read_only_commands,
+        )
+}
+
 /// Pure decision function: maps `(policy, observation, now)` to zero or more
 /// [`Action`] values with zero IO and zero side effects.
 pub fn decide(policy: &SupervisorPolicy, observation: &Observation, now: Timestamp) -> Vec<Action> {

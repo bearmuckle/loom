@@ -1331,23 +1331,27 @@ impl ProjectAgentTools {
             let matched_policy = connection
                 .backend
                 .supervisor
-                .get_policy(project_scope)
-                .filter(|stored| {
-                    stored
-                        .policy
-                        .resolve_model_preference(arguments.kind.as_deref())
-                        .is_some()
+                .get_effective_policy(project_scope)
+                .ok()
+                .filter(|resolved| {
+                    resolved.stored
+                        && resolved
+                            .policy
+                            .resolve_model_preference(arguments.kind.as_deref())
+                            .is_some()
                 })
                 .or_else(|| {
                     connection
                         .backend
                         .supervisor
-                        .get_policy(workspace_scope)
-                        .filter(|stored| {
-                            stored
-                                .policy
-                                .resolve_model_preference(arguments.kind.as_deref())
-                                .is_some()
+                        .get_effective_policy(workspace_scope)
+                        .ok()
+                        .filter(|resolved| {
+                            resolved.stored
+                                && resolved
+                                    .policy
+                                    .resolve_model_preference(arguments.kind.as_deref())
+                                    .is_some()
                         })
                 });
             if let Some(stored) = matched_policy {

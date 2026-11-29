@@ -57,8 +57,8 @@ pub use filesystem::{
 pub use id::{
     AccessRequestId, ActivityId, AgentMessageId, AgentSessionId, CheckpointId, CredentialId,
     EventSequence, InteractionId, ParticipantId, ProjectId, ProjectManagerWaitId, RepositoryId,
-    RequestId, RunAttemptId, RunId, StepId, SupervisorDecisionId, SupervisorProposalId, TaskId,
-    TerminalId, ToolCallId, WorkspaceId,
+    RequestId, RunAttemptId, RunId, StepId, SupervisorDecisionId, SupervisorPresetId,
+    SupervisorProposalId, TaskId, TerminalId, ToolCallId, WorkspaceId,
 };
 pub use jev::{
     DEFAULT_MAX_DECIDE_CALLS_PER_RUN, JevPolicy, JevSettings, ProjectJevPolicy, SessionJevPolicy,

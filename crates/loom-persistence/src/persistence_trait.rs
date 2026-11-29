@@ -1289,6 +1289,22 @@ impl<T: ProjectRepository + ?Sized> ProjectRepository for Arc<T> {
 }
 
 pub trait SupervisorRepository: Send + Sync {
+    fn seed_builtin_supervisor_presets(&self, now: Timestamp) -> Result<()>;
+    fn load_supervisor_preset(
+        &self,
+        id: loom_core::SupervisorPresetId,
+    ) -> Result<Option<loom_supervisor::SupervisorPreset>>;
+    fn load_all_supervisor_presets(&self) -> Result<Vec<loom_supervisor::SupervisorPreset>>;
+    fn save_supervisor_preset(
+        &self,
+        id: loom_core::SupervisorPresetId,
+        expected_version: u64,
+        name: &str,
+        bundle: &loom_supervisor::SupervisorPolicy,
+        builtin: bool,
+        now: Timestamp,
+    ) -> Result<loom_supervisor::SupervisorPreset>;
+    fn delete_supervisor_preset(&self, id: loom_core::SupervisorPresetId) -> Result<()>;
     fn load_supervisor_policy(
         &self,
         scope: loom_supervisor::SupervisorScope,
@@ -1301,9 +1317,50 @@ pub trait SupervisorRepository: Send + Sync {
         policy: &loom_supervisor::SupervisorPolicy,
         updated_at: Timestamp,
     ) -> Result<loom_supervisor::StoredSupervisorPolicy>;
+    fn save_supervisor_policy_document(
+        &self,
+        scope: loom_supervisor::SupervisorScope,
+        expected_version: u64,
+        document: &loom_supervisor::SupervisorPolicyDocument,
+        updated_at: Timestamp,
+    ) -> Result<loom_supervisor::StoredSupervisorPolicy>;
 }
 
 impl SupervisorRepository for FilePersistence {
+    fn seed_builtin_supervisor_presets(&self, now: Timestamp) -> Result<()> {
+        FilePersistence::seed_builtin_supervisor_presets(self, now)
+    }
+    fn load_supervisor_preset(
+        &self,
+        id: loom_core::SupervisorPresetId,
+    ) -> Result<Option<loom_supervisor::SupervisorPreset>> {
+        FilePersistence::load_supervisor_preset(self, id)
+    }
+    fn load_all_supervisor_presets(&self) -> Result<Vec<loom_supervisor::SupervisorPreset>> {
+        FilePersistence::load_all_supervisor_presets(self)
+    }
+    fn save_supervisor_preset(
+        &self,
+        id: loom_core::SupervisorPresetId,
+        expected_version: u64,
+        name: &str,
+        bundle: &loom_supervisor::SupervisorPolicy,
+        builtin: bool,
+        now: Timestamp,
+    ) -> Result<loom_supervisor::SupervisorPreset> {
+        FilePersistence::save_supervisor_preset(
+            self,
+            id,
+            expected_version,
+            name,
+            bundle,
+            builtin,
+            now,
+        )
+    }
+    fn delete_supervisor_preset(&self, id: loom_core::SupervisorPresetId) -> Result<()> {
+        FilePersistence::delete_supervisor_preset(self, id)
+    }
     fn load_supervisor_policy(
         &self,
         scope: loom_supervisor::SupervisorScope,
@@ -1322,9 +1379,50 @@ impl SupervisorRepository for FilePersistence {
     ) -> Result<loom_supervisor::StoredSupervisorPolicy> {
         FilePersistence::save_supervisor_policy(self, scope, expected_version, policy, updated_at)
     }
+    fn save_supervisor_policy_document(
+        &self,
+        scope: loom_supervisor::SupervisorScope,
+        expected_version: u64,
+        document: &loom_supervisor::SupervisorPolicyDocument,
+        updated_at: Timestamp,
+    ) -> Result<loom_supervisor::StoredSupervisorPolicy> {
+        FilePersistence::save_supervisor_policy_document(
+            self,
+            scope,
+            expected_version,
+            document,
+            updated_at,
+        )
+    }
 }
 
 impl<T: SupervisorRepository + ?Sized> SupervisorRepository for Arc<T> {
+    fn seed_builtin_supervisor_presets(&self, now: Timestamp) -> Result<()> {
+        (**self).seed_builtin_supervisor_presets(now)
+    }
+    fn load_supervisor_preset(
+        &self,
+        id: loom_core::SupervisorPresetId,
+    ) -> Result<Option<loom_supervisor::SupervisorPreset>> {
+        (**self).load_supervisor_preset(id)
+    }
+    fn load_all_supervisor_presets(&self) -> Result<Vec<loom_supervisor::SupervisorPreset>> {
+        (**self).load_all_supervisor_presets()
+    }
+    fn save_supervisor_preset(
+        &self,
+        id: loom_core::SupervisorPresetId,
+        expected_version: u64,
+        name: &str,
+        bundle: &loom_supervisor::SupervisorPolicy,
+        builtin: bool,
+        now: Timestamp,
+    ) -> Result<loom_supervisor::SupervisorPreset> {
+        (**self).save_supervisor_preset(id, expected_version, name, bundle, builtin, now)
+    }
+    fn delete_supervisor_preset(&self, id: loom_core::SupervisorPresetId) -> Result<()> {
+        (**self).delete_supervisor_preset(id)
+    }
     fn load_supervisor_policy(
         &self,
         scope: loom_supervisor::SupervisorScope,
@@ -1342,6 +1440,15 @@ impl<T: SupervisorRepository + ?Sized> SupervisorRepository for Arc<T> {
         updated_at: Timestamp,
     ) -> Result<loom_supervisor::StoredSupervisorPolicy> {
         (**self).save_supervisor_policy(scope, expected_version, policy, updated_at)
+    }
+    fn save_supervisor_policy_document(
+        &self,
+        scope: loom_supervisor::SupervisorScope,
+        expected_version: u64,
+        document: &loom_supervisor::SupervisorPolicyDocument,
+        updated_at: Timestamp,
+    ) -> Result<loom_supervisor::StoredSupervisorPolicy> {
+        (**self).save_supervisor_policy_document(scope, expected_version, document, updated_at)
     }
 }
 

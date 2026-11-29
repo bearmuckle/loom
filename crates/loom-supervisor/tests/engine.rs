@@ -241,6 +241,7 @@ fn property_decide_never_returns_action_outside_enabled_behaviours() {
                     for usage_enabled in [false, true] {
                         let policy = SupervisorPolicy {
                             schema_version: CURRENT_POLICY_SCHEMA_VERSION,
+                            instructions: String::new(),
                             afk: AfkPolicy {
                                 enabled: afk_enabled,
                                 read_only_auto_approve: ro_auto,

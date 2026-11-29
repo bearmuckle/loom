@@ -303,13 +303,23 @@ pub(crate) fn used_capabilities(verb: &Verb) -> CapabilitySet {
                 Capability::ConfigureArchiveRetention,
             ]);
         }
-        Verb::SupervisorPolicyGet { .. } | Verb::SupervisorDecisions { .. } => {
+        Verb::SupervisorPolicyGet { .. }
+        | Verb::SupervisorDecisions { .. }
+        | Verb::SupervisorPresetList
+        | Verb::SupervisorPresetGet { .. } => {
             capabilities.push(Capability::ReadSupervisorDecisions);
         }
         Verb::SupervisorPolicySet(_)
         | Verb::SupervisorPolicyAllowlist(_)
         | Verb::SupervisorPolicySetModel(_)
-        | Verb::SupervisorPolicyUnsetModel(_) => {
+        | Verb::SupervisorPolicyUnsetModel(_)
+        | Verb::SupervisorPresetSave(_)
+        | Verb::SupervisorPresetUpdate(_)
+        | Verb::SupervisorPresetDelete { .. }
+        | Verb::SupervisorPolicyApplyPreset(_)
+        | Verb::SupervisorPolicyDetachPreset(_)
+        | Verb::SupervisorPolicySetOverride(_)
+        | Verb::SupervisorPolicyClearOverride(_) => {
             capabilities.extend([
                 Capability::ReadSupervisorDecisions,
                 Capability::ConfigureSupervisor,
@@ -804,6 +814,19 @@ pub(crate) async fn run<C: Client>(
         }
         Verb::RetentionGet => operator::retention_get(client, invocation, out).await,
         Verb::RetentionSet(args) => operator::retention_set(client, invocation, args, out).await,
+        Verb::SupervisorPresetList => supervisor::preset_list(client, invocation, out).await,
+        Verb::SupervisorPresetGet { preset } => {
+            supervisor::preset_get(client, invocation, preset, out).await
+        }
+        Verb::SupervisorPresetSave(args) => {
+            supervisor::preset_save(client, invocation, args, out).await
+        }
+        Verb::SupervisorPresetUpdate(args) => {
+            supervisor::preset_update(client, invocation, args, out).await
+        }
+        Verb::SupervisorPresetDelete { preset, request_id } => {
+            supervisor::preset_delete(client, invocation, preset, *request_id, out).await
+        }
         Verb::SupervisorPolicyGet { scope } => {
             supervisor::policy_get(client, invocation, *scope, out).await
         }
@@ -818,6 +841,18 @@ pub(crate) async fn run<C: Client>(
         }
         Verb::SupervisorPolicyUnsetModel(args) => {
             supervisor::policy_unset_model(client, invocation, args, out).await
+        }
+        Verb::SupervisorPolicyApplyPreset(args) => {
+            supervisor::policy_apply_preset(client, invocation, args, out).await
+        }
+        Verb::SupervisorPolicyDetachPreset(args) => {
+            supervisor::policy_detach_preset(client, invocation, args, out).await
+        }
+        Verb::SupervisorPolicySetOverride(args) => {
+            supervisor::policy_set_override(client, invocation, args, out).await
+        }
+        Verb::SupervisorPolicyClearOverride(args) => {
+            supervisor::policy_clear_override(client, invocation, args, out).await
         }
         Verb::SupervisorDecisions {
             scope,

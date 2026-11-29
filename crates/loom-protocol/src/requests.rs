@@ -821,6 +821,65 @@ pub enum SupervisorRequest {
     RecordDecision {
         decision: Box<SupervisorDecisionRecord>,
     },
+
+    /// Lists all global supervisor presets (built-ins first, then alphabetical).
+    ListPresets,
+
+    /// Reads one global supervisor preset by ID.
+    GetPreset { preset_id: SupervisorPresetId },
+
+    /// Creates (`expected_version: 0`) or updates a global supervisor preset
+    /// under optimistic concurrency. Operators only; denied to the supervisor bot.
+    SavePreset {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preset_id: Option<SupervisorPresetId>,
+        expected_version: u64,
+        name: String,
+        bundle: Box<SupervisorPolicy>,
+    },
+
+    /// Deletes a non-built-in global supervisor preset iff no scope currently
+    /// applies it. Operators only; denied to the supervisor bot.
+    DeletePreset { preset_id: SupervisorPresetId },
+
+    /// Links `scope` to the global preset `preset_id` under optimistic
+    /// concurrency (`expected_version`). If the scope already had a local
+    /// policy, fields differing from the preset are preserved as overrides.
+    ApplyPreset {
+        scope: SupervisorScope,
+        preset_id: SupervisorPresetId,
+        expected_version: u64,
+    },
+
+    /// Clears the live preset link on `scope` by materializing the current
+    /// effective policy as a full local policy.
+    DetachPreset {
+        scope: SupervisorScope,
+        expected_version: u64,
+    },
+
+    /// Writes field-level overrides on a scope that has an applied preset,
+    /// without mutating the global preset.
+    SetOverride {
+        scope: SupervisorScope,
+        expected_version: u64,
+        overrides: Box<SupervisorPolicyOverrides>,
+    },
+
+    /// Clears one field-level override on a scope that has an applied preset,
+    /// restoring the preset's live value for that field.
+    ClearOverride {
+        scope: SupervisorScope,
+        expected_version: u64,
+        field: SupervisorPolicyField,
+    },
+
+    /// Sends a bot-mode conversational prompt to the supervisor using the
+    /// scope's effective policy instructions and fail-closed rules floor.
+    Chat {
+        scope: SupervisorScope,
+        message: String,
+    },
 }
 
 /// Multi-user messages and run actions with server-side attribution.

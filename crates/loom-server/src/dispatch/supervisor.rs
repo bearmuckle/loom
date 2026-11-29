@@ -3,18 +3,26 @@
 use std::collections::BTreeSet;
 
 use loom_core::{
-    AgentSessionId, ErrorCode, LoomError, Result, RunId, SessionRole, SupervisorProposalId,
-    Timestamp, WorkspaceId,
+    AgentSessionId, ErrorCode, LoomError, Result, RunId, SessionRole, SupervisorPresetId,
+    SupervisorProposalId, Timestamp, WorkspaceId,
 };
 use loom_model::{AgentRunState, ModelId};
 use loom_protocol::{
     ClientRequest, ModelPreference, RunRequest, ServerResponse, SupervisorAction,
-    SupervisorAllowlistCatalog, SupervisorDecisionRecord, SupervisorPolicy,
-    SupervisorProposalRecord, SupervisorProposalResolution, SupervisorProposalResolutionOutcome,
-    SupervisorProposalStatus, SupervisorRequest, SupervisorResponse, SupervisorScope,
-    WorkspaceEvent, WorkspaceFeedEvent, format_preference_model_id,
+    SupervisorAllowlistCatalog, SupervisorDecisionRecord, SupervisorOverview, SupervisorPolicyMeta,
+    SupervisorPromptKind, SupervisorProposalRecord, SupervisorProposalResolution,
+    SupervisorProposalResolutionOutcome, SupervisorProposalStatus, SupervisorRequest,
+    SupervisorResponse, SupervisorScope, WorkspaceEvent, WorkspaceFeedEvent,
+    build_supervisor_prompt, format_preference_model_id,
 };
 use loom_supervisor::project_proposals;
+
+use crate::{
+    backend::ResolvedSupervisorPolicy,
+    supervisor_model::{
+        DEFAULT_SUPERVISOR_MODEL_TIMEOUT, complete_supervisor_prompt, format_rules_only_chat_reply,
+    },
+};
 
 use super::*;
 
@@ -42,24 +50,8 @@ impl InProcessConnection {
                     ));
                 }
                 self.validate_supervisor_scope(scope)?;
-                match self.backend.supervisor.get_policy(scope) {
-                    Some(stored) => SupervisorResponse::Policy {
-                        scope,
-                        version: stored.version,
-                        stored: true,
-                        policy: stored.policy,
-                        updated_at: Some(stored.updated_at),
-                        catalog: Box::new(SupervisorAllowlistCatalog::current()),
-                    },
-                    None => SupervisorResponse::Policy {
-                        scope,
-                        version: 0,
-                        stored: false,
-                        policy: SupervisorPolicy::default(),
-                        updated_at: None,
-                        catalog: Box::new(SupervisorAllowlistCatalog::current()),
-                    },
-                }
+                let resolved = self.backend.supervisor.get_effective_policy(scope)?;
+                resolved_policy_response(resolved)
             }
             SupervisorRequest::SetPolicy {
                 scope,
@@ -67,21 +59,15 @@ impl InProcessConnection {
                 policy,
             } => {
                 self.authorize_supervisor_policy_write(scope)?;
-                self.validate_supervisor_scope(scope)?;
-                let stored = self.backend.supervisor.set_policy(
+                let workspace_id = self.validate_supervisor_scope(scope)?;
+                let resolved = self.backend.supervisor.set_policy(
                     self.backend.persistence.as_ref(),
                     scope,
                     expected_version,
                     &policy,
                 )?;
-                SupervisorResponse::Policy {
-                    scope,
-                    version: stored.version,
-                    stored: true,
-                    policy: stored.policy,
-                    updated_at: Some(stored.updated_at),
-                    catalog: Box::new(SupervisorAllowlistCatalog::current()),
-                }
+                self.record_effective_policy_changed(workspace_id, &resolved)?;
+                resolved_policy_response(resolved)
             }
             SupervisorRequest::AllowExtraTool {
                 scope,
@@ -89,21 +75,15 @@ impl InProcessConnection {
                 tool,
             } => {
                 self.authorize_supervisor_policy_write(scope)?;
-                self.validate_supervisor_scope(scope)?;
-                let stored = self.backend.supervisor.update_policy(
+                let workspace_id = self.validate_supervisor_scope(scope)?;
+                let resolved = self.backend.supervisor.update_policy(
                     self.backend.persistence.as_ref(),
                     scope,
                     expected_version,
                     |policy| policy.allow_extra_read_only_tool(&tool),
                 )?;
-                SupervisorResponse::Policy {
-                    scope,
-                    version: stored.version,
-                    stored: true,
-                    policy: stored.policy,
-                    updated_at: Some(stored.updated_at),
-                    catalog: Box::new(SupervisorAllowlistCatalog::current()),
-                }
+                self.record_effective_policy_changed(workspace_id, &resolved)?;
+                resolved_policy_response(resolved)
             }
             SupervisorRequest::RemoveExtraTool {
                 scope,
@@ -111,21 +91,15 @@ impl InProcessConnection {
                 tool,
             } => {
                 self.authorize_supervisor_policy_write(scope)?;
-                self.validate_supervisor_scope(scope)?;
-                let stored = self.backend.supervisor.update_policy(
+                let workspace_id = self.validate_supervisor_scope(scope)?;
+                let resolved = self.backend.supervisor.update_policy(
                     self.backend.persistence.as_ref(),
                     scope,
                     expected_version,
                     |policy| policy.remove_extra_read_only_tool(&tool),
                 )?;
-                SupervisorResponse::Policy {
-                    scope,
-                    version: stored.version,
-                    stored: true,
-                    policy: stored.policy,
-                    updated_at: Some(stored.updated_at),
-                    catalog: Box::new(SupervisorAllowlistCatalog::current()),
-                }
+                self.record_effective_policy_changed(workspace_id, &resolved)?;
+                resolved_policy_response(resolved)
             }
             SupervisorRequest::AllowExtraCommand {
                 scope,
@@ -133,21 +107,15 @@ impl InProcessConnection {
                 command,
             } => {
                 self.authorize_supervisor_policy_write(scope)?;
-                self.validate_supervisor_scope(scope)?;
-                let stored = self.backend.supervisor.update_policy(
+                let workspace_id = self.validate_supervisor_scope(scope)?;
+                let resolved = self.backend.supervisor.update_policy(
                     self.backend.persistence.as_ref(),
                     scope,
                     expected_version,
                     |policy| policy.allow_extra_read_only_command(&command),
                 )?;
-                SupervisorResponse::Policy {
-                    scope,
-                    version: stored.version,
-                    stored: true,
-                    policy: stored.policy,
-                    updated_at: Some(stored.updated_at),
-                    catalog: Box::new(SupervisorAllowlistCatalog::current()),
-                }
+                self.record_effective_policy_changed(workspace_id, &resolved)?;
+                resolved_policy_response(resolved)
             }
             SupervisorRequest::RemoveExtraCommand {
                 scope,
@@ -155,21 +123,15 @@ impl InProcessConnection {
                 command,
             } => {
                 self.authorize_supervisor_policy_write(scope)?;
-                self.validate_supervisor_scope(scope)?;
-                let stored = self.backend.supervisor.update_policy(
+                let workspace_id = self.validate_supervisor_scope(scope)?;
+                let resolved = self.backend.supervisor.update_policy(
                     self.backend.persistence.as_ref(),
                     scope,
                     expected_version,
                     |policy| policy.remove_extra_read_only_command(&command),
                 )?;
-                SupervisorResponse::Policy {
-                    scope,
-                    version: stored.version,
-                    stored: true,
-                    policy: stored.policy,
-                    updated_at: Some(stored.updated_at),
-                    catalog: Box::new(SupervisorAllowlistCatalog::current()),
-                }
+                self.record_effective_policy_changed(workspace_id, &resolved)?;
+                resolved_policy_response(resolved)
             }
             SupervisorRequest::SetModelPreference {
                 scope,
@@ -180,26 +142,20 @@ impl InProcessConnection {
                 fallbacks,
             } => {
                 self.authorize_supervisor_policy_write(scope)?;
-                self.validate_supervisor_scope(scope)?;
+                let workspace_id = self.validate_supervisor_scope(scope)?;
                 let preference = ModelPreference {
                     model,
                     thinking,
                     fallbacks,
                 };
-                let stored = self.backend.supervisor.update_policy(
+                let resolved = self.backend.supervisor.update_policy(
                     self.backend.persistence.as_ref(),
                     scope,
                     expected_version,
                     |policy| policy.set_model_preference(&kind, preference),
                 )?;
-                SupervisorResponse::Policy {
-                    scope,
-                    version: stored.version,
-                    stored: true,
-                    policy: stored.policy,
-                    updated_at: Some(stored.updated_at),
-                    catalog: Box::new(SupervisorAllowlistCatalog::current()),
-                }
+                self.record_effective_policy_changed(workspace_id, &resolved)?;
+                resolved_policy_response(resolved)
             }
             SupervisorRequest::UnsetModelPreference {
                 scope,
@@ -207,20 +163,179 @@ impl InProcessConnection {
                 kind,
             } => {
                 self.authorize_supervisor_policy_write(scope)?;
-                self.validate_supervisor_scope(scope)?;
-                let stored = self.backend.supervisor.update_policy(
+                let workspace_id = self.validate_supervisor_scope(scope)?;
+                let resolved = self.backend.supervisor.update_policy(
                     self.backend.persistence.as_ref(),
                     scope,
                     expected_version,
                     |policy| policy.unset_model_preference(&kind),
                 )?;
-                SupervisorResponse::Policy {
+                self.record_effective_policy_changed(workspace_id, &resolved)?;
+                resolved_policy_response(resolved)
+            }
+            SupervisorRequest::ListPresets => SupervisorResponse::Presets {
+                presets: self.backend.supervisor.list_presets(),
+            },
+            SupervisorRequest::GetPreset { preset_id } => {
+                let Some(preset) = self.backend.supervisor.get_preset(preset_id) else {
+                    return Err(LoomError::not_found("supervisor preset", preset_id));
+                };
+                SupervisorResponse::Preset {
+                    preset: Box::new(preset),
+                }
+            }
+            SupervisorRequest::SavePreset {
+                preset_id,
+                expected_version,
+                name,
+                bundle,
+            } => {
+                self.authorize_global_preset_write()?;
+                let id = preset_id.unwrap_or_else(SupervisorPresetId::new);
+                let (preset, affected_scopes) = self.backend.supervisor.save_preset(
+                    self.backend.persistence.as_ref(),
+                    id,
+                    expected_version,
+                    &name,
+                    &bundle,
+                )?;
+                self.record_preset_changed(preset.id, preset.version, false, &affected_scopes)?;
+                SupervisorResponse::Preset {
+                    preset: Box::new(preset),
+                }
+            }
+            SupervisorRequest::DeletePreset { preset_id } => {
+                self.authorize_global_preset_write()?;
+                self.backend
+                    .supervisor
+                    .delete_preset(self.backend.persistence.as_ref(), preset_id)?;
+                self.record_preset_changed(preset_id, 0, true, &[])?;
+                SupervisorResponse::PresetDeleted { preset_id }
+            }
+            SupervisorRequest::ApplyPreset {
+                scope,
+                preset_id,
+                expected_version,
+            } => {
+                self.authorize_supervisor_policy_write(scope)?;
+                let workspace_id = self.validate_supervisor_scope(scope)?;
+                let resolved = self.backend.supervisor.apply_preset(
+                    self.backend.persistence.as_ref(),
                     scope,
-                    version: stored.version,
-                    stored: true,
-                    policy: stored.policy,
-                    updated_at: Some(stored.updated_at),
-                    catalog: Box::new(SupervisorAllowlistCatalog::current()),
+                    preset_id,
+                    expected_version,
+                )?;
+                self.record_effective_policy_changed(workspace_id, &resolved)?;
+                resolved_policy_response(resolved)
+            }
+            SupervisorRequest::DetachPreset {
+                scope,
+                expected_version,
+            } => {
+                self.authorize_supervisor_policy_write(scope)?;
+                let workspace_id = self.validate_supervisor_scope(scope)?;
+                let resolved = self.backend.supervisor.detach_preset(
+                    self.backend.persistence.as_ref(),
+                    scope,
+                    expected_version,
+                )?;
+                self.record_effective_policy_changed(workspace_id, &resolved)?;
+                resolved_policy_response(resolved)
+            }
+            SupervisorRequest::SetOverride {
+                scope,
+                expected_version,
+                overrides,
+            } => {
+                self.authorize_supervisor_policy_write(scope)?;
+                let workspace_id = self.validate_supervisor_scope(scope)?;
+                let resolved = self.backend.supervisor.set_override(
+                    self.backend.persistence.as_ref(),
+                    scope,
+                    expected_version,
+                    &overrides,
+                )?;
+                self.record_effective_policy_changed(workspace_id, &resolved)?;
+                resolved_policy_response(resolved)
+            }
+            SupervisorRequest::ClearOverride {
+                scope,
+                expected_version,
+                field,
+            } => {
+                self.authorize_supervisor_policy_write(scope)?;
+                let workspace_id = self.validate_supervisor_scope(scope)?;
+                let resolved = self.backend.supervisor.clear_override(
+                    self.backend.persistence.as_ref(),
+                    scope,
+                    expected_version,
+                    &field,
+                )?;
+                self.record_effective_policy_changed(workspace_id, &resolved)?;
+                resolved_policy_response(resolved)
+            }
+            SupervisorRequest::Chat { scope, message } => {
+                if matches!(scope, SupervisorScope::Workspace(_))
+                    && !self.retains_operator_authority()
+                {
+                    return Err(LoomError::new(
+                        ErrorCode::AuthorizationDenied,
+                        "workspace supervisor chat requires operator authority",
+                        false,
+                    ));
+                }
+                let trimmed = message.trim();
+                if trimmed.is_empty() || trimmed.len() > 16 * 1024 {
+                    return Err(LoomError::invalid_request(
+                        "supervisor chat message must be 1 to 16384 bytes",
+                    ));
+                }
+                self.validate_supervisor_scope(scope)?;
+                let resolved = self.backend.supervisor.get_effective_policy(scope)?;
+                let (decisions, proposals) =
+                    self.query_supervisor_journal(Some(scope), None, Some(25))?;
+                let overview = SupervisorOverview::from_records(&decisions, &proposals);
+                let context_summary = format!(
+                    "Scope: {scope}, stored: {}, version: {}, preset: {:?}, approved: {}, \
+                     rejected: {}, answered: {}, open_proposals: {}, hung_notices: {}, \
+                     usage_warnings: {}",
+                    resolved.stored,
+                    resolved.version,
+                    resolved.applied_preset_name,
+                    overview.approved_count,
+                    overview.rejected_count,
+                    overview.answered_count,
+                    overview.open_proposals_count,
+                    overview.hung_notices_count,
+                    overview.usage_warnings_count,
+                );
+                let prompt = build_supervisor_prompt(
+                    &resolved.policy,
+                    SupervisorPromptKind::BotMode {
+                        user_message: trimmed,
+                        context_summary: &context_summary,
+                    },
+                );
+                match complete_supervisor_prompt(
+                    &self.backend.providers,
+                    &resolved.policy,
+                    &prompt,
+                    DEFAULT_SUPERVISOR_MODEL_TIMEOUT,
+                ) {
+                    Ok(reply) => SupervisorResponse::ChatReply {
+                        scope,
+                        reply: reply.text,
+                        model_id: Some(reply.model_id),
+                        used_fallback: false,
+                        fallback_reason: None,
+                    },
+                    Err(reason) => SupervisorResponse::ChatReply {
+                        scope,
+                        reply: format_rules_only_chat_reply(scope, &resolved, &overview, &reason),
+                        model_id: None,
+                        used_fallback: true,
+                        fallback_reason: Some(reason),
+                    },
                 }
             }
             SupervisorRequest::ListDecisions {
@@ -283,6 +398,13 @@ impl InProcessConnection {
     }
 
     fn authorize_supervisor_policy_write(&self, scope: SupervisorScope) -> Result<()> {
+        if self.supervisor_bot().is_some() {
+            return Err(LoomError::new(
+                ErrorCode::AuthorizationDenied,
+                "supervisor bot cannot configure supervisor policies",
+                false,
+            ));
+        }
         if matches!(scope, SupervisorScope::Workspace(_)) && !self.retains_operator_authority() {
             return Err(LoomError::new(
                 ErrorCode::AuthorizationDenied,
@@ -290,6 +412,85 @@ impl InProcessConnection {
                 false,
             ));
         }
+        Ok(())
+    }
+
+    fn authorize_global_preset_write(&self) -> Result<()> {
+        if self.supervisor_bot().is_some() || !self.retains_operator_authority() {
+            return Err(LoomError::new(
+                ErrorCode::AuthorizationDenied,
+                "global supervisor presets require unrestricted operator authority",
+                false,
+            ));
+        }
+        if let Some(auth) = self.auth_session()
+            && (auth.scope().sessions.is_some() || auth.scope().workspaces.is_some())
+        {
+            return Err(LoomError::new(
+                ErrorCode::AuthorizationDenied,
+                "global supervisor presets require unrestricted operator authority",
+                false,
+            ));
+        }
+        Ok(())
+    }
+
+    fn record_effective_policy_changed(
+        &self,
+        workspace_id: WorkspaceId,
+        resolved: &ResolvedSupervisorPolicy,
+    ) -> Result<()> {
+        self.backend.journal()?.append_workspace(
+            workspace_id,
+            WorkspaceEvent::SupervisorEffectivePolicyChanged {
+                scope: resolved.scope,
+                policy_version: resolved.version,
+                preset_id: resolved.applied_preset_id,
+                preset_version: resolved.applied_preset_version,
+            },
+        );
+        self.backend.persist_state()?;
+        Ok(())
+    }
+
+    fn record_preset_changed(
+        &self,
+        preset_id: SupervisorPresetId,
+        version: u64,
+        deleted: bool,
+        affected_scopes: &[(SupervisorScope, u64)],
+    ) -> Result<()> {
+        let workspace_ids: Vec<WorkspaceId> = self
+            .backend
+            .workspace_records()?
+            .list()
+            .into_iter()
+            .map(|workspace| workspace.id)
+            .collect();
+        for workspace_id in workspace_ids {
+            self.backend.journal()?.append_workspace(
+                workspace_id,
+                WorkspaceEvent::SupervisorPresetChanged {
+                    preset_id,
+                    version,
+                    deleted,
+                },
+            );
+        }
+        for &(scope, policy_version) in affected_scopes {
+            if let Ok(workspace_id) = self.validate_supervisor_scope(scope) {
+                self.backend.journal()?.append_workspace(
+                    workspace_id,
+                    WorkspaceEvent::SupervisorEffectivePolicyChanged {
+                        scope,
+                        policy_version,
+                        preset_id: Some(preset_id),
+                        preset_version: (!deleted).then_some(version),
+                    },
+                );
+            }
+        }
+        self.backend.persist_state()?;
         Ok(())
     }
 
@@ -331,7 +532,10 @@ impl InProcessConnection {
                 WorkspaceEvent::SupervisorProposalResolved { resolution } => {
                     resolutions.push(resolution);
                 }
-                WorkspaceEvent::Renamed { .. } | WorkspaceEvent::ConfigChanged { .. } => {}
+                WorkspaceEvent::Renamed { .. }
+                | WorkspaceEvent::ConfigChanged { .. }
+                | WorkspaceEvent::SupervisorPresetChanged { .. }
+                | WorkspaceEvent::SupervisorEffectivePolicyChanged { .. } => {}
             }
         }
         Ok((decisions, resolutions))
@@ -674,6 +878,24 @@ impl InProcessConnection {
             .max_by_key(|(_, _, updated_at)| *updated_at)
             .map(|(run_id, _, _)| *run_id);
         Ok(latest_in_memory.or_else(|| persisted_latest.map(|summary| summary.snapshot.id)))
+    }
+}
+
+fn resolved_policy_response(resolved: ResolvedSupervisorPolicy) -> SupervisorResponse {
+    SupervisorResponse::Policy {
+        scope: resolved.scope,
+        version: resolved.version,
+        stored: resolved.stored,
+        policy: resolved.policy,
+        updated_at: resolved.updated_at,
+        catalog: Box::new(SupervisorAllowlistCatalog::current()),
+        meta: Box::new(SupervisorPolicyMeta {
+            applied_preset_id: resolved.applied_preset_id,
+            applied_preset_name: resolved.applied_preset_name,
+            applied_preset_version: resolved.applied_preset_version,
+            overrides: resolved.overrides,
+            provenance: resolved.provenance,
+        }),
     }
 }
 

@@ -1638,9 +1638,12 @@ pub(crate) enum SupervisorSettingsSurface {
 }
 
 /// Lazily initialized text inputs and model-catalog selects for editing the
-/// supervisor carry-on message, allowlists, and per-kind model preferences.
+/// supervisor instructions, carry-on message, allowlists, per-kind model
+/// preferences, global preset editor, and bot-mode chat composer.
 #[derive(Default)]
 pub(crate) struct SupervisorPolicyInputs {
+    pub(crate) instructions: Option<Entity<TextareaState>>,
+    pub(crate) synced_instructions: Option<String>,
     pub(crate) carry_on_message: Option<Entity<InputState>>,
     pub(crate) extra_tool: Option<Entity<InputState>>,
     pub(crate) extra_command: Option<Entity<InputState>>,
@@ -1660,6 +1663,19 @@ pub(crate) struct SupervisorPolicyInputs {
     pub(crate) pending_clear_command: bool,
     pub(crate) pending_clear_model_pref: bool,
     pub(crate) pending_reset_fallback_select: bool,
+    // Global preset editor form inputs (mounted while `supervisor.preset_editor.is_some()`).
+    pub(crate) preset_name: Option<Entity<InputState>>,
+    pub(crate) preset_instructions: Option<Entity<TextareaState>>,
+    pub(crate) preset_carry_on: Option<Entity<InputState>>,
+    pub(crate) preset_extra_tool: Option<Entity<InputState>>,
+    pub(crate) preset_extra_command: Option<Entity<InputState>>,
+    pub(crate) preset_model_kind: Option<Entity<InputState>>,
+    pub(crate) preset_model_id: Option<Entity<InputState>>,
+    pub(crate) preset_model_thinking: Option<loom_protocol::ThinkingLevel>,
+    pub(crate) synced_preset_editor_rev: Option<u64>,
+    // Bot-mode supervisor conversation composer input.
+    pub(crate) bot_chat_input: Option<Entity<InputState>>,
+    pub(crate) pending_clear_bot_chat: bool,
 }
 
 /// A small uppercase section heading inside a settings pane.

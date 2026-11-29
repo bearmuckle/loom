@@ -11,13 +11,15 @@ use gpui_kit::component::diff::{DiffFile, DiffState};
 use gpui_kit::{AppContext, Entity};
 use loom_core::{
     AgentSessionId, AgentSessionSnapshot, AgentSessionState, EventSequence, PolicyEvaluation,
-    SupervisorProposalId, Timestamp, ToolCallId, UsageSnapshot, WorkspaceId,
+    SupervisorPresetId, SupervisorProposalId, Timestamp, ToolCallId, UsageSnapshot, WorkspaceId,
 };
 use loom_model::{ProviderSummary, ProviderUsageSummary, UsageLimits};
 use loom_protocol::{
-    ActivityDetail, AgentPlanProgress, AgentRunState, GitDiff, GitRepositoryStatus,
-    QuestionStrategy, SessionFilesystemChange, SessionFilesystemFile, SupervisorAllowlistCatalog,
-    SupervisorDecisionRecord, SupervisorOverview, SupervisorPolicy, SupervisorProposalRecord,
+    ActivityDetail, AgentPlanProgress, AgentRunState, FieldProvenance, GitDiff,
+    GitRepositoryStatus, QuestionStrategy, SessionFilesystemChange, SessionFilesystemFile,
+    SupervisorAllowlistCatalog, SupervisorDecisionRecord, SupervisorOverview, SupervisorPolicy,
+    SupervisorPolicyField, SupervisorPolicyMeta, SupervisorPolicyOverrides,
+    SupervisorPolicyProvenance, SupervisorPreset, SupervisorProposalRecord,
     SupervisorProposalStatus, SupervisorScope, WorkspaceEvent, derive_supervisor_proposal_id,
 };
 use serde::{Deserialize, Serialize};
@@ -64,7 +66,28 @@ pub(crate) enum SupervisorScopeChoice {
     Project,
 }
 
-/// Client-side projection of supervisor policy, decisions, and open proposals.
+/// Draft state while creating or editing a global supervisor preset.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SupervisorPresetEditorDraft {
+    pub(crate) preset_id: Option<SupervisorPresetId>,
+    pub(crate) expected_version: u64,
+    pub(crate) builtin: bool,
+    pub(crate) name: String,
+    pub(crate) bundle: SupervisorPolicy,
+}
+
+/// One turn of human-to-supervisor conversation in bot mode.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SupervisorChatEntry {
+    pub(crate) user: String,
+    pub(crate) reply: String,
+    pub(crate) model_id: Option<String>,
+    pub(crate) used_fallback: bool,
+    pub(crate) fallback_reason: Option<String>,
+}
+
+/// Client-side projection of supervisor policy, presets, provenance, decisions,
+/// open proposals, and bot-mode conversation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SupervisorState {
     pub(crate) scope_choice: SupervisorScopeChoice,
@@ -73,6 +96,20 @@ pub(crate) struct SupervisorState {
     pub(crate) stored: bool,
     pub(crate) policy: SupervisorPolicy,
     pub(crate) catalog: SupervisorAllowlistCatalog,
+    pub(crate) applied_preset_id: Option<SupervisorPresetId>,
+    pub(crate) applied_preset_name: Option<String>,
+    pub(crate) applied_preset_version: Option<u64>,
+    pub(crate) overrides: SupervisorPolicyOverrides,
+    pub(crate) provenance: SupervisorPolicyProvenance,
+    pub(crate) presets: Vec<SupervisorPreset>,
+    pub(crate) loading_presets: bool,
+    pub(crate) saving_preset: bool,
+    pub(crate) preset_error: Option<String>,
+    pub(crate) preset_editor: Option<SupervisorPresetEditorDraft>,
+    pub(crate) preset_editor_revision: u64,
+    pub(crate) chat_messages: Vec<SupervisorChatEntry>,
+    pub(crate) sending_chat: bool,
+    pub(crate) chat_error: Option<String>,
     pub(crate) decisions_workspace_id: Option<WorkspaceId>,
     pub(crate) decisions: Vec<SupervisorDecisionRecord>,
     pub(crate) proposals: Vec<SupervisorProposalRecord>,
@@ -98,6 +135,20 @@ impl Default for SupervisorState {
             stored: false,
             policy: SupervisorPolicy::default(),
             catalog: SupervisorAllowlistCatalog::current(),
+            applied_preset_id: None,
+            applied_preset_name: None,
+            applied_preset_version: None,
+            overrides: SupervisorPolicyOverrides::default(),
+            provenance: SupervisorPolicyProvenance::default(),
+            presets: Vec::new(),
+            loading_presets: false,
+            saving_preset: false,
+            preset_error: None,
+            preset_editor: None,
+            preset_editor_revision: 0,
+            chat_messages: Vec::new(),
+            sending_chat: false,
+            chat_error: None,
             decisions_workspace_id: None,
             decisions: Vec::new(),
             proposals: Vec::new(),
@@ -116,16 +167,40 @@ impl Default for SupervisorState {
     }
 }
 
+pub(crate) fn policy_cycle_question_strategy(policy: &mut SupervisorPolicy) {
+    policy.afk.question_strategy = match policy.afk.question_strategy {
+        QuestionStrategy::Escalate => QuestionStrategy::Simplest,
+        QuestionStrategy::Simplest => QuestionStrategy::Escalate,
+    };
+}
+
+pub(crate) fn policy_adjust_deny_after_secs(policy: &mut SupervisorPolicy, delta: i64) {
+    let next = (policy.afk.deny_after_secs as i64 + delta).clamp(1, 3600);
+    policy.afk.deny_after_secs = next as u64;
+}
+
+pub(crate) fn policy_adjust_hung_threshold_secs(policy: &mut SupervisorPolicy, delta: i64) {
+    let next = (policy.hung_watch.threshold_secs as i64 + delta).clamp(10, 7200);
+    policy.hung_watch.threshold_secs = next as u64;
+}
+
+pub(crate) fn policy_adjust_usage_warn_pct(policy: &mut SupervisorPolicy, delta: i16) {
+    let next = (i16::from(policy.usage_guard.warn_at_pct) + delta).clamp(1, 100);
+    policy.usage_guard.warn_at_pct = next as u8;
+}
+
 impl SupervisorState {
-    /// Whether any policy load, full save, or server-side fragment update is
+    /// Whether any policy load, full save, preset write, or fragment update is
     /// currently in flight for this supervisor view.
     pub(crate) fn policy_busy(&self) -> bool {
         self.loading_policy
             || self.saving_policy
             || self.updating_allowlist
             || self.updating_model_preferences
+            || self.saving_preset
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn apply_policy(
         &mut self,
         scope: SupervisorScope,
@@ -134,10 +209,34 @@ impl SupervisorState {
         policy: SupervisorPolicy,
         catalog: SupervisorAllowlistCatalog,
     ) {
+        self.apply_policy_with_meta(
+            scope,
+            version,
+            stored,
+            policy,
+            catalog,
+            SupervisorPolicyMeta::default(),
+        );
+    }
+
+    pub(crate) fn apply_policy_with_meta(
+        &mut self,
+        scope: SupervisorScope,
+        version: u64,
+        stored: bool,
+        policy: SupervisorPolicy,
+        catalog: SupervisorAllowlistCatalog,
+        meta: SupervisorPolicyMeta,
+    ) {
         self.scope = Some(scope);
         self.version = version;
         self.stored = stored;
         self.policy = policy;
+        self.applied_preset_id = meta.applied_preset_id;
+        self.applied_preset_name = meta.applied_preset_name;
+        self.applied_preset_version = meta.applied_preset_version;
+        self.overrides = meta.overrides;
+        self.provenance = meta.provenance;
         if !catalog.builtin_read_only_tools.is_empty()
             || !catalog.builtin_read_only_commands.is_empty()
             || !catalog.forbidden_tools.is_empty()
@@ -158,18 +257,19 @@ impl SupervisorState {
     ///
     /// Returns `true` if the response matched the currently loaded scope (so
     /// local general-policy edits and carry-on input were preserved), or
-    /// `false` if the scope differed and a full [`Self::apply_policy`] replace
-    /// was performed instead.
-    pub(crate) fn apply_merged_policy_fragments(
+    /// `false` if the scope differed and a full [`Self::apply_policy_with_meta`]
+    /// replace was performed instead.
+    pub(crate) fn apply_merged_policy_fragments_with_meta(
         &mut self,
         scope: SupervisorScope,
         version: u64,
         stored: bool,
         policy: SupervisorPolicy,
         catalog: SupervisorAllowlistCatalog,
+        meta: SupervisorPolicyMeta,
     ) -> bool {
         if self.scope != Some(scope) {
-            self.apply_policy(scope, version, stored, policy, catalog);
+            self.apply_policy_with_meta(scope, version, stored, policy, catalog, meta);
             return false;
         }
         self.version = version;
@@ -177,6 +277,11 @@ impl SupervisorState {
         self.policy.afk.extra_read_only_tools = policy.afk.extra_read_only_tools;
         self.policy.afk.extra_read_only_commands = policy.afk.extra_read_only_commands;
         self.policy.model_preferences = policy.model_preferences;
+        self.applied_preset_id = meta.applied_preset_id;
+        self.applied_preset_name = meta.applied_preset_name;
+        self.applied_preset_version = meta.applied_preset_version;
+        self.overrides = meta.overrides;
+        self.provenance = meta.provenance;
         if !catalog.builtin_read_only_tools.is_empty()
             || !catalog.builtin_read_only_commands.is_empty()
             || !catalog.forbidden_tools.is_empty()
@@ -190,6 +295,88 @@ impl SupervisorState {
         self.updating_model_preferences = false;
         self.error = None;
         true
+    }
+
+    pub(crate) fn apply_presets(&mut self, presets: Vec<SupervisorPreset>) {
+        self.presets = presets;
+        self.loading_presets = false;
+        self.preset_error = None;
+    }
+
+    pub(crate) fn apply_saved_preset(&mut self, saved: SupervisorPreset) {
+        self.saving_preset = false;
+        self.preset_error = None;
+        if let Some(existing) = self.presets.iter_mut().find(|item| item.id == saved.id) {
+            *existing = saved.clone();
+        } else {
+            self.presets.push(saved.clone());
+        }
+        if self.applied_preset_id == Some(saved.id) {
+            self.applied_preset_name = Some(saved.name.clone());
+            self.applied_preset_version = Some(saved.version);
+        }
+        self.preset_editor = None;
+        self.preset_editor_revision = self.preset_editor_revision.saturating_add(1);
+    }
+
+    pub(crate) fn apply_deleted_preset(&mut self, preset_id: SupervisorPresetId) {
+        self.saving_preset = false;
+        self.preset_error = None;
+        self.presets.retain(|item| item.id != preset_id);
+        if self
+            .preset_editor
+            .as_ref()
+            .is_some_and(|draft| draft.preset_id == Some(preset_id))
+        {
+            self.preset_editor = None;
+            self.preset_editor_revision = self.preset_editor_revision.saturating_add(1);
+        }
+    }
+
+    pub(crate) fn field_provenance(&self, field: &SupervisorPolicyField) -> FieldProvenance {
+        if self.applied_preset_id.is_none() {
+            return FieldProvenance::Local;
+        }
+        match field {
+            SupervisorPolicyField::Instructions => self.provenance.instructions,
+            SupervisorPolicyField::AfkEnabled => self.provenance.afk.enabled,
+            SupervisorPolicyField::AfkReadOnlyAutoApprove => {
+                self.provenance.afk.read_only_auto_approve
+            }
+            SupervisorPolicyField::AfkQuestionStrategy => self.provenance.afk.question_strategy,
+            SupervisorPolicyField::AfkDenyAfterSecs => self.provenance.afk.deny_after_secs,
+            SupervisorPolicyField::AfkCarryOnMessage => self.provenance.afk.carry_on_message,
+            SupervisorPolicyField::AfkExtraReadOnlyTools => {
+                self.provenance.afk.extra_read_only_tools
+            }
+            SupervisorPolicyField::AfkExtraReadOnlyCommands => {
+                self.provenance.afk.extra_read_only_commands
+            }
+            SupervisorPolicyField::HungWatchEnabled => self.provenance.hung_watch.enabled,
+            SupervisorPolicyField::HungWatchThresholdSecs => {
+                self.provenance.hung_watch.threshold_secs
+            }
+            SupervisorPolicyField::UsageGuardEnabled => self.provenance.usage_guard.enabled,
+            SupervisorPolicyField::UsageGuardWarnAtPct => self.provenance.usage_guard.warn_at_pct,
+            SupervisorPolicyField::ModelPreference(Some(kind)) => self
+                .provenance
+                .model_preferences
+                .get(kind)
+                .copied()
+                .unwrap_or(FieldProvenance::Preset),
+            SupervisorPolicyField::ModelPreference(None) => {
+                if self
+                    .provenance
+                    .model_preferences
+                    .values()
+                    .any(|prov| *prov == FieldProvenance::Override)
+                {
+                    FieldProvenance::Override
+                } else {
+                    FieldProvenance::Preset
+                }
+            }
+        }
     }
 
     pub(crate) fn apply_decisions(
@@ -224,6 +411,9 @@ impl SupervisorState {
         self.overview_since = None;
         self.last_viewed_at = None;
         self.error = None;
+        self.chat_messages.clear();
+        self.chat_error = None;
+        self.sending_chat = false;
     }
 
     pub(crate) fn apply_workspace_event(&mut self, event: &WorkspaceEvent) -> bool {
@@ -283,7 +473,10 @@ impl SupervisorState {
                 }
                 true
             }
-            WorkspaceEvent::Renamed { .. } | WorkspaceEvent::ConfigChanged { .. } => false,
+            WorkspaceEvent::Renamed { .. }
+            | WorkspaceEvent::ConfigChanged { .. }
+            | WorkspaceEvent::SupervisorPresetChanged { .. }
+            | WorkspaceEvent::SupervisorEffectivePolicyChanged { .. } => false,
         }
     }
 
@@ -321,15 +514,11 @@ impl SupervisorState {
     }
 
     pub(crate) fn cycle_question_strategy(&mut self) {
-        self.policy.afk.question_strategy = match self.policy.afk.question_strategy {
-            QuestionStrategy::Escalate => QuestionStrategy::Simplest,
-            QuestionStrategy::Simplest => QuestionStrategy::Escalate,
-        };
+        policy_cycle_question_strategy(&mut self.policy);
     }
 
     pub(crate) fn adjust_deny_after_secs(&mut self, delta: i64) {
-        let next = (self.policy.afk.deny_after_secs as i64 + delta).clamp(1, 3600);
-        self.policy.afk.deny_after_secs = next as u64;
+        policy_adjust_deny_after_secs(&mut self.policy, delta);
     }
 
     pub(crate) fn toggle_hung_watch(&mut self) {
@@ -337,8 +526,7 @@ impl SupervisorState {
     }
 
     pub(crate) fn adjust_hung_threshold_secs(&mut self, delta: i64) {
-        let next = (self.policy.hung_watch.threshold_secs as i64 + delta).clamp(10, 7200);
-        self.policy.hung_watch.threshold_secs = next as u64;
+        policy_adjust_hung_threshold_secs(&mut self.policy, delta);
     }
 
     pub(crate) fn toggle_usage_guard(&mut self) {
@@ -346,8 +534,7 @@ impl SupervisorState {
     }
 
     pub(crate) fn adjust_usage_warn_pct(&mut self, delta: i16) {
-        let next = (i16::from(self.policy.usage_guard.warn_at_pct) + delta).clamp(1, 100);
-        self.policy.usage_guard.warn_at_pct = next as u8;
+        policy_adjust_usage_warn_pct(&mut self.policy, delta);
     }
 }
 
@@ -1532,6 +1719,64 @@ mod tests {
         assert_eq!(state.last_viewed_at, None);
         assert_eq!(state.overview_since, None);
         assert_eq!(state.decisions_workspace_id, None);
+        assert!(state.chat_messages.is_empty());
+    }
+
+    #[test]
+    fn supervisor_state_tracks_preset_provenance_and_editor_lifecycle() {
+        let mut state = SupervisorState::default();
+        let preset_id = SupervisorPresetId::new();
+        let ws_id = loom_core::WorkspaceId::new();
+        let scope = SupervisorScope::Workspace(ws_id);
+
+        assert_eq!(
+            state.field_provenance(&SupervisorPolicyField::Instructions),
+            FieldProvenance::Local
+        );
+
+        let mut meta = SupervisorPolicyMeta {
+            applied_preset_id: Some(preset_id),
+            applied_preset_name: Some("Engineering lead".to_owned()),
+            applied_preset_version: Some(1),
+            overrides: SupervisorPolicyOverrides::default(),
+            provenance: SupervisorPolicyProvenance::default(),
+        };
+        meta.provenance.instructions = FieldProvenance::Preset;
+        meta.provenance.afk.deny_after_secs = FieldProvenance::Override;
+        state.apply_policy_with_meta(
+            scope,
+            3,
+            true,
+            SupervisorPolicy::default(),
+            SupervisorAllowlistCatalog::current(),
+            meta,
+        );
+        assert_eq!(state.applied_preset_id, Some(preset_id));
+        assert_eq!(
+            state.field_provenance(&SupervisorPolicyField::Instructions),
+            FieldProvenance::Preset
+        );
+        assert_eq!(
+            state.field_provenance(&SupervisorPolicyField::AfkDenyAfterSecs),
+            FieldProvenance::Override
+        );
+
+        let saved = SupervisorPreset {
+            id: preset_id,
+            name: "Principal lead".to_owned(),
+            builtin: false,
+            version: 2,
+            bundle: SupervisorPolicy::default(),
+            created_at: Timestamp::from_unix_millis(1_000),
+            updated_at: Timestamp::from_unix_millis(2_000),
+        };
+        state.apply_saved_preset(saved.clone());
+        assert_eq!(state.presets.len(), 1);
+        assert_eq!(state.applied_preset_name.as_deref(), Some("Principal lead"));
+        assert_eq!(state.applied_preset_version, Some(2));
+
+        state.apply_deleted_preset(preset_id);
+        assert!(state.presets.is_empty());
     }
 
     #[test]

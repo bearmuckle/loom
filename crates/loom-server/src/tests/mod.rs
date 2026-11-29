@@ -64,6 +64,7 @@ mod session_restore;
 mod session_workspace;
 mod shutdown;
 mod supervisor;
+mod supervisor_presets;
 mod support;
 mod title;
 mod util;

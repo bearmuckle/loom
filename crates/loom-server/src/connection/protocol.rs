@@ -1143,6 +1143,26 @@ impl InProcessConnection {
             | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::UnsetModelPreference {
                 scope: loom_protocol::SupervisorScope::Workspace(requested_workspace),
                 ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::ApplyPreset {
+                scope: loom_protocol::SupervisorScope::Workspace(requested_workspace),
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::DetachPreset {
+                scope: loom_protocol::SupervisorScope::Workspace(requested_workspace),
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::SetOverride {
+                scope: loom_protocol::SupervisorScope::Workspace(requested_workspace),
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::ClearOverride {
+                scope: loom_protocol::SupervisorScope::Workspace(requested_workspace),
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::Chat {
+                scope: loom_protocol::SupervisorScope::Workspace(requested_workspace),
+                ..
             }) => {
                 if auth.scope().sessions.is_some() || !self.retains_operator_authority() {
                     return Err(LoomError::new(
@@ -1153,6 +1173,25 @@ impl InProcessConnection {
                 }
                 workspace_id = Some(*requested_workspace);
             }
+            ClientRequest::Supervisor(
+                loom_protocol::SupervisorRequest::SavePreset { .. }
+                | loom_protocol::SupervisorRequest::DeletePreset { .. },
+            ) => {
+                if auth.scope().sessions.is_some()
+                    || auth.scope().workspaces.is_some()
+                    || !self.retains_operator_authority()
+                {
+                    return Err(LoomError::new(
+                        ErrorCode::AuthorizationDenied,
+                        "global supervisor presets require unrestricted operator authority",
+                        false,
+                    ));
+                }
+            }
+            ClientRequest::Supervisor(
+                loom_protocol::SupervisorRequest::ListPresets
+                | loom_protocol::SupervisorRequest::GetPreset { .. },
+            ) => {}
             ClientRequest::Supervisor(loom_protocol::SupervisorRequest::ListDecisions {
                 scope: Some(loom_protocol::SupervisorScope::Workspace(requested_workspace)),
                 ..
@@ -1185,6 +1224,26 @@ impl InProcessConnection {
                 ..
             })
             | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::UnsetModelPreference {
+                scope: loom_protocol::SupervisorScope::Project(project_id),
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::ApplyPreset {
+                scope: loom_protocol::SupervisorScope::Project(project_id),
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::DetachPreset {
+                scope: loom_protocol::SupervisorScope::Project(project_id),
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::SetOverride {
+                scope: loom_protocol::SupervisorScope::Project(project_id),
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::ClearOverride {
+                scope: loom_protocol::SupervisorScope::Project(project_id),
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::Chat {
                 scope: loom_protocol::SupervisorScope::Project(project_id),
                 ..
             })
@@ -1330,6 +1389,13 @@ impl InProcessConnection {
                         | loom_protocol::SupervisorRequest::SetModelPreference { .. }
                         | loom_protocol::SupervisorRequest::UnsetModelPreference { .. }
                         | loom_protocol::SupervisorRequest::ResolveProposal { .. }
+                        | loom_protocol::SupervisorRequest::SavePreset { .. }
+                        | loom_protocol::SupervisorRequest::DeletePreset { .. }
+                        | loom_protocol::SupervisorRequest::ApplyPreset { .. }
+                        | loom_protocol::SupervisorRequest::DetachPreset { .. }
+                        | loom_protocol::SupervisorRequest::SetOverride { .. }
+                        | loom_protocol::SupervisorRequest::ClearOverride { .. }
+                        | loom_protocol::SupervisorRequest::Chat { .. },
                 )
                 | ClientRequest::Control(ControlRequest::SetArchiveRetentionPolicy { .. })
                 | ClientRequest::Workspace(

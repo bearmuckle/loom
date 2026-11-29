@@ -27,13 +27,18 @@ use loom_protocol::{
     CollaborationResponse, ControlRequest, ControlResponse, ProjectRequest, ProjectResponse,
     ProviderRequest, ProviderResponse, RequestEnvelope, ResponseEnvelope, RunActionOutcome,
     RunRequest, RunResponse, ServerResponse, SessionRequest, SessionResponse, SupervisorAction,
-    SupervisorDecisionOutcome, SupervisorDecisionRecord, SupervisorPolicy, SupervisorRequest,
-    SupervisorResponse, SupervisorScope, WorkspaceRequest, WorkspaceResponse,
+    SupervisorDecisionOutcome, SupervisorDecisionRecord, SupervisorPolicy, SupervisorPromptKind,
+    SupervisorRequest, SupervisorResponse, SupervisorScope, WorkspaceRequest, WorkspaceResponse,
+    build_supervisor_prompt, rules_floor_allows_approval,
 };
+use loom_providers::ProviderRegistry;
 use loom_supervisor::{Observation, decide, derive_decision_id, derive_request_id};
 use tokio::sync::Notify;
 
-use crate::{InProcessBackend, InProcessConnection};
+use crate::{
+    InProcessBackend, InProcessConnection,
+    supervisor_model::{DEFAULT_SUPERVISOR_MODEL_TIMEOUT, complete_supervisor_prompt},
+};
 
 /// Default polling interval of the in-process supervisor driver when at least
 /// one policy is stored. Kept well under 1 s so AFK read-only approvals land
@@ -64,6 +69,8 @@ pub fn supervisor_bot_capabilities() -> CapabilitySet {
 /// ordinary [`InProcessConnection`].
 pub struct SupervisorDriver {
     connection: InProcessConnection,
+    providers: ProviderRegistry,
+    model_timeout: Duration,
     negotiated: bool,
     has_policies: Arc<AtomicBool>,
     has_model_preferences: Arc<AtomicBool>,
@@ -83,6 +90,8 @@ impl SupervisorDriver {
     pub fn new(backend: &Arc<InProcessBackend>) -> Self {
         Self {
             connection: backend.connect_supervisor_bot(),
+            providers: backend.providers.clone(),
+            model_timeout: DEFAULT_SUPERVISOR_MODEL_TIMEOUT,
             negotiated: false,
             has_policies: backend.supervisor.has_policies_flag(),
             has_model_preferences: backend.supervisor.has_model_preferences_flag(),
@@ -95,6 +104,11 @@ impl SupervisorDriver {
             #[cfg(test)]
             before_action_hook: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_model_timeout(&mut self, timeout: Duration) {
+        self.model_timeout = timeout;
     }
 
     #[cfg(test)]
@@ -155,7 +169,7 @@ impl SupervisorDriver {
             let ws_scope = SupervisorScope::Workspace(workspace.id);
             let ws_policy = self.fetch_stored_policy(ws_scope);
 
-            if let Some((ws_version, ref policy)) = ws_policy {
+            if let Some((ws_version, ref policy, _)) = ws_policy {
                 actions_taken += self.evaluate_usage_guard(
                     workspace.id,
                     None,
@@ -179,8 +193,10 @@ impl SupervisorDriver {
                 _ => continue,
             };
 
-            let mut project_policies: BTreeMap<ProjectId, Option<(u64, SupervisorPolicy)>> =
-                BTreeMap::new();
+            let mut project_policies: BTreeMap<
+                ProjectId,
+                Option<(u64, SupervisorPolicy, Option<u64>)>,
+            > = BTreeMap::new();
             let mut evaluated_usage_projects: BTreeSet<ProjectId> = BTreeSet::new();
 
             for session in sessions {
@@ -207,7 +223,7 @@ impl SupervisorDriver {
                         .clone()
                 });
 
-                if let (Some(pid), Some((version, proj_policy))) = (project_id, &project_policy)
+                if let (Some(pid), Some((version, proj_policy, _))) = (project_id, &project_policy)
                     && evaluated_usage_projects.insert(pid)
                 {
                     actions_taken += self.evaluate_usage_guard(
@@ -223,12 +239,12 @@ impl SupervisorDriver {
 
                 let Some((effective_scope, policy_version, policy)) =
                     (match (project_id, project_policy.as_ref()) {
-                        (Some(pid), Some((version, policy))) => {
+                        (Some(pid), Some((version, policy, _))) => {
                             Some((SupervisorScope::Project(pid), *version, policy.clone()))
                         }
                         _ => ws_policy
                             .as_ref()
-                            .map(|(version, policy)| (ws_scope, *version, policy.clone())),
+                            .map(|(version, policy, _)| (ws_scope, *version, policy.clone())),
                     })
                 else {
                     continue;
@@ -241,17 +257,25 @@ impl SupervisorDriver {
                     // default preference matches (project scope first, then
                     // workspace scope).
                     let model_pref_policy = match (project_id, project_policy.as_ref()) {
-                        (Some(pid), Some((version, proj_policy)))
+                        (Some(pid), Some((version, proj_policy, preset_version)))
                             if proj_policy.resolve_model_preference(None).is_some() =>
                         {
-                            Some((SupervisorScope::Project(pid), *version, proj_policy))
+                            Some((
+                                SupervisorScope::Project(pid),
+                                *version,
+                                proj_policy,
+                                *preset_version,
+                            ))
                         }
                         _ => ws_policy
                             .as_ref()
-                            .filter(|(_, p)| p.resolve_model_preference(None).is_some())
-                            .map(|(version, p)| (ws_scope, *version, p)),
+                            .filter(|(_, p, _)| p.resolve_model_preference(None).is_some())
+                            .map(|(version, p, preset_version)| {
+                                (ws_scope, *version, p, *preset_version)
+                            }),
                     };
-                    if let Some((pref_scope, pref_version, pref_policy)) = model_pref_policy
+                    if let Some((pref_scope, pref_version, pref_policy, preset_version)) =
+                        model_pref_policy
                         && self.active_run_id(session.id).is_none()
                     {
                         actions_taken += self.evaluate_idle_session_model_preference(
@@ -260,6 +284,7 @@ impl SupervisorDriver {
                             session.id,
                             pref_scope,
                             pref_version,
+                            preset_version,
                             pref_policy,
                             &available_models,
                             now,
@@ -291,6 +316,7 @@ impl SupervisorDriver {
                     workspace.id,
                     project_id,
                     session.id,
+                    Some(session.name.as_str()),
                     effective_scope,
                     policy_version,
                     &policy,
@@ -338,7 +364,10 @@ impl SupervisorDriver {
         })
     }
 
-    fn fetch_stored_policy(&self, scope: SupervisorScope) -> Option<(u64, SupervisorPolicy)> {
+    fn fetch_stored_policy(
+        &self,
+        scope: SupervisorScope,
+    ) -> Option<(u64, SupervisorPolicy, Option<u64>)> {
         match self.send(ClientRequest::Supervisor(SupervisorRequest::GetPolicy {
             scope,
         })) {
@@ -346,8 +375,9 @@ impl SupervisorDriver {
                 version,
                 stored: true,
                 policy,
+                meta,
                 ..
-            })) => Some((version, policy)),
+            })) => Some((version, policy, meta.applied_preset_version)),
             _ => None,
         }
     }
@@ -407,6 +437,7 @@ impl SupervisorDriver {
         session_id: AgentSessionId,
         scope: SupervisorScope,
         policy_version: u64,
+        preset_version: Option<u64>,
         policy: &SupervisorPolicy,
         available_models: &[String],
         now: Timestamp,
@@ -423,7 +454,12 @@ impl SupervisorDriver {
         let mut count = 0;
         for action in decide(policy, &obs, now) {
             if let SupervisorAction::ProposeModel { ref kind, .. } = action {
-                let dedupe_key = format!("session-model:{session_id}:{kind}:v{policy_version}");
+                let dedupe_key = match preset_version {
+                    Some(pv) => {
+                        format!("session-model:{session_id}:{kind}:v{policy_version}:p{pv}")
+                    }
+                    None => format!("session-model:{session_id}:{kind}:v{policy_version}"),
+                };
                 if self.recorded_dedupe_keys.contains(&dedupe_key) {
                     continue;
                 }
@@ -517,6 +553,7 @@ impl SupervisorDriver {
         workspace_id: WorkspaceId,
         project_id: Option<ProjectId>,
         session_id: AgentSessionId,
+        session_name: Option<&str>,
         scope: SupervisorScope,
         policy_version: u64,
         policy: &SupervisorPolicy,
@@ -547,6 +584,11 @@ impl SupervisorDriver {
                 requested_at,
             };
             for action in decide(policy, &obs, now) {
+                if matches!(action, SupervisorAction::Approve { .. })
+                    && !rules_floor_allows_approval(policy, &call.name, &call.arguments)
+                {
+                    continue;
+                }
                 if self.execute_approval_action(
                     workspace_id,
                     project_id,
@@ -586,7 +628,36 @@ impl SupervisorDriver {
                     prompt: prompt.clone(),
                     asked_at,
                 };
-                for action in decide(policy, &obs, now) {
+                for mut action in decide(policy, &obs, now) {
+                    if let SupervisorAction::Answer {
+                        ref mut text,
+                        ref mut reason,
+                        ..
+                    } = action
+                        && !policy.instructions.trim().is_empty()
+                    {
+                        let built = build_supervisor_prompt(
+                            policy,
+                            SupervisorPromptKind::AfkAnswer {
+                                question: prompt,
+                                session_name,
+                            },
+                        );
+                        match complete_supervisor_prompt(
+                            &self.providers,
+                            policy,
+                            &built,
+                            self.model_timeout,
+                        ) {
+                            Ok(reply) => {
+                                *text = reply.text;
+                                *reason = format!("AFK model answer via {}", reply.model_id);
+                            }
+                            Err(fallback_reason) => {
+                                *reason = format!("{reason} (model fallback: {fallback_reason})");
+                            }
+                        }
+                    }
                     if self.execute_question_action(
                         workspace_id,
                         project_id,

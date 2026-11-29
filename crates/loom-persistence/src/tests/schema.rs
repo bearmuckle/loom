@@ -1458,6 +1458,77 @@ fn migrates_a_v25_database_by_adding_delegated_task_thinking_column() {
 }
 
 #[test]
+fn migration_v26_to_v27_adds_supervisor_presets_seeds_builtin_and_keeps_legacy_policies() {
+    let path = std::env::temp_dir().join(format!("loom-persistence-v27-{}.db", Uuid::new_v4()));
+    let ws_id = WorkspaceId::new();
+    let legacy_policy_json = r#"{
+        "schema_version": 1,
+        "afk": {
+            "enabled": true,
+            "read_only_auto_approve": true,
+            "question_strategy": "simplest",
+            "deny_after_secs": 90,
+            "carry_on_message": "Legacy v26 carry on",
+            "extra_read_only_tools": [],
+            "extra_read_only_commands": []
+        },
+        "hung_watch": { "enabled": true, "threshold_secs": 300 },
+        "usage_guard": { "enabled": true, "warn_at_pct": 80 }
+    }"#;
+    {
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute_batch(super::super::schema::DATABASE_SCHEMA)
+            .unwrap();
+        connection
+            .execute_batch("DROP TABLE supervisor_presets;")
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO supervisor_policies(scope_kind, scope_id, version, policy_json, updated_at)
+                 VALUES ('workspace', ?1, 4, ?2, 1000)",
+                params![ws_id.as_uuid().as_bytes().as_slice(), legacy_policy_json],
+            )
+            .unwrap();
+        connection.pragma_update(None, "user_version", 26).unwrap();
+    }
+
+    let store = FilePersistence::open(&path).unwrap();
+
+    // Legacy v4 policy row without instructions/applied_preset_id/overrides still loads.
+    let loaded = store
+        .load_supervisor_policy(loom_supervisor::SupervisorScope::Workspace(ws_id))
+        .unwrap()
+        .expect("legacy supervisor policy survived v26->v27 migration");
+    assert_eq!(loaded.version, 4);
+    assert_eq!(loaded.applied_preset_id, None);
+    assert!(loaded.overrides.is_empty());
+    assert!(loaded.policy.instructions.is_empty());
+    assert!(loaded.policy.afk.enabled);
+    assert_eq!(loaded.policy.afk.carry_on_message, "Legacy v26 carry on");
+
+    // Built-in Engineering lead preset was seeded during migration.
+    let presets = store.load_all_supervisor_presets().unwrap();
+    assert_eq!(presets.len(), 1);
+    assert_eq!(presets[0].id, loom_supervisor::ENGINEERING_LEAD_PRESET_ID);
+    assert_eq!(
+        presets[0].name,
+        loom_supervisor::ENGINEERING_LEAD_PRESET_NAME
+    );
+    assert!(presets[0].builtin);
+
+    drop(store);
+    let connection = Connection::open(&path).unwrap();
+    let version: u32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, DATABASE_SCHEMA_VERSION);
+    assert_eq!(DATABASE_SCHEMA_VERSION, 27);
+    drop(connection);
+    let _ = fs::remove_file(path);
+}
+
+#[test]
 fn schema_status_detects_incompatible_state_and_resets_only_on_request() {
     let path = std::env::temp_dir().join(format!("loom-persistence-{}.db", Uuid::new_v4()));
     assert_eq!(

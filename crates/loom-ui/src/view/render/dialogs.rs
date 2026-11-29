@@ -1660,8 +1660,14 @@ impl LoomView {
                                 &status_text,
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap_1()
+                                    .children(self.render_supervisor_scope_preset_pill(
+                                        SupervisorSettingsSurface::Settings,
+                                        connected,
+                                        cx,
+                                    ))
                                     .child(
                                         Button::new("supervisor-scope-workspace")
                                             .label("Workspace")
@@ -1702,173 +1708,281 @@ impl LoomView {
                             .child(settings_row(
                                 "AFK mode",
                                 "Approve allowlisted read-only calls and deny writes after timeout",
-                                Switch::new("supervisor-afk-toggle")
-                                    .checked(policy.afk.enabled)
-                                    .disabled(!connected || busy)
-                                    .accessibility_label("AFK mode")
-                                    .on_change({
-                                        let view = cx.entity();
-                                        move |_checked, _window, cx| {
-                                            view.update(cx, |view, cx| {
-                                                view.supervisor.toggle_afk();
-                                                cx.notify();
-                                            });
-                                        }
-                                    }),
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        Switch::new("supervisor-afk-toggle")
+                                            .checked(policy.afk.enabled)
+                                            .disabled(!connected || busy)
+                                            .accessibility_label("AFK mode")
+                                            .on_change({
+                                                let view = cx.entity();
+                                                move |_checked, _window, cx| {
+                                                    view.update(cx, |view, cx| {
+                                                        view.supervisor.toggle_afk();
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            }),
+                                    )
+                                    .children(self.render_supervisor_provenance_controls(
+                                        SupervisorSettingsSurface::Settings,
+                                        connected,
+                                        "afk-enabled",
+                                        loom_protocol::SupervisorPolicyField::AfkEnabled,
+                                        cx,
+                                    )),
                                 false,
                                 phone,
                             ))
                             .child(settings_row(
                                 "AFK auto-approve read-only calls",
                                 "Allowlisted read-only tools and safe commands only (fail-closed)",
-                                Switch::new("supervisor-ro-auto-approve-toggle")
-                                    .checked(policy.afk.read_only_auto_approve)
-                                    .disabled(!connected || busy)
-                                    .accessibility_label("AFK auto-approve read-only calls")
-                                    .on_change({
-                                        let view = cx.entity();
-                                        move |_checked, _window, cx| {
-                                            view.update(cx, |view, cx| {
-                                                view.supervisor.toggle_read_only_auto_approve();
-                                                cx.notify();
-                                            });
-                                        }
-                                    }),
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        Switch::new("supervisor-ro-auto-approve-toggle")
+                                            .checked(policy.afk.read_only_auto_approve)
+                                            .disabled(!connected || busy)
+                                            .accessibility_label("AFK auto-approve read-only calls")
+                                            .on_change({
+                                                let view = cx.entity();
+                                                move |_checked, _window, cx| {
+                                                    view.update(cx, |view, cx| {
+                                                        view.supervisor.toggle_read_only_auto_approve();
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            }),
+                                    )
+                                    .children(self.render_supervisor_provenance_controls(
+                                        SupervisorSettingsSurface::Settings,
+                                        connected,
+                                        "ro-auto-approve",
+                                        loom_protocol::SupervisorPolicyField::AfkReadOnlyAutoApprove,
+                                        cx,
+                                    )),
                                 false,
                                 phone,
                             ))
                             .child(settings_row(
                                 "AFK question strategy",
-                                "Rules-only in slice 1 (no model answers)",
-                                Button::new("supervisor-question-strategy")
-                                    .label(strategy_label)
-                                    .small()
-                                    .disabled(!connected || busy)
-                                    .on_click(cx.listener(|view, _, _, cx| {
-                                        view.supervisor.cycle_question_strategy();
-                                        cx.notify();
-                                    })),
+                                "How AFK answers agent questions (supervisor model when configured, else rules)",
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        Button::new("supervisor-question-strategy")
+                                            .label(strategy_label)
+                                            .small()
+                                            .disabled(!connected || busy)
+                                            .on_click(cx.listener(|view, _, _, cx| {
+                                                view.supervisor.cycle_question_strategy();
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .children(self.render_supervisor_provenance_controls(
+                                        SupervisorSettingsSurface::Settings,
+                                        connected,
+                                        "question-strategy",
+                                        loom_protocol::SupervisorPolicyField::AfkQuestionStrategy,
+                                        cx,
+                                    )),
                                 false,
                                 phone,
                             ))
                             .child(settings_row(
                                 "AFK deny non-read-only after",
                                 "Wait time before rejecting writes with the carry-on message",
-                                settings_stepper(
-                                    "supervisor-deny-after-value",
-                                    Button::new("supervisor-deny-after-decrease")
-                                        .label("-")
-                                        .small()
-                                        .disabled(!connected || busy || policy.afk.deny_after_secs <= 1)
-                                        .on_click(cx.listener(|view, _, _, cx| {
-                                            view.supervisor.adjust_deny_after_secs(-30);
-                                            cx.notify();
-                                        })),
-                                    format!("{}s", policy.afk.deny_after_secs),
-                                    Button::new("supervisor-deny-after-increase")
-                                        .label("+")
-                                        .small()
-                                        .disabled(!connected || busy || policy.afk.deny_after_secs >= 3600)
-                                        .on_click(cx.listener(|view, _, _, cx| {
-                                            view.supervisor.adjust_deny_after_secs(30);
-                                            cx.notify();
-                                        })),
-                                ),
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(settings_stepper(
+                                        "supervisor-deny-after-value",
+                                        Button::new("supervisor-deny-after-decrease")
+                                            .label("-")
+                                            .small()
+                                            .disabled(!connected || busy || policy.afk.deny_after_secs <= 1)
+                                            .on_click(cx.listener(|view, _, _, cx| {
+                                                view.supervisor.adjust_deny_after_secs(-30);
+                                                cx.notify();
+                                            })),
+                                        format!("{}s", policy.afk.deny_after_secs),
+                                        Button::new("supervisor-deny-after-increase")
+                                            .label("+")
+                                            .small()
+                                            .disabled(!connected || busy || policy.afk.deny_after_secs >= 3600)
+                                            .on_click(cx.listener(|view, _, _, cx| {
+                                                view.supervisor.adjust_deny_after_secs(30);
+                                                cx.notify();
+                                            })),
+                                    ))
+                                    .children(self.render_supervisor_provenance_controls(
+                                        SupervisorSettingsSurface::Settings,
+                                        connected,
+                                        "deny-after",
+                                        loom_protocol::SupervisorPolicyField::AfkDenyAfterSecs,
+                                        cx,
+                                    )),
                                 false,
                                 phone,
                             ))
                             .child(settings_row(
                                 "Hung-command watch",
                                 "Emit one advisory notice when a tool call runs past threshold",
-                                Switch::new("supervisor-hung-watch-toggle")
-                                    .checked(policy.hung_watch.enabled)
-                                    .disabled(!connected || busy)
-                                    .accessibility_label("Hung-command watch")
-                                    .on_change({
-                                        let view = cx.entity();
-                                        move |_checked, _window, cx| {
-                                            view.update(cx, |view, cx| {
-                                                view.supervisor.toggle_hung_watch();
-                                                cx.notify();
-                                            });
-                                        }
-                                    }),
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        Switch::new("supervisor-hung-watch-toggle")
+                                            .checked(policy.hung_watch.enabled)
+                                            .disabled(!connected || busy)
+                                            .accessibility_label("Hung-command watch")
+                                            .on_change({
+                                                let view = cx.entity();
+                                                move |_checked, _window, cx| {
+                                                    view.update(cx, |view, cx| {
+                                                        view.supervisor.toggle_hung_watch();
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            }),
+                                    )
+                                    .children(self.render_supervisor_provenance_controls(
+                                        SupervisorSettingsSurface::Settings,
+                                        connected,
+                                        "hung-watch",
+                                        loom_protocol::SupervisorPolicyField::HungWatchEnabled,
+                                        cx,
+                                    )),
                                 false,
                                 phone,
                             ))
                             .child(settings_row(
                                 "Hung-command threshold",
                                 "Seconds before flagging a running tool call",
-                                settings_stepper(
-                                    "supervisor-hung-threshold-value",
-                                    Button::new("supervisor-hung-threshold-decrease")
-                                        .label("-")
-                                        .small()
-                                        .disabled(!connected || busy || policy.hung_watch.threshold_secs <= 10)
-                                        .on_click(cx.listener(|view, _, _, cx| {
-                                            view.supervisor.adjust_hung_threshold_secs(-30);
-                                            cx.notify();
-                                        })),
-                                    format!("{}s", policy.hung_watch.threshold_secs),
-                                    Button::new("supervisor-hung-threshold-increase")
-                                        .label("+")
-                                        .small()
-                                        .disabled(!connected || busy || policy.hung_watch.threshold_secs >= 7200)
-                                        .on_click(cx.listener(|view, _, _, cx| {
-                                            view.supervisor.adjust_hung_threshold_secs(30);
-                                            cx.notify();
-                                        })),
-                                ),
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(settings_stepper(
+                                        "supervisor-hung-threshold-value",
+                                        Button::new("supervisor-hung-threshold-decrease")
+                                            .label("-")
+                                            .small()
+                                            .disabled(!connected || busy || policy.hung_watch.threshold_secs <= 10)
+                                            .on_click(cx.listener(|view, _, _, cx| {
+                                                view.supervisor.adjust_hung_threshold_secs(-30);
+                                                cx.notify();
+                                            })),
+                                        format!("{}s", policy.hung_watch.threshold_secs),
+                                        Button::new("supervisor-hung-threshold-increase")
+                                            .label("+")
+                                            .small()
+                                            .disabled(!connected || busy || policy.hung_watch.threshold_secs >= 7200)
+                                            .on_click(cx.listener(|view, _, _, cx| {
+                                                view.supervisor.adjust_hung_threshold_secs(30);
+                                                cx.notify();
+                                            })),
+                                    ))
+                                    .children(self.render_supervisor_provenance_controls(
+                                        SupervisorSettingsSurface::Settings,
+                                        connected,
+                                        "hung-threshold",
+                                        loom_protocol::SupervisorPolicyField::HungWatchThresholdSecs,
+                                        cx,
+                                    )),
                                 false,
                                 phone,
                             ))
                             .child(settings_row(
                                 "Usage guard",
                                 "Emit one advisory warning when a provider window crosses threshold",
-                                Switch::new("supervisor-usage-guard-toggle")
-                                    .checked(policy.usage_guard.enabled)
-                                    .disabled(!connected || busy)
-                                    .accessibility_label("Usage guard")
-                                    .on_change({
-                                        let view = cx.entity();
-                                        move |_checked, _window, cx| {
-                                            view.update(cx, |view, cx| {
-                                                view.supervisor.toggle_usage_guard();
-                                                cx.notify();
-                                            });
-                                        }
-                                    }),
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        Switch::new("supervisor-usage-guard-toggle")
+                                            .checked(policy.usage_guard.enabled)
+                                            .disabled(!connected || busy)
+                                            .accessibility_label("Usage guard")
+                                            .on_change({
+                                                let view = cx.entity();
+                                                move |_checked, _window, cx| {
+                                                    view.update(cx, |view, cx| {
+                                                        view.supervisor.toggle_usage_guard();
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            }),
+                                    )
+                                    .children(self.render_supervisor_provenance_controls(
+                                        SupervisorSettingsSurface::Settings,
+                                        connected,
+                                        "usage-guard",
+                                        loom_protocol::SupervisorPolicyField::UsageGuardEnabled,
+                                        cx,
+                                    )),
                                 false,
                                 phone,
                             ))
                             .child(settings_row(
                                 "Usage warning threshold",
                                 "Percent of a provider window before warning",
-                                settings_stepper(
-                                    "supervisor-usage-warn-value",
-                                    Button::new("supervisor-usage-warn-decrease")
-                                        .label("-")
-                                        .small()
-                                        .disabled(!connected || busy || policy.usage_guard.warn_at_pct <= 1)
-                                        .on_click(cx.listener(|view, _, _, cx| {
-                                            view.supervisor.adjust_usage_warn_pct(-5);
-                                            cx.notify();
-                                        })),
-                                    format!("{}%", policy.usage_guard.warn_at_pct),
-                                    Button::new("supervisor-usage-warn-increase")
-                                        .label("+")
-                                        .small()
-                                        .disabled(!connected || busy || policy.usage_guard.warn_at_pct >= 100)
-                                        .on_click(cx.listener(|view, _, _, cx| {
-                                            view.supervisor.adjust_usage_warn_pct(5);
-                                            cx.notify();
-                                        })),
-                                ),
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(settings_stepper(
+                                        "supervisor-usage-warn-value",
+                                        Button::new("supervisor-usage-warn-decrease")
+                                            .label("-")
+                                            .small()
+                                            .disabled(!connected || busy || policy.usage_guard.warn_at_pct <= 1)
+                                            .on_click(cx.listener(|view, _, _, cx| {
+                                                view.supervisor.adjust_usage_warn_pct(-5);
+                                                cx.notify();
+                                            })),
+                                        format!("{}%", policy.usage_guard.warn_at_pct),
+                                        Button::new("supervisor-usage-warn-increase")
+                                            .label("+")
+                                            .small()
+                                            .disabled(!connected || busy || policy.usage_guard.warn_at_pct >= 100)
+                                            .on_click(cx.listener(|view, _, _, cx| {
+                                                view.supervisor.adjust_usage_warn_pct(5);
+                                                cx.notify();
+                                            })),
+                                    ))
+                                    .children(self.render_supervisor_provenance_controls(
+                                        SupervisorSettingsSurface::Settings,
+                                        connected,
+                                        "usage-warn",
+                                        loom_protocol::SupervisorPolicyField::UsageGuardWarnAtPct,
+                                        cx,
+                                    )),
                                 false,
                                 phone,
                             ))
                             .child(self.render_supervisor_carry_on_row(
                                 SupervisorSettingsSurface::Settings,
+                                connected,
+                                cx,
                             )),
                     )
                     .child(
@@ -1914,6 +2028,12 @@ impl LoomView {
                     .child(self.render_supervisor_allowlists_section(
                         SupervisorSettingsSurface::Settings,
                         connected,
+                        cx,
+                    ))
+                    .child(self.render_supervisor_instructions_and_presets_section(
+                        SupervisorSettingsSurface::Settings,
+                        connected,
+                        phone,
                         cx,
                     ))
                     .into_any_element()

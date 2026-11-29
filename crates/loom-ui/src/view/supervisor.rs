@@ -2,18 +2,23 @@
 //! and bot-mode surface.
 
 use loom_core::{
-    AgentSessionSnapshot, ErrorCode, EventSequence, ProjectId, SupervisorProposalId, Timestamp,
-    WorkspaceId, normalize_child_model_kind,
+    AgentSessionSnapshot, ErrorCode, EventSequence, ProjectId, SupervisorPresetId,
+    SupervisorProposalId, Timestamp, WorkspaceId, normalize_child_model_kind,
 };
 use loom_protocol::{
     ActivityDetail, ClientRequest, EventsRequest, EventsResponse, MAX_MODEL_PREFERENCE_FALLBACKS,
-    MAX_MODEL_PREFERENCE_KINDS, ServerResponse, SupervisorAction,
-    SupervisorProposalResolutionOutcome, SupervisorProposalStatus, SupervisorRequest,
-    SupervisorResponse, SupervisorScope, ThinkingLevel, WorkspaceEvent, WorkspaceFeedEvent,
-    format_preference_model_id, matches_forbidden_extra_command,
+    MAX_MODEL_PREFERENCE_KINDS, ModelPreference, ServerResponse, SupervisorAction,
+    SupervisorPolicy, SupervisorPolicyField, SupervisorPreset, SupervisorProposalResolutionOutcome,
+    SupervisorProposalStatus, SupervisorRequest, SupervisorResponse, SupervisorScope,
+    ThinkingLevel, WorkspaceEvent, WorkspaceFeedEvent, format_preference_model_id,
+    matches_forbidden_extra_command,
 };
 
-use crate::state::SupervisorScopeChoice;
+use crate::state::{
+    SupervisorChatEntry, SupervisorPresetEditorDraft, SupervisorScopeChoice,
+    policy_adjust_deny_after_secs, policy_adjust_hung_threshold_secs, policy_adjust_usage_warn_pct,
+    policy_cycle_question_strategy,
+};
 
 use super::*;
 
@@ -128,6 +133,72 @@ impl LoomView {
                 input.update(cx, |state, cx| state.set_value("", window, cx));
             }
         }
+
+        let policy_instructions = self.supervisor.policy.instructions.clone();
+        if self.supervisor_inputs(surface).instructions.is_none() {
+            let initial = policy_instructions.clone();
+            let input = cx.new(|cx| {
+                let mut state = TextareaState::new(window, cx);
+                state.set_value(initial, window, cx);
+                state.set_placeholder(
+                    "Behavior instructions feeding bot mode, AFK replies, and lead prompts…",
+                    window,
+                    cx,
+                );
+                state
+            });
+            self.input_subscriptions.push(cx.subscribe(
+                &input,
+                move |view, state, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let next = state.read(cx).value().to_string();
+                        view.supervisor.policy.instructions = next.clone();
+                        view.supervisor_inputs_mut(surface).synced_instructions = Some(next);
+                        cx.notify();
+                    }
+                },
+            ));
+            let inputs = self.supervisor_inputs_mut(surface);
+            inputs.instructions = Some(input);
+            inputs.synced_instructions = Some(policy_instructions);
+        } else if self
+            .supervisor_inputs(surface)
+            .synced_instructions
+            .as_deref()
+            != Some(policy_instructions.as_str())
+        {
+            if let Some(input) = self.supervisor_inputs(surface).instructions.clone() {
+                input.update(cx, |state, cx| {
+                    state.set_value(policy_instructions.clone(), window, cx);
+                });
+            }
+            self.supervisor_inputs_mut(surface).synced_instructions = Some(policy_instructions);
+        }
+
+        if surface == SupervisorSettingsSurface::BotMode {
+            if self.supervisor_inputs(surface).bot_chat_input.is_none() {
+                let input = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder("Ask the supervisor bot about status, blockers, or policy…")
+                });
+                self.input_subscriptions.push(cx.subscribe(
+                    &input,
+                    |view, _, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::PressEnter { .. }) {
+                            view.send_bot_mode_chat(cx);
+                        }
+                    },
+                ));
+                self.supervisor_inputs_mut(surface).bot_chat_input = Some(input);
+            } else if self.supervisor_inputs(surface).pending_clear_bot_chat {
+                self.supervisor_inputs_mut(surface).pending_clear_bot_chat = false;
+                if let Some(input) = self.supervisor_inputs(surface).bot_chat_input.clone() {
+                    input.update(cx, |state, cx| state.set_value("", window, cx));
+                }
+            }
+        }
+
+        self.sync_supervisor_preset_editor_inputs(surface, window, cx);
 
         if self.supervisor_inputs(surface).extra_command.is_none() {
             let input = cx.new(|cx| {
@@ -325,13 +396,18 @@ impl LoomView {
 
     fn invalidate_carry_on_sync(&mut self) {
         self.supervisor_settings_inputs.synced_carry_on = None;
+        self.supervisor_settings_inputs.synced_instructions = None;
         self.bot_mode_policy_inputs.synced_carry_on = None;
+        self.bot_mode_policy_inputs.synced_instructions = None;
     }
 
-    /// Whether any supervisor view (the bot-mode main surface or the inspector
-    /// Supervisor tab) is currently visible and should receive live updates.
+    /// Whether any supervisor view (the bot-mode main surface, Settings ->
+    /// Supervisor, or the inspector Supervisor tab) is currently visible and
+    /// should receive live updates.
     pub(crate) fn supervisor_surface_visible(&self) -> bool {
-        self.bot_mode || (self.review.open && self.review.tab == InspectorTab::Supervisor)
+        self.bot_mode
+            || (self.review.open && self.review.tab == InspectorTab::Supervisor)
+            || self.settings_section() == Some(SettingsSection::Supervisor)
     }
 
     /// Switches between the session-centric layout and bot mode.
@@ -340,7 +416,8 @@ impl LoomView {
     }
 
     /// Sets bot mode on or off, persisting the preference and loading the
-    /// supervisor policy and on-return overview when entering bot mode.
+    /// supervisor policy, global presets, and on-return overview when entering
+    /// bot mode.
     pub(crate) fn set_bot_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.bot_mode == enabled {
             return;
@@ -354,6 +431,7 @@ impl LoomView {
                 self.review.open = false;
             }
             self.refresh_supervisor_policy(cx);
+            self.refresh_supervisor_presets(cx);
             self.refresh_supervisor_decisions_on_return(cx);
             if self.models.is_empty() {
                 self.refresh_models_on_demand(cx);
@@ -459,15 +537,17 @@ impl LoomView {
                         stored,
                         policy,
                         catalog,
+                        meta,
                         ..
                     })) => {
                         if view.active_supervisor_scope() == returned_scope {
-                            view.supervisor.apply_policy(
+                            view.supervisor.apply_policy_with_meta(
                                 returned_scope,
                                 version,
                                 stored,
                                 policy,
                                 *catalog,
+                                *meta,
                             );
                             view.invalidate_carry_on_sync();
                         }
@@ -486,8 +566,8 @@ impl LoomView {
         cx.notify();
     }
 
-    /// Persists policy edits from `surface` (syncing its carry-on message input
-    /// first) with optimistic concurrency.
+    /// Persists policy edits from `surface` (syncing its carry-on message and
+    /// instructions inputs first) with optimistic concurrency.
     pub(crate) fn save_supervisor_policy_from(
         &mut self,
         surface: SupervisorSettingsSurface,
@@ -495,6 +575,9 @@ impl LoomView {
     ) {
         if let Some(input) = self.supervisor_inputs(surface).carry_on_message.clone() {
             self.supervisor.policy.afk.carry_on_message = input.read(cx).value().to_string();
+        }
+        if let Some(input) = self.supervisor_inputs(surface).instructions.clone() {
+            self.supervisor.policy.instructions = input.read(cx).value().to_string();
         }
         if self.supervisor.policy_busy() {
             self.supervisor.error = Some(
@@ -533,14 +616,16 @@ impl LoomView {
                         stored,
                         policy,
                         catalog,
+                        meta,
                         ..
                     })) => {
-                        view.supervisor.apply_policy(
+                        view.supervisor.apply_policy_with_meta(
                             returned_scope,
                             version,
                             stored,
                             policy,
                             *catalog,
+                            *meta,
                         );
                         view.supervisor.allowlist_error = None;
                         view.invalidate_carry_on_sync();
@@ -622,15 +707,18 @@ impl LoomView {
                         stored,
                         policy,
                         catalog,
+                        meta,
                         ..
                     })) => {
-                        let preserved_local = view.supervisor.apply_merged_policy_fragments(
-                            returned_scope,
-                            version,
-                            stored,
-                            policy,
-                            *catalog,
-                        );
+                        let preserved_local =
+                            view.supervisor.apply_merged_policy_fragments_with_meta(
+                                returned_scope,
+                                version,
+                                stored,
+                                policy,
+                                *catalog,
+                                *meta,
+                            );
                         view.supervisor.allowlist_error = None;
                         view.supervisor_inputs_mut(surface).pending_clear_tool = true;
                         if !preserved_local {
@@ -701,15 +789,18 @@ impl LoomView {
                         stored,
                         policy,
                         catalog,
+                        meta,
                         ..
                     })) => {
-                        let preserved_local = view.supervisor.apply_merged_policy_fragments(
-                            returned_scope,
-                            version,
-                            stored,
-                            policy,
-                            *catalog,
-                        );
+                        let preserved_local =
+                            view.supervisor.apply_merged_policy_fragments_with_meta(
+                                returned_scope,
+                                version,
+                                stored,
+                                policy,
+                                *catalog,
+                                *meta,
+                            );
                         view.supervisor.allowlist_error = None;
                         if !preserved_local {
                             view.invalidate_carry_on_sync();
@@ -795,15 +886,18 @@ impl LoomView {
                         stored,
                         policy,
                         catalog,
+                        meta,
                         ..
                     })) => {
-                        let preserved_local = view.supervisor.apply_merged_policy_fragments(
-                            returned_scope,
-                            version,
-                            stored,
-                            policy,
-                            *catalog,
-                        );
+                        let preserved_local =
+                            view.supervisor.apply_merged_policy_fragments_with_meta(
+                                returned_scope,
+                                version,
+                                stored,
+                                policy,
+                                *catalog,
+                                *meta,
+                            );
                         view.supervisor.allowlist_error = None;
                         view.supervisor_inputs_mut(surface).pending_clear_command = true;
                         if !preserved_local {
@@ -878,15 +972,18 @@ impl LoomView {
                         stored,
                         policy,
                         catalog,
+                        meta,
                         ..
                     })) => {
-                        let preserved_local = view.supervisor.apply_merged_policy_fragments(
-                            returned_scope,
-                            version,
-                            stored,
-                            policy,
-                            *catalog,
-                        );
+                        let preserved_local =
+                            view.supervisor.apply_merged_policy_fragments_with_meta(
+                                returned_scope,
+                                version,
+                                stored,
+                                policy,
+                                *catalog,
+                                *meta,
+                            );
                         view.supervisor.allowlist_error = None;
                         if !preserved_local {
                             view.invalidate_carry_on_sync();
@@ -919,14 +1016,7 @@ impl LoomView {
         surface: SupervisorSettingsSurface,
         cx: &mut Context<Self>,
     ) {
-        let next = match self.supervisor_inputs(surface).model_pref_thinking {
-            None => Some(ThinkingLevel::Off),
-            Some(ThinkingLevel::Off) => Some(ThinkingLevel::Low),
-            Some(ThinkingLevel::Low) => Some(ThinkingLevel::Medium),
-            Some(ThinkingLevel::Medium) => Some(ThinkingLevel::High),
-            Some(ThinkingLevel::High) => Some(ThinkingLevel::Max),
-            Some(ThinkingLevel::Max) => None,
-        };
+        let next = next_thinking_level(self.supervisor_inputs(surface).model_pref_thinking);
         self.supervisor_inputs_mut(surface).model_pref_thinking = next;
         cx.notify();
     }
@@ -1195,15 +1285,18 @@ impl LoomView {
                         stored,
                         policy,
                         catalog,
+                        meta,
                         ..
                     })) => {
-                        let preserved_local = view.supervisor.apply_merged_policy_fragments(
-                            returned_scope,
-                            version,
-                            stored,
-                            policy,
-                            *catalog,
-                        );
+                        let preserved_local =
+                            view.supervisor.apply_merged_policy_fragments_with_meta(
+                                returned_scope,
+                                version,
+                                stored,
+                                policy,
+                                *catalog,
+                                *meta,
+                            );
                         view.supervisor.model_pref_error = None;
                         view.supervisor_inputs_mut(surface).pending_clear_model_pref = true;
                         if !preserved_local {
@@ -1279,15 +1372,18 @@ impl LoomView {
                         stored,
                         policy,
                         catalog,
+                        meta,
                         ..
                     })) => {
-                        let preserved_local = view.supervisor.apply_merged_policy_fragments(
-                            returned_scope,
-                            version,
-                            stored,
-                            policy,
-                            *catalog,
-                        );
+                        let preserved_local =
+                            view.supervisor.apply_merged_policy_fragments_with_meta(
+                                returned_scope,
+                                version,
+                                stored,
+                                policy,
+                                *catalog,
+                                *meta,
+                            );
                         view.supervisor.model_pref_error = None;
                         if !preserved_local {
                             view.invalidate_carry_on_sync();
@@ -1315,6 +1411,14 @@ impl LoomView {
     }
 
     fn validate_extra_tool_client(&self, trimmed: &str) -> Result<(), String> {
+        self.validate_extra_tool_in(trimmed, &self.supervisor.policy.afk.extra_read_only_tools)
+    }
+
+    fn validate_extra_tool_in(
+        &self,
+        trimmed: &str,
+        existing_list: &[String],
+    ) -> Result<(), String> {
         if trimmed.is_empty() {
             return Err("Enter a tool name to add.".to_owned());
         }
@@ -1333,17 +1437,8 @@ impl LoomView {
                 "Tool '{trimmed}' cannot be added to extra_read_only_tools; it is never allowed."
             ));
         }
-        let already_present = self
-            .supervisor
-            .policy
-            .afk
-            .extra_read_only_tools
-            .iter()
-            .any(|existing| existing == trimmed);
-        if !already_present
-            && self.supervisor.policy.afk.extra_read_only_tools.len()
-                >= MAX_UI_EXTRA_ALLOWLIST_ENTRIES
-        {
+        let already_present = existing_list.iter().any(|existing| existing == trimmed);
+        if !already_present && existing_list.len() >= MAX_UI_EXTRA_ALLOWLIST_ENTRIES {
             return Err(format!(
                 "Extra read-only tools may contain at most {MAX_UI_EXTRA_ALLOWLIST_ENTRIES} entries."
             ));
@@ -1352,6 +1447,17 @@ impl LoomView {
     }
 
     fn validate_extra_command_client(&self, trimmed: &str) -> Result<(), String> {
+        self.validate_extra_command_in(
+            trimmed,
+            &self.supervisor.policy.afk.extra_read_only_commands,
+        )
+    }
+
+    fn validate_extra_command_in(
+        &self,
+        trimmed: &str,
+        existing_list: &[String],
+    ) -> Result<(), String> {
         if trimmed.is_empty() {
             return Err("Enter a safe-shell program name to add.".to_owned());
         }
@@ -1388,17 +1494,8 @@ impl LoomView {
                  be widened."
             ));
         }
-        let already_present = self
-            .supervisor
-            .policy
-            .afk
-            .extra_read_only_commands
-            .iter()
-            .any(|existing| existing == trimmed);
-        if !already_present
-            && self.supervisor.policy.afk.extra_read_only_commands.len()
-                >= MAX_UI_EXTRA_ALLOWLIST_ENTRIES
-        {
+        let already_present = existing_list.iter().any(|existing| existing == trimmed);
+        if !already_present && existing_list.len() >= MAX_UI_EXTRA_ALLOWLIST_ENTRIES {
             return Err(format!(
                 "Extra safe-shell programs may contain at most {MAX_UI_EXTRA_ALLOWLIST_ENTRIES} \
                  entries."
@@ -1511,13 +1608,29 @@ impl LoomView {
         cx: &mut Context<Self>,
     ) -> bool {
         let changed = self.supervisor.apply_workspace_event(event);
-        if changed {
-            if self.supervisor_surface_visible() && !self.supervisor.loading_decisions {
-                self.refresh_supervisor_decisions_live(cx);
+        if changed && self.supervisor_surface_visible() && !self.supervisor.loading_decisions {
+            self.refresh_supervisor_decisions_live(cx);
+        }
+        let policy_or_preset_changed = match event {
+            WorkspaceEvent::SupervisorPresetChanged { preset_id, .. } => {
+                self.refresh_supervisor_presets(cx);
+                if self.supervisor.applied_preset_id == Some(*preset_id) {
+                    self.refresh_supervisor_policy(cx);
+                }
+                true
             }
+            WorkspaceEvent::SupervisorEffectivePolicyChanged { scope, .. } => {
+                if self.active_supervisor_scope() == *scope {
+                    self.refresh_supervisor_policy(cx);
+                }
+                true
+            }
+            _ => false,
+        };
+        if changed || policy_or_preset_changed {
             cx.notify();
         }
-        changed
+        changed || policy_or_preset_changed
     }
 
     /// Pulls newly journaled workspace events after `after_sequence` when a
@@ -1674,5 +1787,746 @@ impl LoomView {
             },
         );
         cx.notify();
+    }
+
+    fn sync_supervisor_preset_editor_inputs(
+        &mut self,
+        surface: SupervisorSettingsSurface,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.supervisor.preset_editor.clone() else {
+            self.supervisor_inputs_mut(surface).synced_preset_editor_rev = None;
+            return;
+        };
+        let rev = self.supervisor.preset_editor_revision;
+        let needs_sync = self.supervisor_inputs(surface).synced_preset_editor_rev != Some(rev);
+
+        if self.supervisor_inputs(surface).preset_name.is_none() {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(draft.name.clone())
+                    .placeholder("Preset name (e.g. Strict reviewer)")
+            });
+            self.input_subscriptions.push(cx.subscribe(
+                &input,
+                move |view, state, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change)
+                        && let Some(draft) = view.supervisor.preset_editor.as_mut()
+                    {
+                        draft.name = state.read(cx).value().to_string();
+                        cx.notify();
+                    }
+                },
+            ));
+            self.supervisor_inputs_mut(surface).preset_name = Some(input);
+        } else if needs_sync
+            && let Some(input) = self.supervisor_inputs(surface).preset_name.clone()
+        {
+            input.update(cx, |state, cx| {
+                state.set_value(draft.name.clone(), window, cx)
+            });
+        }
+
+        if self
+            .supervisor_inputs(surface)
+            .preset_instructions
+            .is_none()
+        {
+            let initial = draft.bundle.instructions.clone();
+            let input = cx.new(|cx| {
+                let mut state = TextareaState::new(window, cx);
+                state.set_value(initial, window, cx);
+                state.set_placeholder("Behavior instructions for this preset bundle…", window, cx);
+                state
+            });
+            self.input_subscriptions.push(cx.subscribe(
+                &input,
+                move |view, state, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change)
+                        && let Some(draft) = view.supervisor.preset_editor.as_mut()
+                    {
+                        draft.bundle.instructions = state.read(cx).value().to_string();
+                        cx.notify();
+                    }
+                },
+            ));
+            self.supervisor_inputs_mut(surface).preset_instructions = Some(input);
+        } else if needs_sync
+            && let Some(input) = self.supervisor_inputs(surface).preset_instructions.clone()
+        {
+            let value = draft.bundle.instructions.clone();
+            input.update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+
+        if self.supervisor_inputs(surface).preset_carry_on.is_none() {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(draft.bundle.afk.carry_on_message.clone())
+                    .placeholder("AFK carry-on message")
+            });
+            self.input_subscriptions.push(cx.subscribe(
+                &input,
+                move |view, state, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change)
+                        && let Some(draft) = view.supervisor.preset_editor.as_mut()
+                    {
+                        draft.bundle.afk.carry_on_message = state.read(cx).value().to_string();
+                        cx.notify();
+                    }
+                },
+            ));
+            self.supervisor_inputs_mut(surface).preset_carry_on = Some(input);
+        } else if needs_sync
+            && let Some(input) = self.supervisor_inputs(surface).preset_carry_on.clone()
+        {
+            let value = draft.bundle.afk.carry_on_message.clone();
+            input.update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+
+        if self.supervisor_inputs(surface).preset_extra_tool.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Tool name…"));
+            self.supervisor_inputs_mut(surface).preset_extra_tool = Some(input);
+        } else if needs_sync
+            && let Some(input) = self.supervisor_inputs(surface).preset_extra_tool.clone()
+        {
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+
+        if self
+            .supervisor_inputs(surface)
+            .preset_extra_command
+            .is_none()
+        {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Command name…"));
+            self.supervisor_inputs_mut(surface).preset_extra_command = Some(input);
+        } else if needs_sync
+            && let Some(input) = self.supervisor_inputs(surface).preset_extra_command.clone()
+        {
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+
+        if self.supervisor_inputs(surface).preset_model_kind.is_none() {
+            let input =
+                cx.new(|cx| InputState::new(window, cx).placeholder("Kind (e.g. supervisor)"));
+            self.supervisor_inputs_mut(surface).preset_model_kind = Some(input);
+        } else if needs_sync
+            && let Some(input) = self.supervisor_inputs(surface).preset_model_kind.clone()
+        {
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+
+        if self.supervisor_inputs(surface).preset_model_id.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("provider/model"));
+            self.supervisor_inputs_mut(surface).preset_model_id = Some(input);
+        } else if needs_sync
+            && let Some(input) = self.supervisor_inputs(surface).preset_model_id.clone()
+        {
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+
+        if needs_sync {
+            let inputs = self.supervisor_inputs_mut(surface);
+            inputs.preset_model_thinking = None;
+            inputs.synced_preset_editor_rev = Some(rev);
+        }
+    }
+
+    /// Fetches the global supervisor preset library from the server.
+    pub(crate) fn refresh_supervisor_presets(&mut self, cx: &mut Context<Self>) {
+        if !self.is_connected() {
+            return;
+        }
+        self.supervisor.loading_presets = true;
+        self.supervisor.preset_error = None;
+        self.dispatch(
+            cx,
+            ClientRequest::Supervisor(SupervisorRequest::ListPresets),
+            |view, response, _| {
+                view.supervisor.loading_presets = false;
+                match response.result {
+                    Ok(ServerResponse::Supervisor(SupervisorResponse::Presets { presets })) => {
+                        view.supervisor.apply_presets(presets);
+                    }
+                    Err(error) => {
+                        view.supervisor.preset_error = Some(error.message.clone());
+                        view.record_backend_error("load supervisor presets", error);
+                    }
+                    Ok(other) => view.record_backend_error(
+                        "load supervisor presets",
+                        unexpected_response("supervisor presets", other),
+                    ),
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn open_new_preset_editor(&mut self, cx: &mut Context<Self>) {
+        self.supervisor.preset_error = None;
+        self.supervisor.preset_editor = Some(SupervisorPresetEditorDraft {
+            preset_id: None,
+            expected_version: 0,
+            builtin: false,
+            name: String::new(),
+            bundle: SupervisorPolicy::default(),
+        });
+        self.supervisor.preset_editor_revision =
+            self.supervisor.preset_editor_revision.saturating_add(1);
+        cx.notify();
+    }
+
+    pub(crate) fn open_edit_preset_editor(
+        &mut self,
+        preset: SupervisorPreset,
+        cx: &mut Context<Self>,
+    ) {
+        self.supervisor.preset_error = None;
+        self.supervisor.preset_editor = Some(SupervisorPresetEditorDraft {
+            preset_id: Some(preset.id),
+            expected_version: preset.version,
+            builtin: preset.builtin,
+            name: preset.name,
+            bundle: preset.bundle,
+        });
+        self.supervisor.preset_editor_revision =
+            self.supervisor.preset_editor_revision.saturating_add(1);
+        cx.notify();
+    }
+
+    pub(crate) fn close_preset_editor(&mut self, cx: &mut Context<Self>) {
+        self.supervisor.preset_error = None;
+        self.supervisor.preset_editor = None;
+        self.supervisor.preset_editor_revision =
+            self.supervisor.preset_editor_revision.saturating_add(1);
+        cx.notify();
+    }
+
+    pub(crate) fn with_preset_editor_bundle(
+        &mut self,
+        update: impl FnOnce(&mut SupervisorPolicy),
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(draft) = self.supervisor.preset_editor.as_mut() {
+            update(&mut draft.bundle);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_preset_editor_afk(&mut self, cx: &mut Context<Self>) {
+        self.with_preset_editor_bundle(|b| b.afk.enabled = !b.afk.enabled, cx);
+    }
+
+    pub(crate) fn toggle_preset_editor_ro_auto_approve(&mut self, cx: &mut Context<Self>) {
+        self.with_preset_editor_bundle(
+            |b| b.afk.read_only_auto_approve = !b.afk.read_only_auto_approve,
+            cx,
+        );
+    }
+
+    pub(crate) fn cycle_preset_editor_strategy(&mut self, cx: &mut Context<Self>) {
+        self.with_preset_editor_bundle(policy_cycle_question_strategy, cx);
+    }
+
+    pub(crate) fn adjust_preset_editor_deny_after(&mut self, delta: i64, cx: &mut Context<Self>) {
+        self.with_preset_editor_bundle(|b| policy_adjust_deny_after_secs(b, delta), cx);
+    }
+
+    pub(crate) fn toggle_preset_editor_hung_watch(&mut self, cx: &mut Context<Self>) {
+        self.with_preset_editor_bundle(|b| b.hung_watch.enabled = !b.hung_watch.enabled, cx);
+    }
+
+    pub(crate) fn adjust_preset_editor_hung_threshold(
+        &mut self,
+        delta: i64,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_preset_editor_bundle(|b| policy_adjust_hung_threshold_secs(b, delta), cx);
+    }
+
+    pub(crate) fn toggle_preset_editor_usage_guard(&mut self, cx: &mut Context<Self>) {
+        self.with_preset_editor_bundle(|b| b.usage_guard.enabled = !b.usage_guard.enabled, cx);
+    }
+
+    pub(crate) fn adjust_preset_editor_usage_warn(&mut self, delta: i16, cx: &mut Context<Self>) {
+        self.with_preset_editor_bundle(|b| policy_adjust_usage_warn_pct(b, delta), cx);
+    }
+
+    pub(crate) fn add_preset_editor_extra_tool(
+        &mut self,
+        surface: SupervisorSettingsSurface,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = self
+            .supervisor_inputs(surface)
+            .preset_extra_tool
+            .as_ref()
+            .map(|input| input.read(cx).value().trim().to_owned())
+            .unwrap_or_default();
+        let existing = self
+            .supervisor
+            .preset_editor
+            .as_ref()
+            .map(|d| d.bundle.afk.extra_read_only_tools.clone())
+            .unwrap_or_default();
+        if let Err(err) = self.validate_extra_tool_in(&trimmed, &existing) {
+            self.supervisor.preset_error = Some(err);
+            cx.notify();
+            return;
+        }
+        if let Some(draft) = self.supervisor.preset_editor.as_mut() {
+            if !draft
+                .bundle
+                .afk
+                .extra_read_only_tools
+                .iter()
+                .any(|item| item == &trimmed)
+            {
+                draft.bundle.afk.extra_read_only_tools.push(trimmed);
+            }
+            self.supervisor.preset_error = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn remove_preset_editor_extra_tool(&mut self, tool: &str, cx: &mut Context<Self>) {
+        self.with_preset_editor_bundle(
+            |b| b.afk.extra_read_only_tools.retain(|item| item != tool),
+            cx,
+        );
+    }
+
+    pub(crate) fn add_preset_editor_extra_command(
+        &mut self,
+        surface: SupervisorSettingsSurface,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = self
+            .supervisor_inputs(surface)
+            .preset_extra_command
+            .as_ref()
+            .map(|input| input.read(cx).value().trim().to_owned())
+            .unwrap_or_default();
+        let existing = self
+            .supervisor
+            .preset_editor
+            .as_ref()
+            .map(|d| d.bundle.afk.extra_read_only_commands.clone())
+            .unwrap_or_default();
+        if let Err(err) = self.validate_extra_command_in(&trimmed, &existing) {
+            self.supervisor.preset_error = Some(err);
+            cx.notify();
+            return;
+        }
+        if let Some(draft) = self.supervisor.preset_editor.as_mut() {
+            if !draft
+                .bundle
+                .afk
+                .extra_read_only_commands
+                .iter()
+                .any(|item| item == &trimmed)
+            {
+                draft.bundle.afk.extra_read_only_commands.push(trimmed);
+            }
+            self.supervisor.preset_error = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn remove_preset_editor_extra_command(
+        &mut self,
+        command: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_preset_editor_bundle(
+            |b| {
+                b.afk
+                    .extra_read_only_commands
+                    .retain(|item| item != command)
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn cycle_preset_editor_model_thinking(
+        &mut self,
+        surface: SupervisorSettingsSurface,
+        cx: &mut Context<Self>,
+    ) {
+        let next = next_thinking_level(self.supervisor_inputs(surface).preset_model_thinking);
+        self.supervisor_inputs_mut(surface).preset_model_thinking = next;
+        cx.notify();
+    }
+
+    pub(crate) fn add_preset_editor_model_pref(
+        &mut self,
+        surface: SupervisorSettingsSurface,
+        cx: &mut Context<Self>,
+    ) {
+        let raw_kind = self
+            .supervisor_inputs(surface)
+            .preset_model_kind
+            .as_ref()
+            .map(|input| input.read(cx).value().trim().to_owned())
+            .unwrap_or_default();
+        let kind = match normalize_child_model_kind(&raw_kind) {
+            Ok(normalized) => normalized,
+            Err(error) => {
+                self.supervisor.preset_error = Some(error.message);
+                cx.notify();
+                return;
+            }
+        };
+        let raw_model = self
+            .supervisor_inputs(surface)
+            .preset_model_id
+            .as_ref()
+            .map(|input| input.read(cx).value().trim().to_owned())
+            .unwrap_or_default();
+        if raw_model.is_empty() {
+            self.supervisor.preset_error =
+                Some("Enter a '<provider>/<model>' preference model ID.".to_owned());
+            cx.notify();
+            return;
+        }
+        let thinking = self.supervisor_inputs(surface).preset_model_thinking;
+        if let Some(draft) = self.supervisor.preset_editor.as_mut() {
+            if let Err(error) = draft.bundle.set_model_preference(
+                &kind,
+                ModelPreference {
+                    model: raw_model,
+                    thinking,
+                    fallbacks: Vec::new(),
+                },
+            ) {
+                self.supervisor.preset_error = Some(error.message);
+            } else {
+                self.supervisor.preset_error = None;
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn remove_preset_editor_model_pref(&mut self, kind: &str, cx: &mut Context<Self>) {
+        self.with_preset_editor_bundle(
+            |b| {
+                b.model_preferences.remove(kind);
+            },
+            cx,
+        );
+    }
+
+    /// Saves the active preset draft to the global preset library via
+    /// `SupervisorRequest::SavePreset`.
+    pub(crate) fn save_preset_editor(
+        &mut self,
+        surface: SupervisorSettingsSurface,
+        cx: &mut Context<Self>,
+    ) {
+        if self.supervisor.policy_busy() {
+            self.supervisor.preset_error =
+                Some("Wait for the current supervisor operation to finish.".to_owned());
+            cx.notify();
+            return;
+        }
+        if !self.is_connected() {
+            self.supervisor.preset_error =
+                Some("Connect to a worker before saving supervisor presets.".to_owned());
+            cx.notify();
+            return;
+        }
+        let inputs = self.supervisor_inputs(surface);
+        let name_val = inputs
+            .preset_name
+            .as_ref()
+            .map(|input| input.read(cx).value().to_string());
+        let instr_val = inputs
+            .preset_instructions
+            .as_ref()
+            .map(|input| input.read(cx).value().to_string());
+        let carry_val = inputs
+            .preset_carry_on
+            .as_ref()
+            .map(|input| input.read(cx).value().to_string());
+
+        let Some(draft) = self.supervisor.preset_editor.as_mut() else {
+            return;
+        };
+        if let Some(name) = name_val {
+            draft.name = name;
+        }
+        if let Some(instr) = instr_val {
+            draft.bundle.instructions = instr;
+        }
+        if let Some(carry) = carry_val {
+            draft.bundle.afk.carry_on_message = carry;
+        }
+        let preset_id = draft.preset_id;
+        let expected_version = draft.expected_version;
+        let name = draft.name.clone();
+        let bundle = draft.bundle.clone();
+
+        self.supervisor.saving_preset = true;
+        self.supervisor.preset_error = None;
+        self.dispatch(
+            cx,
+            ClientRequest::Supervisor(SupervisorRequest::SavePreset {
+                preset_id,
+                expected_version,
+                name,
+                bundle: Box::new(bundle),
+            }),
+            |view, response, cx| {
+                view.supervisor.saving_preset = false;
+                match response.result {
+                    Ok(ServerResponse::Supervisor(SupervisorResponse::Preset { preset })) => {
+                        let saved_id = preset.id;
+                        let saved_name = preset.name.clone();
+                        let saved_version = preset.version;
+                        view.supervisor.apply_saved_preset(*preset);
+                        view.record_status(format!(
+                            "Saved supervisor preset '{saved_name}' (v{saved_version})"
+                        ));
+                        if view.supervisor.applied_preset_id == Some(saved_id) {
+                            view.refresh_supervisor_policy(cx);
+                        }
+                    }
+                    Err(error) => {
+                        view.supervisor.preset_error = Some(error.message.clone());
+                        view.record_backend_error("save supervisor preset", error);
+                    }
+                    Ok(other) => view.record_backend_error(
+                        "save supervisor preset",
+                        unexpected_response("supervisor preset", other),
+                    ),
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn delete_supervisor_preset(
+        &mut self,
+        preset_id: SupervisorPresetId,
+        cx: &mut Context<Self>,
+    ) {
+        if self.supervisor.policy_busy() || !self.is_connected() {
+            return;
+        }
+        self.supervisor.saving_preset = true;
+        self.supervisor.preset_error = None;
+        self.dispatch(
+            cx,
+            ClientRequest::Supervisor(SupervisorRequest::DeletePreset { preset_id }),
+            |view, response, _| {
+                view.supervisor.saving_preset = false;
+                match response.result {
+                    Ok(ServerResponse::Supervisor(SupervisorResponse::PresetDeleted {
+                        preset_id,
+                    })) => {
+                        view.supervisor.apply_deleted_preset(preset_id);
+                        view.record_status(format!("Deleted supervisor preset {preset_id}"));
+                    }
+                    Err(error) => {
+                        view.supervisor.preset_error = Some(error.message.clone());
+                        view.record_backend_error("delete supervisor preset", error);
+                    }
+                    Ok(other) => view.record_backend_error(
+                        "delete supervisor preset",
+                        unexpected_response("supervisor preset deleted", other),
+                    ),
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    fn apply_scope_policy_mutation(
+        &mut self,
+        action_label: &'static str,
+        request: SupervisorRequest,
+        cx: &mut Context<Self>,
+    ) {
+        if self.supervisor.policy_busy() || !self.is_connected() {
+            return;
+        }
+        self.supervisor.saving_policy = true;
+        self.supervisor.error = None;
+        self.supervisor.preset_error = None;
+        self.dispatch(
+            cx,
+            ClientRequest::Supervisor(request),
+            move |view, response, cx| {
+                view.supervisor.saving_policy = false;
+                match response.result {
+                    Ok(ServerResponse::Supervisor(SupervisorResponse::Policy {
+                        scope: returned_scope,
+                        version,
+                        stored,
+                        policy,
+                        catalog,
+                        meta,
+                        ..
+                    })) => {
+                        view.supervisor.apply_policy_with_meta(
+                            returned_scope,
+                            version,
+                            stored,
+                            policy,
+                            *catalog,
+                            *meta,
+                        );
+                        view.supervisor.allowlist_error = None;
+                        view.supervisor.model_pref_error = None;
+                        view.invalidate_carry_on_sync();
+                        view.record_status(format!(
+                            "Updated supervisor policy (v{version}) for {returned_scope}"
+                        ));
+                    }
+                    Err(error) => {
+                        let is_conflict = error.code == ErrorCode::Conflict;
+                        view.supervisor.error = Some(error.message.clone());
+                        view.record_backend_error(action_label, error);
+                        if is_conflict {
+                            view.refresh_supervisor_policy_inner(false, cx);
+                        }
+                    }
+                    Ok(other) => view.record_backend_error(
+                        action_label,
+                        unexpected_response("supervisor policy", other),
+                    ),
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    fn current_expected_version(&self, scope: SupervisorScope) -> u64 {
+        if self.supervisor.scope == Some(scope) {
+            self.supervisor.version
+        } else {
+            0
+        }
+    }
+
+    /// Live-links a global preset to the active scope (pre-filling overrides
+    /// for existing differing local fields).
+    pub(crate) fn apply_supervisor_preset(
+        &mut self,
+        preset_id: SupervisorPresetId,
+        cx: &mut Context<Self>,
+    ) {
+        let scope = self.active_supervisor_scope();
+        let expected_version = self.current_expected_version(scope);
+        self.apply_scope_policy_mutation(
+            "apply supervisor preset",
+            SupervisorRequest::ApplyPreset {
+                scope,
+                expected_version,
+                preset_id,
+            },
+            cx,
+        );
+    }
+
+    /// Materializes the current effective policy locally and breaks the preset link.
+    pub(crate) fn detach_supervisor_preset(&mut self, cx: &mut Context<Self>) {
+        let scope = self.active_supervisor_scope();
+        let expected_version = self.current_expected_version(scope);
+        self.apply_scope_policy_mutation(
+            "detach supervisor preset",
+            SupervisorRequest::DetachPreset {
+                scope,
+                expected_version,
+            },
+            cx,
+        );
+    }
+
+    /// Clears a single override on a live-linked policy, restoring the linked
+    /// preset's value for `field`.
+    pub(crate) fn clear_supervisor_override(
+        &mut self,
+        field: SupervisorPolicyField,
+        cx: &mut Context<Self>,
+    ) {
+        let scope = self.active_supervisor_scope();
+        let expected_version = self.current_expected_version(scope);
+        self.apply_scope_policy_mutation(
+            "reset supervisor override",
+            SupervisorRequest::ClearOverride {
+                scope,
+                expected_version,
+                field,
+            },
+            cx,
+        );
+    }
+
+    /// Sends one interactive prompt from the bot-mode composer to the
+    /// supervisor bot (`SupervisorRequest::Chat`).
+    pub(crate) fn send_bot_mode_chat(&mut self, cx: &mut Context<Self>) {
+        if !self.is_connected() || self.supervisor.sending_chat {
+            return;
+        }
+        let message = self
+            .bot_mode_policy_inputs
+            .bot_chat_input
+            .as_ref()
+            .map(|input| input.read(cx).value().trim().to_owned())
+            .unwrap_or_default();
+        if message.is_empty() {
+            return;
+        }
+        let scope = self.active_supervisor_scope();
+        let user_prompt = message.clone();
+        self.supervisor.sending_chat = true;
+        self.supervisor.chat_error = None;
+        self.dispatch(
+            cx,
+            ClientRequest::Supervisor(SupervisorRequest::Chat { scope, message }),
+            move |view, response, _| {
+                view.supervisor.sending_chat = false;
+                match response.result {
+                    Ok(ServerResponse::Supervisor(SupervisorResponse::ChatReply {
+                        reply,
+                        model_id,
+                        used_fallback,
+                        fallback_reason,
+                        ..
+                    })) => {
+                        view.supervisor.chat_error = None;
+                        view.supervisor.chat_messages.push(SupervisorChatEntry {
+                            user: user_prompt,
+                            reply,
+                            model_id,
+                            used_fallback,
+                            fallback_reason,
+                        });
+                        view.bot_mode_policy_inputs.pending_clear_bot_chat = true;
+                    }
+                    Err(error) => {
+                        view.supervisor.chat_error = Some(error.message.clone());
+                        view.record_backend_error("send supervisor chat message", error);
+                    }
+                    Ok(other) => view.record_backend_error(
+                        "send supervisor chat message",
+                        unexpected_response("supervisor chat reply", other),
+                    ),
+                }
+            },
+        );
+        cx.notify();
+    }
+}
+
+fn next_thinking_level(current: Option<ThinkingLevel>) -> Option<ThinkingLevel> {
+    match current {
+        None => Some(ThinkingLevel::Off),
+        Some(ThinkingLevel::Off) => Some(ThinkingLevel::Low),
+        Some(ThinkingLevel::Low) => Some(ThinkingLevel::Medium),
+        Some(ThinkingLevel::Medium) => Some(ThinkingLevel::High),
+        Some(ThinkingLevel::High) => Some(ThinkingLevel::Max),
+        Some(ThinkingLevel::Max) => None,
     }
 }

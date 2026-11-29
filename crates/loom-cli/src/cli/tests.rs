@@ -14709,6 +14709,281 @@ fn supervisor_policy_get_set_and_decisions_json_match_pinned_snapshots() {
 }
 
 #[test]
+fn supervisor_presets_and_overrides_cli_round_trip() {
+    let backend = InProcessBackend::new();
+    let mut client = InProcessClient::new(&backend);
+
+    let admin = backend.connect();
+    let _ = admin.request(RequestEnvelope::new(ClientRequest::Control(
+        ControlRequest::Negotiate {
+            client_version: CURRENT_PROTOCOL_VERSION,
+            capabilities: CapabilitySet::new([
+                Capability::ManageWorkspaces,
+                Capability::ReadSupervisorDecisions,
+                Capability::ConfigureSupervisor,
+            ]),
+        },
+    )));
+    let ServerResponse::Workspace(WorkspaceResponse::WorkspaceCreated(ws)) = admin
+        .request(RequestEnvelope::new(ClientRequest::Workspace(
+            WorkspaceRequest::CreateWorkspace {
+                name: "cli-presets".to_owned(),
+            },
+        )))
+        .result
+        .unwrap()
+    else {
+        panic!("expected WorkspaceCreated");
+    };
+    let ws_str = ws.id.to_string();
+
+    // 0. `--help` lists the preset & override verbs.
+    let help = run(&mut client, &["--help"]);
+    assert_eq!(help.code, exit::OK);
+    for needle in [
+        "supervisor preset list",
+        "supervisor preset get",
+        "supervisor preset save",
+        "supervisor preset update",
+        "supervisor preset delete",
+        "supervisor policy apply-preset",
+        "supervisor policy detach-preset",
+        "supervisor policy set-override",
+        "supervisor policy clear-override",
+    ] {
+        assert!(help.stdout.contains(needle), "missing `{needle}` in --help");
+    }
+
+    // 1. `preset list` includes seeded built-in "Engineering lead".
+    let list_out = run(&mut client, &["supervisor", "preset", "list", "--json"]);
+    assert_eq!(list_out.code, exit::OK, "stderr: {}", list_out.stderr);
+    let list_env = json_envelope(&list_out);
+    let presets = list_env["data"]["presets"].as_array().unwrap();
+    assert_eq!(presets.len(), 1);
+    assert_eq!(
+        presets[0]["id"],
+        loom_protocol::ENGINEERING_LEAD_PRESET_ID_STR
+    );
+    assert_eq!(presets[0]["name"], "Engineering lead");
+    assert_eq!(presets[0]["builtin"], true);
+
+    // 2. `preset save` creates a custom preset, `preset get` fetches by name, `preset update` edits it.
+    let saved = run(
+        &mut client,
+        &[
+            "supervisor",
+            "preset",
+            "save",
+            "--name",
+            "TightGuard",
+            "--instructions",
+            "Keep patches narrow.",
+            "--afk",
+            "true",
+            "--deny-after",
+            "90",
+            "--json",
+        ],
+    );
+    assert_eq!(saved.code, exit::OK, "stderr: {}", saved.stderr);
+    let saved_env = json_envelope(&saved);
+    let custom_id = saved_env["data"]["preset"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(saved_env["data"]["preset"]["version"], 1);
+    assert_eq!(
+        saved_env["data"]["preset"]["bundle"]["instructions"],
+        "Keep patches narrow."
+    );
+
+    let got_by_name = run(&mut client, &["supervisor", "preset", "get", "tightguard"]);
+    assert_eq!(got_by_name.code, exit::OK, "stderr: {}", got_by_name.stderr);
+    assert!(got_by_name.stdout.contains("name=TightGuard"));
+    assert!(got_by_name.stdout.contains("afk.deny_after_secs 90"));
+
+    let updated = run(
+        &mut client,
+        &[
+            "supervisor",
+            "preset",
+            "update",
+            "TightGuard",
+            "--deny-after",
+            "75",
+            "--json",
+        ],
+    );
+    assert_eq!(updated.code, exit::OK, "stderr: {}", updated.stderr);
+    let updated_env = json_envelope(&updated);
+    assert_eq!(updated_env["data"]["preset"]["version"], 2);
+    assert_eq!(
+        updated_env["data"]["preset"]["bundle"]["afk"]["deny_after_secs"],
+        75
+    );
+    assert_eq!(
+        updated_env["data"]["preset"]["bundle"]["instructions"],
+        "Keep patches narrow."
+    );
+
+    // 3. Apply preset by name onto workspace, set-override, verify effective & provenance in text + json.
+    let applied = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "apply-preset",
+            "--workspace",
+            &ws_str,
+            "--preset",
+            "TightGuard",
+            "--json",
+        ],
+    );
+    assert_eq!(applied.code, exit::OK, "stderr: {}", applied.stderr);
+    let applied_env = json_envelope(&applied);
+    assert_eq!(applied_env["data"]["applied_preset_id"], custom_id);
+    assert_eq!(applied_env["data"]["applied_preset_version"], 2);
+    assert_eq!(applied_env["data"]["provenance"]["instructions"], "preset");
+    assert_eq!(applied_env["data"]["policy"]["afk"]["deny_after_secs"], 75);
+
+    let overridden = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "set-override",
+            "--workspace",
+            &ws_str,
+            "--instructions",
+            "Local override note.",
+            "--deny-after",
+            "40",
+            "--json",
+        ],
+    );
+    assert_eq!(overridden.code, exit::OK, "stderr: {}", overridden.stderr);
+    let overridden_env = json_envelope(&overridden);
+    assert_eq!(overridden_env["data"]["applied_preset_id"], custom_id);
+    assert_eq!(
+        overridden_env["data"]["policy"]["instructions"],
+        "Local override note."
+    );
+    assert_eq!(
+        overridden_env["data"]["policy"]["afk"]["deny_after_secs"],
+        40
+    );
+    assert_eq!(
+        overridden_env["data"]["provenance"]["instructions"],
+        "override"
+    );
+    assert_eq!(
+        overridden_env["data"]["provenance"]["afk"]["deny_after_secs"],
+        "override"
+    );
+
+    let get_linked_text = run(
+        &mut client,
+        &["supervisor", "policy", "get", "--workspace", &ws_str],
+    );
+    assert_eq!(
+        get_linked_text.code,
+        exit::OK,
+        "stderr: {}",
+        get_linked_text.stderr
+    );
+    assert!(
+        get_linked_text
+            .stdout
+            .contains(&format!("preset {custom_id}"))
+    );
+    assert!(
+        get_linked_text
+            .stdout
+            .contains("afk.deny_after_secs 40 [override]")
+    );
+    assert!(get_linked_text.stdout.contains("afk.enabled true [preset]"));
+
+    // 4. `clear-override` restores preset field, `detach-preset` materializes local, `preset delete` works.
+    let cleared = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "clear-override",
+            "--workspace",
+            &ws_str,
+            "--field",
+            "afk.deny_after_secs",
+            "--json",
+        ],
+    );
+    assert_eq!(cleared.code, exit::OK, "stderr: {}", cleared.stderr);
+    let cleared_env = json_envelope(&cleared);
+    assert_eq!(cleared_env["data"]["policy"]["afk"]["deny_after_secs"], 75);
+    assert_eq!(
+        cleared_env["data"]["provenance"]["afk"]["deny_after_secs"],
+        "preset"
+    );
+
+    // `policy set --instructions` preserves preset link on linked scopes.
+    let policy_set_instr = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "set",
+            "--workspace",
+            &ws_str,
+            "--instructions",
+            "Updated via policy set.",
+            "--json",
+        ],
+    );
+    assert_eq!(
+        policy_set_instr.code,
+        exit::OK,
+        "stderr: {}",
+        policy_set_instr.stderr
+    );
+    let psi_env = json_envelope(&policy_set_instr);
+    assert_eq!(psi_env["data"]["applied_preset_id"], custom_id);
+    assert_eq!(
+        psi_env["data"]["policy"]["instructions"],
+        "Updated via policy set."
+    );
+    assert_eq!(psi_env["data"]["provenance"]["instructions"], "override");
+
+    let detached = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "detach-preset",
+            "--workspace",
+            &ws_str,
+            "--json",
+        ],
+    );
+    assert_eq!(detached.code, exit::OK, "stderr: {}", detached.stderr);
+    let detached_env = json_envelope(&detached);
+    assert!(detached_env["data"]["applied_preset_id"].is_null());
+    assert_eq!(
+        detached_env["data"]["policy"]["instructions"],
+        "Updated via policy set."
+    );
+    assert_eq!(detached_env["data"]["provenance"]["instructions"], "local");
+
+    let deleted = run(
+        &mut client,
+        &["supervisor", "preset", "delete", &custom_id, "--json"],
+    );
+    assert_eq!(deleted.code, exit::OK, "stderr: {}", deleted.stderr);
+    let deleted_env = json_envelope(&deleted);
+    assert_eq!(deleted_env["data"]["preset_id"], custom_id);
+}
+
+#[test]
 fn run_omits_model_when_reusing_session_with_intended_model_and_explicit_flag_wins() {
     use loom_model::ProviderId;
     use loom_protocol::{

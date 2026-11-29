@@ -24,5 +24,5 @@ pub(crate) use run_service::RunService;
 pub(crate) use runs::{log_parked_run, parked_run_last_tool_call};
 pub(crate) use session_filesystem_service::SessionFilesystemService;
 pub(crate) use session_service::SessionService;
-pub(crate) use supervisor_service::SupervisorService;
+pub(crate) use supervisor_service::{ResolvedSupervisorPolicy, SupervisorService};
 pub(crate) use workspace_service::WorkspaceService;

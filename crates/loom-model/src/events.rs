@@ -54,6 +54,23 @@ pub enum WorkspaceEvent {
     SupervisorProposalResolved {
         resolution: loom_supervisor::SupervisorProposalResolution,
     },
+    /// A global supervisor preset was created, updated, or deleted.
+    SupervisorPresetChanged {
+        preset_id: loom_core::SupervisorPresetId,
+        version: u64,
+        #[serde(default)]
+        deleted: bool,
+    },
+    /// The effective policy for a supervisor scope changed (either directly or
+    /// because an applied preset changed).
+    SupervisorEffectivePolicyChanged {
+        scope: loom_supervisor::SupervisorScope,
+        policy_version: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preset_id: Option<loom_core::SupervisorPresetId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preset_version: Option<u64>,
+    },
 }
 
 /// Unified entries in a workspace reconnect stream.

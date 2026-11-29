@@ -10,6 +10,8 @@ use loom_core::{
     AgentSessionId, AgentSessionState, SupervisorDecisionId, SupervisorProposalId, Timestamp,
     WorkspaceId,
 };
+#[cfg(not(target_family = "wasm"))]
+use loom_protocol::SupervisorPolicy;
 use loom_protocol::{
     ClientRequest, ServerResponse, SupervisorAction, SupervisorDecisionOutcome,
     SupervisorDecisionRecord, SupervisorProposalRecord, SupervisorProposalStatus,
@@ -660,6 +662,7 @@ fn settings_and_bot_mode_allowlists_and_carry_on_message_are_visible_and_wired(
                 policy: updated_policy.clone(),
                 updated_at: Some(Timestamp::now()),
                 catalog: Box::new(SupervisorAllowlistCatalog::current()),
+                meta: Box::default(),
             }),
         ))
         .unwrap();
@@ -697,6 +700,7 @@ fn settings_and_bot_mode_allowlists_and_carry_on_message_are_visible_and_wired(
                 policy: updated_policy.clone(),
                 updated_at: Some(Timestamp::now()),
                 catalog: Box::new(SupervisorAllowlistCatalog::current()),
+                meta: Box::default(),
             }),
         ))
         .unwrap();
@@ -743,6 +747,7 @@ fn settings_and_bot_mode_allowlists_and_carry_on_message_are_visible_and_wired(
                 policy: updated_policy.clone(),
                 updated_at: Some(Timestamp::now()),
                 catalog: Box::new(SupervisorAllowlistCatalog::current()),
+                meta: Box::default(),
             }),
         ))
         .unwrap();
@@ -842,6 +847,7 @@ fn settings_and_bot_mode_allowlists_and_carry_on_message_are_visible_and_wired(
                 policy: updated_policy.clone(),
                 updated_at: Some(Timestamp::now()),
                 catalog: Box::new(SupervisorAllowlistCatalog::current()),
+                meta: Box::default(),
             }),
         ))
         .unwrap();
@@ -886,6 +892,7 @@ fn settings_and_bot_mode_allowlists_and_carry_on_message_are_visible_and_wired(
                 policy: updated_policy.clone(),
                 updated_at: Some(Timestamp::now()),
                 catalog: Box::new(SupervisorAllowlistCatalog::current()),
+                meta: Box::default(),
             }),
         ))
         .unwrap();
@@ -1267,6 +1274,7 @@ fn settings_and_bot_mode_model_preferences_use_live_catalog_validate_and_merge(
                 policy: updated_policy.clone(),
                 updated_at: Some(Timestamp::now()),
                 catalog: Box::new(SupervisorAllowlistCatalog::current()),
+                meta: Box::default(),
             }),
         ))
         .unwrap();
@@ -1456,6 +1464,7 @@ fn allowlist_and_model_pref_merges_preserve_unsaved_general_policy_edits(cx: &mu
                 policy: server_after_tool.clone(),
                 updated_at: Some(Timestamp::now()),
                 catalog: Box::new(SupervisorAllowlistCatalog::current()),
+                meta: Box::default(),
             }),
         ))
         .unwrap();
@@ -1537,6 +1546,7 @@ fn allowlist_and_model_pref_merges_preserve_unsaved_general_policy_edits(cx: &mu
                 policy: server_after_pref,
                 updated_at: Some(Timestamp::now()),
                 catalog: Box::new(SupervisorAllowlistCatalog::current()),
+                meta: Box::default(),
             }),
         ))
         .unwrap();
@@ -2654,4 +2664,728 @@ fn proposal_resolved_eagerly_adopts_propose_model_for_active_session_only(cx: &m
         assert_eq!(run.model, claude);
         assert_eq!(run.thinking, Some(ThinkingLevel::Max));
     });
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[gpui_kit::test]
+fn preset_library_lists_builtin_without_delete_and_editor_saves_preset(cx: &mut TestAppContext) {
+    use crate::backend_host::{BackendWorker, Job};
+    use loom_protocol::{
+        ENGINEERING_LEAD_PRESET_ID, SupervisorAllowlistCatalog, default_engineering_lead_preset,
+    };
+
+    fn recv_supervisor_job(requests: &std::sync::mpsc::Receiver<Job>) -> Job {
+        for _ in 0..16 {
+            let job = requests
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("expected supervisor request");
+            if matches!(job.request.request, ClientRequest::Supervisor(_)) {
+                return job;
+            }
+        }
+        panic!("did not receive a Supervisor request");
+    }
+
+    cx.update(gpui_kit::init);
+    let (backend, requests) = BackendWorker::deferred_for_test();
+    let builtin = default_engineering_lead_preset(Timestamp::now());
+    let builtin_for_setup = builtin.clone();
+    let (handle, view) = open_bot_mode_window(cx, move |view| {
+        view.backend = backend.clone();
+        view.node_backends.clear();
+        view.node_backends
+            .insert(view.default_backend_node_id.clone(), backend);
+        view.bot_mode = true;
+        let ws = view.active_session.workspace_id;
+        view.supervisor.apply_policy(
+            SupervisorScope::Workspace(ws),
+            1,
+            true,
+            SupervisorPolicy::default(),
+            SupervisorAllowlistCatalog::current(),
+        );
+        view.supervisor.apply_presets(vec![builtin_for_setup]);
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        view.update(cx, |view, cx| {
+            view.bot_mode_scroll_handle.scroll_to_bottom();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let presets_region = window.find("bot-mode-presets");
+        assert!(presets_region.visible());
+        assert_eq!(presets_region.role(), Some(Role::Region));
+        let builtin_row = window.find("bot-mode-preset-row-0");
+        assert!(builtin_row.visible());
+        assert_eq!(builtin_row.label(), Some("Engineering lead"));
+        assert!(
+            window.try_find("bot-mode-preset-delete-0").is_none(),
+            "built-in preset must not expose a delete control"
+        );
+
+        window.click("bot-mode-preset-edit-0", cx);
+        window.render_frame(cx);
+        view.update(cx, |view, cx| {
+            view.bot_mode_scroll_handle.scroll_to_bottom();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.find("bot-mode-preset-editor").visible());
+
+        let (name_input, instr_input) = view.read_with(cx, |view, _| {
+            (
+                view.bot_mode_policy_inputs
+                    .preset_name
+                    .clone()
+                    .expect("preset name input"),
+                view.bot_mode_policy_inputs
+                    .preset_instructions
+                    .clone()
+                    .expect("preset instructions textarea"),
+            )
+        });
+        name_input.update(cx, |state, cx| {
+            state.set_value("Principal lead", window, cx);
+        });
+        instr_input.update(cx, |state, cx| {
+            state.set_value("Edited UI instructions", window, cx);
+        });
+        window.click("bot-mode-preset-editor-afk", cx);
+        window.render_frame(cx);
+        view.update(cx, |view, cx| {
+            view.bot_mode_scroll_handle.scroll_to_bottom();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("bot-mode-preset-editor-save", cx);
+    })
+    .unwrap();
+
+    let save_job = recv_supervisor_job(&requests);
+    let mut updated_preset = builtin;
+    match &save_job.request.request {
+        ClientRequest::Supervisor(SupervisorRequest::SavePreset {
+            preset_id,
+            expected_version,
+            name,
+            bundle,
+        }) => {
+            assert_eq!(*preset_id, Some(ENGINEERING_LEAD_PRESET_ID));
+            assert_eq!(*expected_version, 1);
+            assert_eq!(name, "Principal lead");
+            assert_eq!(bundle.instructions, "Edited UI instructions");
+            assert!(bundle.afk.enabled);
+            updated_preset.name = name.clone();
+            updated_preset.version = 2;
+            updated_preset.bundle = (**bundle).clone();
+        }
+        other => panic!("expected SavePreset, got {other:?}"),
+    }
+    save_job
+        .reply
+        .send(ResponseEnvelope::success(
+            save_job.request.request_id,
+            ServerResponse::Supervisor(SupervisorResponse::Preset {
+                preset: Box::new(updated_preset),
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(view.read(cx).supervisor.preset_editor.is_none());
+        assert_eq!(
+            window.find("bot-mode-preset-row-0").label(),
+            Some("Principal lead")
+        );
+    })
+    .unwrap();
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[gpui_kit::test]
+fn apply_preset_shows_provenance_override_reset_and_detach_on_both_surfaces(
+    cx: &mut TestAppContext,
+) {
+    use crate::backend_host::{BackendWorker, Job};
+    use loom_protocol::{
+        ENGINEERING_LEAD_PRESET_ID, FieldProvenance, SupervisorAllowlistCatalog,
+        SupervisorPolicyField, SupervisorPolicyMeta, SupervisorPolicyOverrides,
+        SupervisorPolicyProvenance, default_engineering_lead_preset,
+    };
+
+    fn recv_supervisor_job(requests: &std::sync::mpsc::Receiver<Job>) -> Job {
+        for _ in 0..16 {
+            let job = requests
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("expected supervisor request");
+            if matches!(job.request.request, ClientRequest::Supervisor(_)) {
+                return job;
+            }
+        }
+        panic!("did not receive a Supervisor request");
+    }
+
+    cx.update(gpui_kit::init);
+    let (backend, requests) = BackendWorker::deferred_for_test();
+    let builtin = default_engineering_lead_preset(Timestamp::now());
+    let builtin_for_setup = builtin.clone();
+    let (handle, view) = open_bot_mode_window(cx, move |view| {
+        view.backend = backend.clone();
+        view.node_backends.clear();
+        view.node_backends
+            .insert(view.default_backend_node_id.clone(), backend);
+        view.bot_mode = true;
+        let ws = view.active_session.workspace_id;
+        view.supervisor.apply_policy(
+            SupervisorScope::Workspace(ws),
+            1,
+            true,
+            SupervisorPolicy::default(),
+            SupervisorAllowlistCatalog::current(),
+        );
+        view.supervisor.apply_presets(vec![builtin_for_setup]);
+    });
+    let scope = view.read_with(cx, |view, _| view.active_supervisor_scope());
+
+    // 1. Apply preset from BotMode.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        view.update(cx, |view, cx| {
+            view.bot_mode_scroll_handle.scroll_to_bottom();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click("bot-mode-preset-apply-0", cx);
+    })
+    .unwrap();
+
+    let apply_job = recv_supervisor_job(&requests);
+    assert!(matches!(
+        &apply_job.request.request,
+        ClientRequest::Supervisor(SupervisorRequest::ApplyPreset {
+            preset_id,
+            expected_version: 1,
+            ..
+        }) if *preset_id == ENGINEERING_LEAD_PRESET_ID
+    ));
+
+    let mut applied_policy = builtin.bundle.clone();
+    applied_policy.afk.deny_after_secs = 22;
+    let mut linked_meta = SupervisorPolicyMeta {
+        applied_preset_id: Some(ENGINEERING_LEAD_PRESET_ID),
+        applied_preset_name: Some("Engineering lead".to_owned()),
+        applied_preset_version: Some(1),
+        overrides: SupervisorPolicyOverrides::default(),
+        provenance: SupervisorPolicyProvenance {
+            instructions: FieldProvenance::Preset,
+            afk: loom_protocol::AfkPolicyProvenance {
+                enabled: FieldProvenance::Preset,
+                read_only_auto_approve: FieldProvenance::Preset,
+                question_strategy: FieldProvenance::Preset,
+                deny_after_secs: FieldProvenance::Override,
+                carry_on_message: FieldProvenance::Preset,
+                extra_read_only_tools: FieldProvenance::Preset,
+                extra_read_only_commands: FieldProvenance::Preset,
+            },
+            hung_watch: loom_protocol::HungWatchPolicyProvenance {
+                enabled: FieldProvenance::Preset,
+                threshold_secs: FieldProvenance::Preset,
+            },
+            usage_guard: loom_protocol::UsageGuardPolicyProvenance {
+                enabled: FieldProvenance::Preset,
+                warn_at_pct: FieldProvenance::Preset,
+            },
+            model_preferences: Default::default(),
+        },
+    };
+    linked_meta.overrides.afk.deny_after_secs = Some(22);
+
+    apply_job
+        .reply
+        .send(ResponseEnvelope::success(
+            apply_job.request.request_id,
+            ServerResponse::Supervisor(SupervisorResponse::Policy {
+                scope,
+                version: 2,
+                stored: true,
+                policy: applied_policy.clone(),
+                updated_at: Some(Timestamp::now()),
+                catalog: Box::new(SupervisorAllowlistCatalog::current()),
+                meta: Box::new(linked_meta.clone()),
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    // 2. Verify BotMode provenance badges and click Reset on deny_after_secs.
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.bot_mode_scroll_handle
+                .set_offset(gpui_kit::point(px(0.), px(0.)));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        assert!(window.find("bot-mode-applied-preset-pill").visible());
+        assert!(window.find("bot-mode-preset-detach").visible());
+        assert_eq!(
+            window.find("bot-mode-provenance-afk-enabled").label(),
+            Some("Preset")
+        );
+        assert_eq!(
+            window.find("bot-mode-provenance-deny-after").label(),
+            Some("Override")
+        );
+        assert!(window.find("bot-mode-reset-deny-after").visible());
+
+        window.click("bot-mode-reset-deny-after", cx);
+    })
+    .unwrap();
+
+    let reset_job = recv_supervisor_job(&requests);
+    assert!(matches!(
+        &reset_job.request.request,
+        ClientRequest::Supervisor(SupervisorRequest::ClearOverride {
+            field: SupervisorPolicyField::AfkDenyAfterSecs,
+            expected_version: 2,
+            ..
+        })
+    ));
+    applied_policy.afk.deny_after_secs = 300;
+    linked_meta.provenance.afk.deny_after_secs = FieldProvenance::Preset;
+    linked_meta.provenance.instructions = FieldProvenance::Override;
+    linked_meta.overrides.afk.deny_after_secs = None;
+    linked_meta.overrides.instructions = Some("Local instructions".to_owned());
+    applied_policy.instructions = "Local instructions".to_owned();
+    reset_job
+        .reply
+        .send(ResponseEnvelope::success(
+            reset_job.request.request_id,
+            ServerResponse::Supervisor(SupervisorResponse::Policy {
+                scope,
+                version: 3,
+                stored: true,
+                policy: applied_policy.clone(),
+                updated_at: Some(Timestamp::now()),
+                catalog: Box::new(SupervisorAllowlistCatalog::current()),
+                meta: Box::new(linked_meta.clone()),
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    // 3. Open Settings -> Supervisor and verify provenance badges, Reset, and Detach there too.
+    cx.update_window(handle.into(), |_, window, cx| {
+        assert!(window.try_find("bot-mode-reset-deny-after").is_none());
+
+        view.update(cx, |view, cx| {
+            view.bot_mode = false;
+            view.show_surface(CoveringSurface::Settings(SettingsSection::Supervisor));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(
+            window
+                .within("settings-dialog")
+                .find("supervisor-applied-preset-pill")
+                .visible()
+        );
+        assert_eq!(
+            window
+                .within("settings-dialog")
+                .find("supervisor-provenance-afk-enabled")
+                .label(),
+            Some("Preset")
+        );
+
+        view.update(cx, |view, cx| {
+            view.settings_scroll_handle.scroll_to_bottom();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window
+                .within("settings-dialog")
+                .find("supervisor-provenance-instructions")
+                .label(),
+            Some("Override")
+        );
+        assert!(
+            window
+                .within("settings-dialog")
+                .find("supervisor-reset-instructions")
+                .visible()
+        );
+
+        view.update(cx, |view, cx| {
+            view.settings_scroll_handle
+                .set_offset(gpui_kit::point(px(0.), px(0.)));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window
+            .within("settings-dialog")
+            .click("supervisor-preset-detach", cx);
+    })
+    .unwrap();
+
+    let detach_job = recv_supervisor_job(&requests);
+    assert!(matches!(
+        &detach_job.request.request,
+        ClientRequest::Supervisor(SupervisorRequest::DetachPreset {
+            expected_version: 3,
+            ..
+        })
+    ));
+    detach_job
+        .reply
+        .send(ResponseEnvelope::success(
+            detach_job.request.request_id,
+            ServerResponse::Supervisor(SupervisorResponse::Policy {
+                scope,
+                version: 4,
+                stored: true,
+                policy: applied_policy,
+                updated_at: Some(Timestamp::now()),
+                catalog: Box::new(SupervisorAllowlistCatalog::current()),
+                meta: Box::default(),
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .within("settings-dialog")
+                .try_find("supervisor-applied-preset-pill")
+                .is_none()
+        );
+    })
+    .unwrap();
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[gpui_kit::test]
+fn live_workspace_event_refreshes_open_preset_and_effective_policy(cx: &mut TestAppContext) {
+    use crate::backend_host::{BackendWorker, Job};
+    use loom_protocol::{
+        ENGINEERING_LEAD_PRESET_ID, SupervisorAllowlistCatalog, SupervisorPolicyMeta,
+        WorkspaceEvent,
+    };
+
+    cx.update(gpui_kit::init);
+    let (backend, requests) = BackendWorker::deferred_for_test();
+    let (handle, view) = open_bot_mode_window(cx, move |view| {
+        view.backend = backend.clone();
+        view.node_backends.clear();
+        view.node_backends
+            .insert(view.default_backend_node_id.clone(), backend);
+        view.bot_mode = false;
+        view.show_surface(CoveringSurface::Settings(SettingsSection::Supervisor));
+        let ws = view.active_session.workspace_id;
+        view.supervisor.apply_policy_with_meta(
+            SupervisorScope::Workspace(ws),
+            2,
+            true,
+            SupervisorPolicy::default(),
+            SupervisorAllowlistCatalog::current(),
+            SupervisorPolicyMeta {
+                applied_preset_id: Some(ENGINEERING_LEAD_PRESET_ID),
+                applied_preset_name: Some("Engineering lead".to_owned()),
+                applied_preset_version: Some(1),
+                ..Default::default()
+            },
+        );
+    });
+
+    while requests.try_recv().is_ok() {}
+
+    cx.update_window(handle.into(), |_, _, cx| {
+        view.update(cx, |view, cx| {
+            assert!(view.supervisor_surface_visible());
+            assert!(view.handle_supervisor_workspace_event(
+                &WorkspaceEvent::SupervisorPresetChanged {
+                    preset_id: ENGINEERING_LEAD_PRESET_ID,
+                    version: 2,
+                    deleted: false,
+                },
+                cx,
+            ));
+        });
+    })
+    .unwrap();
+
+    let mut saw_list_presets = false;
+    let mut saw_get_policy = false;
+    for _ in 0..8 {
+        let Ok(Job { request, .. }) = requests.recv_timeout(std::time::Duration::from_millis(200))
+        else {
+            break;
+        };
+        match request.request {
+            ClientRequest::Supervisor(SupervisorRequest::ListPresets) => {
+                saw_list_presets = true;
+            }
+            ClientRequest::Supervisor(SupervisorRequest::GetPolicy { .. }) => {
+                saw_get_policy = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_list_presets);
+    assert!(saw_get_policy);
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[gpui_kit::test]
+fn bot_mode_composer_sends_chat_and_renders_model_and_fallback_replies(cx: &mut TestAppContext) {
+    use crate::backend_host::{BackendWorker, Job};
+    use loom_protocol::SupervisorAllowlistCatalog;
+
+    fn recv_chat_job(requests: &std::sync::mpsc::Receiver<Job>) -> Job {
+        for _ in 0..16 {
+            let job = requests
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("expected supervisor request");
+            if matches!(
+                job.request.request,
+                ClientRequest::Supervisor(SupervisorRequest::Chat { .. })
+            ) {
+                return job;
+            }
+        }
+        panic!("did not receive a SupervisorRequest::Chat");
+    }
+
+    cx.update(gpui_kit::init);
+    let (backend, requests) = BackendWorker::deferred_for_test();
+    let (handle, view) = open_bot_mode_window(cx, move |view| {
+        view.backend = backend.clone();
+        view.node_backends.clear();
+        view.node_backends
+            .insert(view.default_backend_node_id.clone(), backend);
+        view.bot_mode = true;
+        let ws = view.active_session.workspace_id;
+        view.supervisor.apply_policy(
+            SupervisorScope::Workspace(ws),
+            1,
+            true,
+            SupervisorPolicy::default(),
+            SupervisorAllowlistCatalog::current(),
+        );
+    });
+    let scope = view.read_with(cx, |view, _| view.active_supervisor_scope());
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        view.update(cx, |view, cx| {
+            view.bot_mode_scroll_handle.scroll_to_bottom();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        assert!(window.find("bot-mode-composer").visible());
+        let chat_input = view
+            .read(cx)
+            .bot_mode_policy_inputs
+            .bot_chat_input
+            .clone()
+            .expect("bot chat input");
+        chat_input.update(cx, |state, cx| {
+            state.set_value("What is the blocker?", window, cx);
+        });
+        window.click("bot-mode-composer-send", cx);
+    })
+    .unwrap();
+
+    let first_chat = recv_chat_job(&requests);
+    match &first_chat.request.request {
+        ClientRequest::Supervisor(SupervisorRequest::Chat { message, .. }) => {
+            assert_eq!(message, "What is the blocker?");
+        }
+        other => panic!("expected Chat, got {other:?}"),
+    }
+    first_chat
+        .reply
+        .send(ResponseEnvelope::success(
+            first_chat.request.request_id,
+            ServerResponse::Supervisor(SupervisorResponse::ChatReply {
+                scope,
+                reply: "Tests are passing.".to_owned(),
+                model_id: Some("scripted/supervisor".to_owned()),
+                used_fallback: false,
+                fallback_reason: None,
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.bot_mode_scroll_handle.scroll_to_bottom();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let reply0 = window.find("bot-mode-composer-reply-0");
+        assert!(reply0.visible());
+        assert!(
+            reply0
+                .label()
+                .is_some_and(|text| text.contains("Tests are passing."))
+        );
+
+        let chat_input = view
+            .read(cx)
+            .bot_mode_policy_inputs
+            .bot_chat_input
+            .clone()
+            .expect("bot chat input");
+        chat_input.update(cx, |state, cx| {
+            state.set_value("Fallback test?", window, cx);
+        });
+        window.click("bot-mode-composer-send", cx);
+    })
+    .unwrap();
+
+    let second_chat = recv_chat_job(&requests);
+    second_chat
+        .reply
+        .send(ResponseEnvelope::success(
+            second_chat.request.request_id,
+            ServerResponse::Supervisor(SupervisorResponse::ChatReply {
+                scope,
+                reply: "Rules-only status: AFK=false.".to_owned(),
+                model_id: None,
+                used_fallback: true,
+                fallback_reason: Some("no live models".to_owned()),
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.bot_mode_scroll_handle.scroll_to_bottom();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let reply1 = window.find("bot-mode-composer-reply-1");
+        assert!(reply1.visible());
+        assert!(
+            reply1
+                .label()
+                .is_some_and(|text| text.contains("Rules-only status: AFK=false."))
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn presets_and_composer_do_not_overflow_phone_or_desktop_viewports(cx: &mut TestAppContext) {
+    use loom_protocol::{
+        ENGINEERING_LEAD_PRESET_ID, FieldProvenance, SupervisorAllowlistCatalog,
+        SupervisorPolicyMeta, default_engineering_lead_preset,
+    };
+
+    cx.update(gpui_kit::init);
+    for (width, height) in [(px(1280.), px(900.)), (px(390.), px(844.))] {
+        let rendered = Rc::new(RefCell::new(None));
+        let rendered_for_window = rendered.clone();
+        let builtin = default_engineering_lead_preset(Timestamp::now());
+        let handle = cx.open_window(size(width, height), move |window, cx| {
+            let view = cx.new(|cx| {
+                let mut view = LoomView::new_for_test(cx.focus_handle());
+                view.bot_mode = true;
+                let ws = view.active_session.workspace_id;
+                let mut meta = SupervisorPolicyMeta {
+                    applied_preset_id: Some(ENGINEERING_LEAD_PRESET_ID),
+                    applied_preset_name: Some("Engineering lead".to_owned()),
+                    applied_preset_version: Some(1),
+                    ..Default::default()
+                };
+                meta.provenance.instructions = FieldProvenance::Override;
+                view.supervisor.apply_policy_with_meta(
+                    SupervisorScope::Workspace(ws),
+                    2,
+                    true,
+                    builtin.bundle.clone(),
+                    SupervisorAllowlistCatalog::current(),
+                    meta,
+                );
+                view.supervisor.apply_presets(vec![builtin.clone()]);
+                view.supervisor.preset_editor = Some(crate::state::SupervisorPresetEditorDraft {
+                    preset_id: Some(builtin.id),
+                    expected_version: builtin.version,
+                    builtin: true,
+                    name: builtin.name,
+                    bundle: builtin.bundle,
+                });
+                view.supervisor
+                    .chat_messages
+                    .push(crate::state::SupervisorChatEntry {
+                        user: "Status?".to_owned(),
+                        reply: "Everything looks clean and bounded.".to_owned(),
+                        model_id: None,
+                        used_fallback: true,
+                        fallback_reason: Some("test".to_owned()),
+                    });
+                view
+            });
+            *rendered_for_window.borrow_mut() = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let view = rendered.borrow_mut().take().unwrap();
+
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            view.update(cx, |view, cx| {
+                view.bot_mode_scroll_handle.scroll_to_bottom();
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let viewport = window.viewport_size();
+            for id in [
+                "bot-mode-presets",
+                "bot-mode-preset-editor",
+                "bot-mode-composer",
+                "bot-mode-composer-input",
+                "bot-mode-composer-send",
+            ] {
+                let el = window.find(id);
+                assert!(
+                    el.visible(),
+                    "{id} should be visible at {width:?}x{height:?}"
+                );
+                assert!(
+                    el.bounds().left() >= px(0.),
+                    "{id} left clipped at {width:?}: {:?}",
+                    el.bounds()
+                );
+                assert!(
+                    el.bounds().right() <= viewport.width,
+                    "{id} overflowed right edge at {width:?}: {:?} > {:?}",
+                    el.bounds(),
+                    viewport.width
+                );
+            }
+        })
+        .unwrap();
+    }
 }

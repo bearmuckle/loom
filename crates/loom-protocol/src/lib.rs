@@ -16,7 +16,8 @@ pub use loom_core::{
     GitHubSignInStatus, MAX_ACCESS_REQUEST_NOTE_BYTES, ParticipantId, ParticipantIdentity,
     PresenceStatus, Principal, ProviderCredentialMetadata, RosterEntry, RunCredentialPin,
     SessionAccessRequest, SessionCredentialSelection, SessionGrant, SessionRole,
-    SupervisorBotIdentity, SupervisorDecisionId, SupervisorProposalId, Timestamp,
+    SupervisorBotIdentity, SupervisorDecisionId, SupervisorPresetId, SupervisorProposalId,
+    Timestamp,
 };
 pub use loom_core::{
     Author, CollaborationEntry, CollaborationEntryKind, MAX_COLLABORATION_TEXT_BYTES, Recipient,
@@ -52,15 +53,25 @@ pub use loom_model::{
     tool_result_kind,
 };
 pub use loom_supervisor::{
-    Action as SupervisorAction, AfkPolicy, DEFAULT_MODEL_PREFERENCE_KIND, HungWatchPolicy,
-    MAX_MODEL_PREFERENCE_FALLBACKS, MAX_MODEL_PREFERENCE_KINDS, ModelPreference, QuestionStrategy,
-    StoredSupervisorPolicy, SupervisorAllowlistCatalog, SupervisorDecisionOutcome,
-    SupervisorDecisionRecord, SupervisorNoticeKind, SupervisorOverview, SupervisorPolicy,
-    SupervisorProposalRecord, SupervisorProposalResolution, SupervisorProposalResolutionOutcome,
-    SupervisorProposalStatus, SupervisorScope, ThinkingLevel, UsageGuardPolicy,
-    decode_preference_model_id, derive_proposal_id as derive_supervisor_proposal_id,
-    format_preference_model_id, matches_forbidden_extra_command, model_family,
-    normalize_preference_model_id,
+    Action as SupervisorAction, AfkPolicy, AfkPolicyOverrides, AfkPolicyProvenance,
+    DEFAULT_MODEL_PREFERENCE_KIND, ENGINEERING_LEAD_DEFAULT_INSTRUCTIONS,
+    ENGINEERING_LEAD_PRESET_ID, ENGINEERING_LEAD_PRESET_ID_STR, ENGINEERING_LEAD_PRESET_NAME,
+    FieldProvenance, HungWatchPolicy, HungWatchPolicyOverrides, HungWatchPolicyProvenance,
+    MAX_INSTRUCTIONS_BYTES, MAX_MODEL_PREFERENCE_FALLBACKS, MAX_MODEL_PREFERENCE_KINDS,
+    MAX_PRESET_NAME_BYTES, ModelPreference, ModelPreferenceOverride, QuestionStrategy,
+    SUPERVISOR_MODEL_PREFERENCE_KIND, SUPERVISOR_RULES_FLOOR_PROMPT, StoredSupervisorPolicy,
+    SupervisorAllowlistCatalog, SupervisorDecisionOutcome, SupervisorDecisionRecord,
+    SupervisorNoticeKind, SupervisorOverview, SupervisorPolicy, SupervisorPolicyDocument,
+    SupervisorPolicyField, SupervisorPolicyOverrides, SupervisorPolicyProvenance, SupervisorPreset,
+    SupervisorPrompt, SupervisorPromptKind, SupervisorProposalRecord, SupervisorProposalResolution,
+    SupervisorProposalResolutionOutcome, SupervisorProposalStatus, SupervisorScope, ThinkingLevel,
+    UsageGuardPolicy, UsageGuardPolicyOverrides, UsageGuardPolicyProvenance,
+    build_supervisor_prompt, compute_overrides_from_local, decode_preference_model_id,
+    default_engineering_lead_preset, derive_proposal_id as derive_supervisor_proposal_id,
+    diff_effective_into_overrides, effective_policy, format_preference_model_id,
+    matches_forbidden_extra_command, model_family, normalize_preference_model_id, provenance,
+    resolve_supervisor_model, rules_floor_allows_approval, validate_instructions,
+    validate_preset_name,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -680,7 +691,10 @@ impl ClientRequest {
             Self::Supervisor(
                 SupervisorRequest::GetPolicy { .. }
                 | SupervisorRequest::ListDecisions { .. }
-                | SupervisorRequest::RecordDecision { .. },
+                | SupervisorRequest::RecordDecision { .. }
+                | SupervisorRequest::ListPresets
+                | SupervisorRequest::GetPreset { .. }
+                | SupervisorRequest::Chat { .. },
             ) => Some(Capability::ReadSupervisorDecisions),
             Self::Supervisor(
                 SupervisorRequest::SetPolicy { .. }
@@ -690,7 +704,13 @@ impl ClientRequest {
                 | SupervisorRequest::RemoveExtraCommand { .. }
                 | SupervisorRequest::SetModelPreference { .. }
                 | SupervisorRequest::UnsetModelPreference { .. }
-                | SupervisorRequest::ResolveProposal { .. },
+                | SupervisorRequest::ResolveProposal { .. }
+                | SupervisorRequest::SavePreset { .. }
+                | SupervisorRequest::DeletePreset { .. }
+                | SupervisorRequest::ApplyPreset { .. }
+                | SupervisorRequest::DetachPreset { .. }
+                | SupervisorRequest::SetOverride { .. }
+                | SupervisorRequest::ClearOverride { .. },
             ) => Some(Capability::ConfigureSupervisor),
         }
     }
@@ -867,6 +887,22 @@ impl ClientRequest {
                 | SupervisorRequest::UnsetModelPreference {
                     scope: SupervisorScope::Project(_),
                     ..
+                }
+                | SupervisorRequest::ApplyPreset {
+                    scope: SupervisorScope::Project(_),
+                    ..
+                }
+                | SupervisorRequest::DetachPreset {
+                    scope: SupervisorScope::Project(_),
+                    ..
+                }
+                | SupervisorRequest::SetOverride {
+                    scope: SupervisorScope::Project(_),
+                    ..
+                }
+                | SupervisorRequest::ClearOverride {
+                    scope: SupervisorScope::Project(_),
+                    ..
                 },
             ) => Some(Owner),
             Self::Supervisor(
@@ -875,6 +911,10 @@ impl ClientRequest {
                 }
                 | SupervisorRequest::ListDecisions {
                     scope: Some(SupervisorScope::Project(_)),
+                    ..
+                }
+                | SupervisorRequest::Chat {
+                    scope: SupervisorScope::Project(_),
                     ..
                 },
             ) => Some(Observer),
@@ -910,10 +950,34 @@ impl ClientRequest {
                     scope: SupervisorScope::Workspace(_),
                     ..
                 }
+                | SupervisorRequest::ApplyPreset {
+                    scope: SupervisorScope::Workspace(_),
+                    ..
+                }
+                | SupervisorRequest::DetachPreset {
+                    scope: SupervisorScope::Workspace(_),
+                    ..
+                }
+                | SupervisorRequest::SetOverride {
+                    scope: SupervisorScope::Workspace(_),
+                    ..
+                }
+                | SupervisorRequest::ClearOverride {
+                    scope: SupervisorScope::Workspace(_),
+                    ..
+                }
+                | SupervisorRequest::Chat {
+                    scope: SupervisorScope::Workspace(_),
+                    ..
+                }
                 | SupervisorRequest::ListDecisions {
                     scope: None | Some(SupervisorScope::Workspace(_)),
                     ..
                 }
+                | SupervisorRequest::ListPresets
+                | SupervisorRequest::GetPreset { .. }
+                | SupervisorRequest::SavePreset { .. }
+                | SupervisorRequest::DeletePreset { .. }
                 | SupervisorRequest::ResolveProposal { .. }
                 | SupervisorRequest::RecordDecision { .. },
             ) => None,
@@ -1089,6 +1153,26 @@ impl ClientRequest {
                     scope: SupervisorScope::Project(project_id),
                     ..
                 }
+                | SupervisorRequest::ApplyPreset {
+                    scope: SupervisorScope::Project(project_id),
+                    ..
+                }
+                | SupervisorRequest::DetachPreset {
+                    scope: SupervisorScope::Project(project_id),
+                    ..
+                }
+                | SupervisorRequest::SetOverride {
+                    scope: SupervisorScope::Project(project_id),
+                    ..
+                }
+                | SupervisorRequest::ClearOverride {
+                    scope: SupervisorScope::Project(project_id),
+                    ..
+                }
+                | SupervisorRequest::Chat {
+                    scope: SupervisorScope::Project(project_id),
+                    ..
+                }
                 | SupervisorRequest::ListDecisions {
                     scope: Some(SupervisorScope::Project(project_id)),
                     ..
@@ -1171,6 +1255,12 @@ impl ClientRequest {
                 | Self::Supervisor(SupervisorRequest::UnsetModelPreference { .. })
                 | Self::Supervisor(SupervisorRequest::ResolveProposal { .. })
                 | Self::Supervisor(SupervisorRequest::RecordDecision { .. })
+                | Self::Supervisor(SupervisorRequest::SavePreset { .. })
+                | Self::Supervisor(SupervisorRequest::DeletePreset { .. })
+                | Self::Supervisor(SupervisorRequest::ApplyPreset { .. })
+                | Self::Supervisor(SupervisorRequest::DetachPreset { .. })
+                | Self::Supervisor(SupervisorRequest::SetOverride { .. })
+                | Self::Supervisor(SupervisorRequest::ClearOverride { .. })
         )
     }
 
@@ -1401,6 +1491,103 @@ mod source_transfer_request_tests {
             assert!(req.is_retryable_mutation());
         }
 
+        let list_presets = ClientRequest::Supervisor(SupervisorRequest::ListPresets);
+        let get_preset = ClientRequest::Supervisor(SupervisorRequest::GetPreset {
+            preset_id: ENGINEERING_LEAD_PRESET_ID,
+        });
+        let save_preset = ClientRequest::Supervisor(SupervisorRequest::SavePreset {
+            preset_id: None,
+            expected_version: 0,
+            name: "Custom preset".to_owned(),
+            bundle: Box::new(SupervisorPolicy::default()),
+        });
+        let delete_preset = ClientRequest::Supervisor(SupervisorRequest::DeletePreset {
+            preset_id: SupervisorPresetId::new(),
+        });
+        let apply_ws = ClientRequest::Supervisor(SupervisorRequest::ApplyPreset {
+            scope: workspace_scope,
+            preset_id: ENGINEERING_LEAD_PRESET_ID,
+            expected_version: 0,
+        });
+        let detach_proj = ClientRequest::Supervisor(SupervisorRequest::DetachPreset {
+            scope: project_scope,
+            expected_version: 1,
+        });
+        let set_override_ws = ClientRequest::Supervisor(SupervisorRequest::SetOverride {
+            scope: workspace_scope,
+            expected_version: 1,
+            overrides: Box::new(SupervisorPolicyOverrides {
+                instructions: Some("Custom override".to_owned()),
+                ..Default::default()
+            }),
+        });
+        let clear_override_proj = ClientRequest::Supervisor(SupervisorRequest::ClearOverride {
+            scope: project_scope,
+            expected_version: 2,
+            field: SupervisorPolicyField::Instructions,
+        });
+        let chat_ws = ClientRequest::Supervisor(SupervisorRequest::Chat {
+            scope: workspace_scope,
+            message: "status?".to_owned(),
+        });
+        let chat_proj = ClientRequest::Supervisor(SupervisorRequest::Chat {
+            scope: project_scope,
+            message: "status?".to_owned(),
+        });
+
+        assert_eq!(
+            list_presets.required_capability(),
+            Some(Capability::ReadSupervisorDecisions)
+        );
+        assert!(!list_presets.is_retryable_mutation());
+        assert_eq!(
+            get_preset.required_capability(),
+            Some(Capability::ReadSupervisorDecisions)
+        );
+        assert!(!get_preset.is_retryable_mutation());
+        assert_eq!(
+            save_preset.required_capability(),
+            Some(Capability::ConfigureSupervisor)
+        );
+        assert!(save_preset.is_retryable_mutation());
+        assert_eq!(save_preset.required_session_role(), None);
+        assert_eq!(
+            delete_preset.required_capability(),
+            Some(Capability::ConfigureSupervisor)
+        );
+        assert!(delete_preset.is_retryable_mutation());
+        assert_eq!(
+            apply_ws.required_capability(),
+            Some(Capability::ConfigureSupervisor)
+        );
+        assert!(apply_ws.is_retryable_mutation());
+        assert_eq!(apply_ws.required_session_role(), None);
+        assert_eq!(
+            detach_proj.required_session_role(),
+            Some(SessionRole::Owner)
+        );
+        assert_eq!(
+            detach_proj.access_target(),
+            Some(AccessTarget::Project(project_id))
+        );
+        assert_eq!(
+            set_override_ws.required_capability(),
+            Some(Capability::ConfigureSupervisor)
+        );
+        assert_eq!(
+            clear_override_proj.required_session_role(),
+            Some(SessionRole::Owner)
+        );
+        assert_eq!(
+            chat_ws.required_capability(),
+            Some(Capability::ReadSupervisorDecisions)
+        );
+        assert!(!chat_ws.is_retryable_mutation());
+        assert_eq!(
+            chat_proj.required_session_role(),
+            Some(SessionRole::Observer)
+        );
+
         for request in [
             get_ws,
             set_ws,
@@ -1416,6 +1603,16 @@ mod source_transfer_request_tests {
             unset_model_ws,
             set_model_proj,
             unset_model_proj,
+            list_presets,
+            get_preset,
+            save_preset,
+            delete_preset,
+            apply_ws,
+            detach_proj,
+            set_override_ws,
+            clear_override_proj,
+            chat_ws,
+            chat_proj,
         ] {
             let envelope = RequestEnvelope::new(request.clone());
             let encoded = encode_request(&envelope).unwrap();
@@ -1432,11 +1629,60 @@ mod source_transfer_request_tests {
             policy: SupervisorPolicy::default(),
             updated_at: Some(Timestamp::from_unix_millis(9_999)),
             catalog: Box::new(catalog.clone()),
+            meta: Box::new(SupervisorPolicyMeta {
+                applied_preset_id: Some(ENGINEERING_LEAD_PRESET_ID),
+                applied_preset_name: Some(ENGINEERING_LEAD_PRESET_NAME.to_owned()),
+                applied_preset_version: Some(1),
+                overrides: SupervisorPolicyOverrides {
+                    afk: AfkPolicyOverrides {
+                        enabled: Some(true),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                provenance: SupervisorPolicyProvenance {
+                    afk: AfkPolicyProvenance {
+                        enabled: FieldProvenance::Override,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            }),
         });
         let resp_envelope = ResponseEnvelope::success(RequestId::new(), response.clone());
         let encoded_resp = encode_response(&resp_envelope).unwrap();
         let decoded_resp = decode_response(&encoded_resp).unwrap();
         assert_eq!(decoded_resp.result.unwrap(), response);
+
+        // Older Policy payload without preset/override/provenance fields still decodes cleanly.
+        let legacy_resp_json = serde_json::json!({
+            "protocol_version": CURRENT_PROTOCOL_VERSION,
+            "request_id": RequestId::new(),
+            "result": {
+                "Ok": {
+                    "type": "supervisor",
+                    "data": {
+                        "type": "policy",
+                        "data": {
+                            "scope": workspace_scope,
+                            "version": 1,
+                            "stored": true,
+                            "policy": SupervisorPolicy::default(),
+                            "updated_at": 5000,
+                            "catalog": catalog,
+                        }
+                    }
+                }
+            }
+        });
+        let decoded_legacy: ResponseEnvelope = serde_json::from_value(legacy_resp_json).unwrap();
+        match decoded_legacy.result.unwrap() {
+            ServerResponse::Supervisor(SupervisorResponse::Policy { meta, .. }) => {
+                assert_eq!(meta.applied_preset_id, None);
+                assert!(meta.overrides.is_empty());
+            }
+            other => panic!("expected Policy response, got {other:?}"),
+        }
     }
 }
 
