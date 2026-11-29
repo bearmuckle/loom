@@ -927,3 +927,158 @@ fn settings_and_bot_mode_allowlists_and_carry_on_message_are_visible_and_wired(
         other => panic!("expected SetPolicy from settings save, got {other:?}"),
     }
 }
+
+#[cfg(not(target_family = "wasm"))]
+#[gpui_kit::test]
+fn supervisor_policy_save_and_allowlist_merge_share_busy_guard(cx: &mut TestAppContext) {
+    use crate::backend_host::BackendWorker;
+    use loom_protocol::SupervisorAllowlistCatalog;
+
+    cx.update(gpui_kit::init);
+    let (backend, requests) = BackendWorker::deferred_for_test();
+    let (handle, view) = open_bot_mode_window(cx, move |view| {
+        view.backend = backend.clone();
+        view.node_backends.clear();
+        view.node_backends
+            .insert(view.default_backend_node_id.clone(), backend);
+        view.bot_mode = true;
+        let ws = view.active_session.workspace_id;
+        let mut policy = view.supervisor.policy.clone();
+        policy.afk.extra_read_only_tools = vec!["custom_inspector".to_owned()];
+        policy.afk.extra_read_only_commands = vec!["jq".to_owned()];
+        view.supervisor.apply_policy(
+            SupervisorScope::Workspace(ws),
+            1,
+            true,
+            policy,
+            SupervisorAllowlistCatalog::current(),
+        );
+    });
+
+    // 1. While updating_allowlist is true: Save Policy and quick-settings controls
+    //    are disabled in both BotMode and Settings, and save_supervisor_policy_from
+    //    refuses to launch a concurrent SetPolicy request.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        view.update(cx, |view, cx| {
+            view.supervisor.updating_allowlist = true;
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        assert_eq!(window.find("bot-mode-policy-save").disabled(), Some(true));
+        assert_eq!(window.find("bot-mode-policy-reload").disabled(), Some(true));
+        assert_eq!(window.find("bot-mode-afk-toggle").disabled(), Some(true));
+
+        view.update(cx, |view, cx| {
+            view.save_supervisor_policy_from(SupervisorSettingsSurface::BotMode, cx);
+        });
+        assert!(
+            view.read(cx).supervisor.error.is_some(),
+            "save while allowlist update is in flight must report an error"
+        );
+        assert!(
+            !view.read(cx).supervisor.saving_policy,
+            "save while allowlist update is in flight must not set saving_policy"
+        );
+        while let Ok(job) = requests.try_recv() {
+            assert!(
+                !matches!(job.request.request, ClientRequest::Supervisor(_)),
+                "no concurrent Supervisor request may be sent while updating_allowlist is true: {:?}",
+                job.request.request
+            );
+        }
+
+        // 2. While saving_policy is true: allowlist add/remove buttons are disabled
+        //    and all allowlist handlers refuse to launch concurrent merge requests.
+        view.update(cx, |view, cx| {
+            view.supervisor.updating_allowlist = false;
+            view.supervisor.saving_policy = true;
+            view.supervisor.error = None;
+            view.supervisor.allowlist_error = None;
+            view.bot_mode_scroll_handle.scroll_to_bottom();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        assert_eq!(window.find("bot-mode-extra-tool-add").disabled(), Some(true));
+        assert_eq!(window.find("bot-mode-extra-command-add").disabled(), Some(true));
+        assert_eq!(
+            window.find("bot-mode-extra-tool-remove-0").disabled(),
+            Some(true)
+        );
+        assert_eq!(
+            window.find("bot-mode-extra-command-remove-0").disabled(),
+            Some(true)
+        );
+
+        let tool_input = view
+            .read(cx)
+            .bot_mode_policy_inputs
+            .extra_tool
+            .clone()
+            .expect("bot-mode extra tool input");
+        tool_input.update(cx, |state, cx| {
+            state.set_value("another_tool", window, cx);
+        });
+        view.update(cx, |view, cx| {
+            view.add_supervisor_extra_tool(SupervisorSettingsSurface::BotMode, cx);
+        });
+        assert!(
+            view.read(cx).supervisor.allowlist_error.is_some(),
+            "add_supervisor_extra_tool while saving_policy must report an error"
+        );
+        assert!(
+            !view.read(cx).supervisor.updating_allowlist,
+            "add_supervisor_extra_tool while saving_policy must not set updating_allowlist"
+        );
+        view.update(cx, |view, cx| {
+            view.supervisor.allowlist_error = None;
+            view.remove_supervisor_extra_tool("custom_inspector".to_owned(), cx);
+        });
+        assert!(view.read(cx).supervisor.allowlist_error.is_some());
+        view.update(cx, |view, cx| {
+            view.supervisor.allowlist_error = None;
+            view.add_supervisor_extra_command(SupervisorSettingsSurface::BotMode, cx);
+        });
+        assert!(view.read(cx).supervisor.allowlist_error.is_some());
+        view.update(cx, |view, cx| {
+            view.supervisor.allowlist_error = None;
+            view.remove_supervisor_extra_command("jq".to_owned(), cx);
+        });
+        assert!(view.read(cx).supervisor.allowlist_error.is_some());
+        while let Ok(job) = requests.try_recv() {
+            assert!(
+                !matches!(job.request.request, ClientRequest::Supervisor(_)),
+                "no concurrent allowlist merge request may be sent while saving_policy is true: {:?}",
+                job.request.request
+            );
+        }
+
+        // 3. Same combined busy guard in Settings -> Supervisor.
+        view.update(cx, |view, cx| {
+            view.bot_mode = false;
+            view.supervisor.saving_policy = false;
+            view.supervisor.updating_allowlist = true;
+            view.show_surface(CoveringSurface::Settings(SettingsSection::Supervisor));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            window
+                .within("settings-dialog")
+                .find("supervisor-policy-save")
+                .disabled(),
+            Some(true)
+        );
+        assert_eq!(
+            window
+                .within("settings-dialog")
+                .find("supervisor-afk-toggle")
+                .disabled(),
+            Some(true)
+        );
+    })
+    .unwrap();
+}

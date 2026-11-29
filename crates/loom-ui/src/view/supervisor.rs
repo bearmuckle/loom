@@ -8,6 +8,7 @@ use loom_core::{
 use loom_protocol::{
     ActivityDetail, ClientRequest, EventsRequest, EventsResponse, ServerResponse, SupervisorAction,
     SupervisorRequest, SupervisorResponse, SupervisorScope, WorkspaceEvent, WorkspaceFeedEvent,
+    matches_forbidden_extra_command,
 };
 
 use crate::state::SupervisorScopeChoice;
@@ -319,7 +320,16 @@ impl LoomView {
         if let Some(input) = self.supervisor_inputs(surface).carry_on_message.clone() {
             self.supervisor.policy.afk.carry_on_message = input.read(cx).value().to_string();
         }
-        if !self.is_connected() || self.supervisor.saving_policy {
+        if self.supervisor.policy_busy() {
+            self.supervisor.error = Some(
+                "A supervisor policy update is already in progress; wait for it to finish before \
+                 saving."
+                    .to_owned(),
+            );
+            cx.notify();
+            return;
+        }
+        if !self.is_connected() {
             return;
         }
         let scope = self.active_supervisor_scope();
@@ -384,6 +394,15 @@ impl LoomView {
         surface: SupervisorSettingsSurface,
         cx: &mut Context<Self>,
     ) {
+        if self.supervisor.policy_busy() {
+            self.supervisor.allowlist_error = Some(
+                "A supervisor policy update is already in progress; wait for it to finish before \
+                 editing allowlists."
+                    .to_owned(),
+            );
+            cx.notify();
+            return;
+        }
         let raw = self
             .supervisor_inputs(surface)
             .extra_tool
@@ -400,9 +419,6 @@ impl LoomView {
             self.supervisor.allowlist_error =
                 Some("Connect to a worker before updating allowlists.".to_owned());
             cx.notify();
-            return;
-        }
-        if self.supervisor.updating_allowlist {
             return;
         }
         let scope = self.active_supervisor_scope();
@@ -467,13 +483,19 @@ impl LoomView {
     /// Removes one extra read-only tool via the server-side merge API
     /// (`SupervisorRequest::RemoveExtraTool`).
     pub(crate) fn remove_supervisor_extra_tool(&mut self, tool: String, cx: &mut Context<Self>) {
+        if self.supervisor.policy_busy() {
+            self.supervisor.allowlist_error = Some(
+                "A supervisor policy update is already in progress; wait for it to finish before \
+                 editing allowlists."
+                    .to_owned(),
+            );
+            cx.notify();
+            return;
+        }
         if !self.is_connected() {
             self.supervisor.allowlist_error =
                 Some("Connect to a worker before updating allowlists.".to_owned());
             cx.notify();
-            return;
-        }
-        if self.supervisor.updating_allowlist {
             return;
         }
         let scope = self.active_supervisor_scope();
@@ -541,6 +563,15 @@ impl LoomView {
         surface: SupervisorSettingsSurface,
         cx: &mut Context<Self>,
     ) {
+        if self.supervisor.policy_busy() {
+            self.supervisor.allowlist_error = Some(
+                "A supervisor policy update is already in progress; wait for it to finish before \
+                 editing allowlists."
+                    .to_owned(),
+            );
+            cx.notify();
+            return;
+        }
         let raw = self
             .supervisor_inputs(surface)
             .extra_command
@@ -557,9 +588,6 @@ impl LoomView {
             self.supervisor.allowlist_error =
                 Some("Connect to a worker before updating allowlists.".to_owned());
             cx.notify();
-            return;
-        }
-        if self.supervisor.updating_allowlist {
             return;
         }
         let scope = self.active_supervisor_scope();
@@ -628,13 +656,19 @@ impl LoomView {
         command: String,
         cx: &mut Context<Self>,
     ) {
+        if self.supervisor.policy_busy() {
+            self.supervisor.allowlist_error = Some(
+                "A supervisor policy update is already in progress; wait for it to finish before \
+                 editing allowlists."
+                    .to_owned(),
+            );
+            cx.notify();
+            return;
+        }
         if !self.is_connected() {
             self.supervisor.allowlist_error =
                 Some("Connect to a worker before updating allowlists.".to_owned());
             cx.notify();
-            return;
-        }
-        if self.supervisor.updating_allowlist {
             return;
         }
         let scope = self.active_supervisor_scope();
@@ -746,13 +780,17 @@ impl LoomView {
             ));
         }
         let lower = trimmed.to_ascii_lowercase();
-        let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+        let stem = lower
+            .strip_suffix(".exe")
+            .or_else(|| lower.strip_suffix(".cmd"))
+            .or_else(|| lower.strip_suffix(".bat"))
+            .unwrap_or(&lower);
         if self
             .supervisor
             .catalog
             .forbidden_commands
             .iter()
-            .any(|name| name.eq_ignore_ascii_case(&lower) || name.eq_ignore_ascii_case(stem))
+            .any(|name| matches_forbidden_extra_command(trimmed, name))
         {
             return Err(format!(
                 "Command '{trimmed}' cannot be added to extra_read_only_commands; it is never \

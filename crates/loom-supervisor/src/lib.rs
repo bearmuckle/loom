@@ -11,7 +11,7 @@ pub mod policy;
 pub use classify::{
     BUILTIN_READ_ONLY_TOOLS, FORBIDDEN_BLANKET_READ_ONLY_TOOLS, FORBIDDEN_EXTRA_COMMANDS,
     SupervisorAllowlistCatalog, is_forbidden_blanket_read_only_tool, is_forbidden_extra_command,
-    is_read_only_tool_call, is_valid_extra_command_name,
+    is_read_only_tool_call, is_valid_extra_command_name, matches_forbidden_extra_command,
 };
 pub use engine::{
     Action, Observation, SupervisorDecisionOutcome, SupervisorDecisionRecord, SupervisorNoticeKind,

@@ -530,7 +530,7 @@ impl LoomView {
         phone: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let busy = self.supervisor.loading_policy || self.supervisor.saving_policy;
+        let busy = self.supervisor.policy_busy();
         let policy = &self.supervisor.policy;
         let status_text = if self.supervisor.stored {
             format!("Active (v{})", self.supervisor.version)
@@ -591,6 +591,7 @@ impl LoomView {
                                     .label("Workspace")
                                     .small()
                                     .accessibility_label("Workspace supervisor scope")
+                                    .disabled(busy)
                                     .when(
                                         self.supervisor.scope_choice
                                             == SupervisorScopeChoice::Workspace,
@@ -608,6 +609,7 @@ impl LoomView {
                                     .label("Project")
                                     .small()
                                     .accessibility_label("Project supervisor scope")
+                                    .disabled(busy)
                                     .when(
                                         self.supervisor.scope_choice
                                             == SupervisorScopeChoice::Project,
@@ -883,7 +885,7 @@ impl LoomView {
             SupervisorSettingsSurface::Settings => "supervisor",
             SupervisorSettingsSurface::BotMode => "bot-mode",
         };
-        let busy = self.supervisor.loading_policy || self.supervisor.updating_allowlist;
+        let busy = self.supervisor.policy_busy();
         let catalog = &self.supervisor.catalog;
         let extra_tools = &self.supervisor.policy.afk.extra_read_only_tools;
         let extra_commands = &self.supervisor.policy.afk.extra_read_only_commands;

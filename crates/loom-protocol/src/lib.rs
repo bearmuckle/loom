@@ -57,6 +57,7 @@ pub use loom_supervisor::{
     SupervisorDecisionRecord, SupervisorNoticeKind, SupervisorOverview, SupervisorPolicy,
     SupervisorProposalRecord, SupervisorProposalResolution, SupervisorProposalStatus,
     SupervisorScope, UsageGuardPolicy, derive_proposal_id as derive_supervisor_proposal_id,
+    matches_forbidden_extra_command,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

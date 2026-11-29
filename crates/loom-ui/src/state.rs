@@ -113,6 +113,12 @@ impl Default for SupervisorState {
 }
 
 impl SupervisorState {
+    /// Whether any policy load, full save, or server-side fragment update is
+    /// currently in flight for this supervisor view.
+    pub(crate) fn policy_busy(&self) -> bool {
+        self.loading_policy || self.saving_policy || self.updating_allowlist
+    }
+
     pub(crate) fn apply_policy(
         &mut self,
         scope: SupervisorScope,

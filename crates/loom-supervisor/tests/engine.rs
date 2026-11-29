@@ -6,7 +6,8 @@ use loom_supervisor::{
     SupervisorDecisionOutcome, SupervisorDecisionRecord, SupervisorNoticeKind, SupervisorOverview,
     SupervisorPolicy, SupervisorProposalResolution, SupervisorProposalStatus, SupervisorScope,
     UsageGuardPolicy, decide, derive_decision_id, derive_proposal_id, derive_request_id,
-    is_read_only_tool_call, project_proposals, rule_based_simplest_answer,
+    is_forbidden_extra_command, is_read_only_tool_call, project_proposals,
+    rule_based_simplest_answer,
 };
 use serde_json::json;
 
@@ -817,4 +818,88 @@ fn extra_read_only_commands_classifier_and_validation_fail_closed() {
         catalog.forbidden_commands.len(),
         FORBIDDEN_EXTRA_COMMANDS.len()
     );
+}
+
+#[test]
+fn forbidden_extra_commands_reject_versioned_interpreters_windows_scripts_and_new_runners() {
+    // Versioned interpreters, Windows script suffixes, and newly added runners/compilers.
+    for forbidden in [
+        "python3.12",
+        "python3.12.1",
+        "PYTHON3.12",
+        "python3.12.exe",
+        "python.bat",
+        "python-3.12",
+        "node20",
+        "node-20",
+        "node-20.cmd",
+        "nodejs",
+        "perl5.38",
+        "ruby3.3",
+        "php8.3",
+        "lua5.4",
+        "npm.cmd",
+        "NPM.CMD",
+        "npm.bat",
+        "sqlite3.45",
+        "uv",
+        "pipx",
+        "bunx",
+        "tsx",
+        "gcc",
+        "gcc-14",
+        "clang",
+        "clang-18",
+        "javac",
+        "Rscript",
+        "rscript",
+        "Rscript.exe",
+        "Rscript4.3",
+        "julia",
+        "julia1.11",
+    ] {
+        assert!(
+            is_forbidden_extra_command(forbidden),
+            "expected '{forbidden}' to be forbidden"
+        );
+        let mut policy = SupervisorPolicy::default();
+        policy.afk.extra_read_only_commands = vec![forbidden.to_owned()];
+        assert!(
+            policy.validate().is_err(),
+            "expected policy validation to reject forbidden command '{forbidden}'"
+        );
+        assert!(
+            !is_read_only_tool_call(
+                "run_command",
+                &json!({"command": forbidden, "args": ["--version"]}),
+                &[],
+                &[forbidden.to_owned()],
+            ),
+            "expected classifier to fail closed on '{forbidden}'"
+        );
+    }
+
+    // Safe non-matches and prefix-sharing names (must not over-forbid).
+    for allowed_by_forbidden_check in ["jq", "rg", "gopass", "google", "sha256sum", "yq"] {
+        assert!(
+            !is_forbidden_extra_command(allowed_by_forbidden_check),
+            "expected '{allowed_by_forbidden_check}' NOT to be matched as forbidden"
+        );
+    }
+
+    // Non-builtin safe names like `jq` and `gopass` pass policy validation.
+    let mut policy = SupervisorPolicy::default();
+    policy.afk.extra_read_only_commands = vec!["jq".to_owned(), "gopass".to_owned()];
+    assert!(policy.validate().is_ok());
+
+    // Newly added runners appear in the live read-only catalog.
+    let catalog = SupervisorAllowlistCatalog::current();
+    for expected in [
+        "uv", "pipx", "bunx", "tsx", "gcc", "clang", "javac", "Rscript", "julia",
+    ] {
+        assert!(
+            catalog.forbidden_commands.iter().any(|c| c == expected),
+            "expected '{expected}' in catalog.forbidden_commands"
+        );
+    }
 }

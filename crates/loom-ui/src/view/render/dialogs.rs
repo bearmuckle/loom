@@ -1621,7 +1621,7 @@ impl LoomView {
                 .into_any_element(),
             SettingsSection::Supervisor => {
                 let connected = self.is_connected();
-                let busy = self.supervisor.loading_policy || self.supervisor.saving_policy;
+                let busy = self.supervisor.policy_busy();
                 let policy = &self.supervisor.policy;
                 let strategy_label = match policy.afk.question_strategy {
                     loom_protocol::QuestionStrategy::Escalate => "Escalate",
@@ -1666,6 +1666,7 @@ impl LoomView {
                                         Button::new("supervisor-scope-workspace")
                                             .label("Workspace")
                                             .small()
+                                            .disabled(busy)
                                             .when(
                                                 self.supervisor.scope_choice
                                                     == SupervisorScopeChoice::Workspace,
@@ -1682,6 +1683,7 @@ impl LoomView {
                                         Button::new("supervisor-scope-project")
                                             .label("Project")
                                             .small()
+                                            .disabled(busy)
                                             .when(
                                                 self.supervisor.scope_choice
                                                     == SupervisorScopeChoice::Project,

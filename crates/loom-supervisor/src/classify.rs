@@ -137,6 +137,15 @@ pub const FORBIDDEN_EXTRA_COMMANDS: &[&str] = &[
     "pnpm",
     "pip",
     "pip3",
+    "uv",
+    "pipx",
+    "bunx",
+    "tsx",
+    "gcc",
+    "clang",
+    "javac",
+    "Rscript",
+    "julia",
     // Known filesystem / process / system mutators
     "rm",
     "rmdir",
@@ -252,12 +261,65 @@ pub fn is_forbidden_blanket_read_only_tool(tool_name: &str) -> bool {
     FORBIDDEN_BLANKET_READ_ONLY_TOOLS.contains(&lower.as_str())
 }
 
-/// Returns `true` if `command` is forbidden from appearing in
-/// `extra_read_only_commands` (case-insensitive, stripping a trailing `.exe`).
-pub fn is_forbidden_extra_command(command: &str) -> bool {
+/// Strips a trailing Windows executable/script extension (`.exe`, `.cmd`,
+/// `.bat`) from an already-lowercased command name.
+fn strip_windows_script_suffix(lower: &str) -> &str {
+    lower
+        .strip_suffix(".exe")
+        .or_else(|| lower.strip_suffix(".cmd"))
+        .or_else(|| lower.strip_suffix(".bat"))
+        .unwrap_or(lower)
+}
+
+/// Returns `true` when `rest` is a trailing version-like suffix after a
+/// forbidden command stem: optional `-` (or `.` when `stem_ends_with_digit`),
+/// followed by one or more dot-separated ASCII digit segments (e.g. `3.12`,
+/// `3.12.1`, `20`, `-20`, `5.38`, or `.45` after `sqlite3`).
+fn is_version_suffix(stem_ends_with_digit: bool, rest: &str) -> bool {
+    if rest.is_empty() {
+        return true;
+    }
+    let version = if let Some(after_dash) = rest.strip_prefix('-') {
+        after_dash
+    } else if stem_ends_with_digit && let Some(after_dot) = rest.strip_prefix('.') {
+        after_dot
+    } else {
+        rest
+    };
+    !version.is_empty()
+        && version
+            .split('.')
+            .all(|segment| !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Returns `true` if `command` matches `forbidden_entry` case-insensitively,
+/// either exactly (after stripping `.exe`/`.cmd`/`.bat`) or with a trailing
+/// version suffix (digits, dotted versions, and optional `-`).
+pub fn matches_forbidden_extra_command(command: &str, forbidden_entry: &str) -> bool {
     let lower = command.trim().to_ascii_lowercase();
-    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
-    FORBIDDEN_EXTRA_COMMANDS.contains(&lower.as_str()) || FORBIDDEN_EXTRA_COMMANDS.contains(&stem)
+    let stem = strip_windows_script_suffix(&lower);
+    let forbidden_lower = forbidden_entry.to_ascii_lowercase();
+    if lower == forbidden_lower || stem == forbidden_lower {
+        return true;
+    }
+    if let Some(rest) = stem.strip_prefix(forbidden_lower.as_str()) {
+        let stem_ends_with_digit = forbidden_lower
+            .as_bytes()
+            .last()
+            .is_some_and(u8::is_ascii_digit);
+        return is_version_suffix(stem_ends_with_digit, rest);
+    }
+    false
+}
+
+/// Returns `true` if `command` is forbidden from appearing in
+/// `extra_read_only_commands` (case-insensitive, stripping trailing
+/// `.exe`/`.cmd`/`.bat`, and matching versioned suffixes like `python3.12`,
+/// `node20`, `node-20`, `perl5.38`).
+pub fn is_forbidden_extra_command(command: &str) -> bool {
+    FORBIDDEN_EXTRA_COMMANDS
+        .iter()
+        .any(|forbidden| matches_forbidden_extra_command(command, forbidden))
 }
 
 /// Returns `true` if `command` is a valid bare program name for
