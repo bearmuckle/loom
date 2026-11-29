@@ -70,8 +70,8 @@ pub use loom_supervisor::{
     default_engineering_lead_preset, derive_proposal_id as derive_supervisor_proposal_id,
     diff_effective_into_overrides, effective_policy, format_preference_model_id,
     matches_forbidden_extra_command, model_family, normalize_preference_model_id, provenance,
-    resolve_supervisor_model, rules_floor_allows_approval, validate_instructions,
-    validate_preset_name,
+    resolve_supervisor_model, resolve_supervisor_model_candidates, rules_floor_allows_approval,
+    validate_instructions, validate_preset_name,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -693,8 +693,7 @@ impl ClientRequest {
                 | SupervisorRequest::ListDecisions { .. }
                 | SupervisorRequest::RecordDecision { .. }
                 | SupervisorRequest::ListPresets
-                | SupervisorRequest::GetPreset { .. }
-                | SupervisorRequest::Chat { .. },
+                | SupervisorRequest::GetPreset { .. },
             ) => Some(Capability::ReadSupervisorDecisions),
             Self::Supervisor(
                 SupervisorRequest::SetPolicy { .. }
@@ -710,7 +709,8 @@ impl ClientRequest {
                 | SupervisorRequest::ApplyPreset { .. }
                 | SupervisorRequest::DetachPreset { .. }
                 | SupervisorRequest::SetOverride { .. }
-                | SupervisorRequest::ClearOverride { .. },
+                | SupervisorRequest::ClearOverride { .. }
+                | SupervisorRequest::Chat { .. },
             ) => Some(Capability::ConfigureSupervisor),
         }
     }
@@ -903,6 +903,10 @@ impl ClientRequest {
                 | SupervisorRequest::ClearOverride {
                     scope: SupervisorScope::Project(_),
                     ..
+                }
+                | SupervisorRequest::Chat {
+                    scope: SupervisorScope::Project(_),
+                    ..
                 },
             ) => Some(Owner),
             Self::Supervisor(
@@ -911,10 +915,6 @@ impl ClientRequest {
                 }
                 | SupervisorRequest::ListDecisions {
                     scope: Some(SupervisorScope::Project(_)),
-                    ..
-                }
-                | SupervisorRequest::Chat {
-                    scope: SupervisorScope::Project(_),
                     ..
                 },
             ) => Some(Observer),
@@ -1580,13 +1580,15 @@ mod source_transfer_request_tests {
         );
         assert_eq!(
             chat_ws.required_capability(),
-            Some(Capability::ReadSupervisorDecisions)
+            Some(Capability::ConfigureSupervisor)
+        );
+        assert_eq!(
+            chat_proj.required_capability(),
+            Some(Capability::ConfigureSupervisor)
         );
         assert!(!chat_ws.is_retryable_mutation());
-        assert_eq!(
-            chat_proj.required_session_role(),
-            Some(SessionRole::Observer)
-        );
+        assert_eq!(chat_ws.required_session_role(), None);
+        assert_eq!(chat_proj.required_session_role(), Some(SessionRole::Owner));
 
         for request in [
             get_ws,

@@ -275,15 +275,7 @@ impl InProcessConnection {
                 resolved_policy_response(resolved)
             }
             SupervisorRequest::Chat { scope, message } => {
-                if matches!(scope, SupervisorScope::Workspace(_))
-                    && !self.retains_operator_authority()
-                {
-                    return Err(LoomError::new(
-                        ErrorCode::AuthorizationDenied,
-                        "workspace supervisor chat requires operator authority",
-                        false,
-                    ));
-                }
+                self.authorize_supervisor_policy_write(scope)?;
                 let trimmed = message.trim();
                 if trimmed.is_empty() || trimmed.len() > 16 * 1024 {
                     return Err(LoomError::invalid_request(

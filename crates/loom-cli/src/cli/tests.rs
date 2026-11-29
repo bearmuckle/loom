@@ -14984,6 +14984,203 @@ fn supervisor_presets_and_overrides_cli_round_trip() {
 }
 
 #[test]
+fn supervisor_policy_get_shows_removed_preset_model_preferences_as_override() {
+    use loom_protocol::{ModelPreference, SupervisorPolicy, SupervisorRequest};
+
+    let backend = InProcessBackend::new();
+    let mut client = InProcessClient::new(&backend);
+
+    let control = backend.connect();
+    control
+        .request(RequestEnvelope::new(ClientRequest::Control(
+            ControlRequest::Negotiate {
+                client_version: CURRENT_PROTOCOL_VERSION,
+                capabilities: CapabilitySet::new([
+                    Capability::JsonProtocol,
+                    Capability::ManageWorkspaces,
+                    Capability::ReadSupervisorDecisions,
+                    Capability::ConfigureSupervisor,
+                ]),
+            },
+        )))
+        .result
+        .unwrap();
+    let ServerResponse::Workspace(WorkspaceResponse::WorkspaceCreated(ws)) = control
+        .request(RequestEnvelope::new(ClientRequest::Workspace(
+            WorkspaceRequest::CreateWorkspace {
+                name: "cli-removed-model-pref".to_owned(),
+            },
+        )))
+        .result
+        .unwrap()
+    else {
+        panic!("expected WorkspaceCreated");
+    };
+    let ws_str = ws.id.to_string();
+
+    // Save a preset with two model preferences (`build` and `review`).
+    let mut bundle = SupervisorPolicy::default();
+    bundle
+        .set_model_preference(
+            "build",
+            ModelPreference {
+                model: "openai/gpt-5".to_owned(),
+                thinking: None,
+                fallbacks: Vec::new(),
+            },
+        )
+        .unwrap();
+    bundle
+        .set_model_preference(
+            "review",
+            ModelPreference {
+                model: "anthropic/claude-sonnet-4".to_owned(),
+                thinking: None,
+                fallbacks: Vec::new(),
+            },
+        )
+        .unwrap();
+    let ServerResponse::Supervisor(loom_protocol::SupervisorResponse::Preset { preset }) = control
+        .request(RequestEnvelope::new(ClientRequest::Supervisor(
+            SupervisorRequest::SavePreset {
+                preset_id: None,
+                expected_version: 0,
+                name: "ModelPrefsPreset".to_owned(),
+                bundle: Box::new(bundle),
+            },
+        )))
+        .result
+        .unwrap()
+    else {
+        panic!("expected Preset");
+    };
+
+    // Apply preset, then remove `review` via `unset-model` so it becomes ModelPreferenceOverride::Remove.
+    let applied = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "apply-preset",
+            "--workspace",
+            &ws_str,
+            "--preset",
+            &preset.id.to_string(),
+        ],
+    );
+    assert_eq!(applied.code, exit::OK, "stderr: {}", applied.stderr);
+
+    let removed_one = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "unset-model",
+            "--workspace",
+            &ws_str,
+            "--kind",
+            "review",
+        ],
+    );
+    assert_eq!(removed_one.code, exit::OK, "stderr: {}", removed_one.stderr);
+
+    let got_one = run(
+        &mut client,
+        &["supervisor", "policy", "get", "--workspace", &ws_str],
+    );
+    assert_eq!(got_one.code, exit::OK, "stderr: {}", got_one.stderr);
+    assert!(
+        got_one
+            .stdout
+            .contains("model_preferences.build model=openai/gpt-5 [preset]"),
+        "expected build [preset] in:\n{}",
+        got_one.stdout
+    );
+    assert!(
+        got_one
+            .stdout
+            .contains("model_preferences.review removed [override]"),
+        "expected removed review [override] in:\n{}",
+        got_one.stdout
+    );
+
+    // Also remove the remaining `build` kind so effective model_preferences is completely empty:
+    // output must still list both removed overrides instead of `model_preferences none`.
+    let removed_two = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "unset-model",
+            "--workspace",
+            &ws_str,
+            "--kind",
+            "build",
+        ],
+    );
+    assert_eq!(removed_two.code, exit::OK, "stderr: {}", removed_two.stderr);
+
+    let got_all_removed = run(
+        &mut client,
+        &["supervisor", "policy", "get", "--workspace", &ws_str],
+    );
+    assert_eq!(
+        got_all_removed.code,
+        exit::OK,
+        "stderr: {}",
+        got_all_removed.stderr
+    );
+    assert!(
+        !got_all_removed.stdout.contains("model_preferences none"),
+        "should not print `model_preferences none` when preset kinds are removed:\n{}",
+        got_all_removed.stdout
+    );
+    assert!(
+        got_all_removed
+            .stdout
+            .contains("model_preferences.build removed [override]"),
+        "expected removed build [override] in:\n{}",
+        got_all_removed.stdout
+    );
+    assert!(
+        got_all_removed
+            .stdout
+            .contains("model_preferences.review removed [override]"),
+        "expected removed review [override] in:\n{}",
+        got_all_removed.stdout
+    );
+
+    // Clearing the override restores the preset value in text output.
+    let cleared = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "clear-override",
+            "--workspace",
+            &ws_str,
+            "--field",
+            "model_preferences.review",
+        ],
+    );
+    assert_eq!(cleared.code, exit::OK, "stderr: {}", cleared.stderr);
+    assert!(
+        cleared
+            .stdout
+            .contains("model_preferences.review model=anthropic/claude-sonnet-4 [preset]"),
+        "expected restored review [preset] in:\n{}",
+        cleared.stdout
+    );
+    assert!(
+        cleared
+            .stdout
+            .contains("model_preferences.build removed [override]"),
+        "expected build still removed [override] in:\n{}",
+        cleared.stdout
+    );
+}
+
+#[test]
 fn run_omits_model_when_reusing_session_with_intended_model_and_explicit_flag_wins() {
     use loom_model::ProviderId;
     use loom_protocol::{

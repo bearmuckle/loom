@@ -3389,3 +3389,266 @@ fn presets_and_composer_do_not_overflow_phone_or_desktop_viewports(cx: &mut Test
         .unwrap();
     }
 }
+
+#[cfg(not(target_family = "wasm"))]
+#[gpui_kit::test]
+fn removed_preset_model_preference_stays_visible_with_reset_in_bot_mode_and_settings(
+    cx: &mut TestAppContext,
+) {
+    use crate::backend_host::{BackendWorker, Job};
+    use loom_protocol::{
+        ModelPreference, ModelPreferenceOverride, SupervisorAllowlistCatalog,
+        SupervisorPolicyField, SupervisorPolicyMeta, SupervisorPolicyOverrides, SupervisorPreset,
+        effective_policy, provenance,
+    };
+
+    fn recv_supervisor_job(requests: &std::sync::mpsc::Receiver<Job>) -> Job {
+        for _ in 0..16 {
+            let job = requests
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("expected supervisor request");
+            if matches!(job.request.request, ClientRequest::Supervisor(_)) {
+                return job;
+            }
+        }
+        panic!("did not receive a Supervisor request");
+    }
+
+    cx.update(gpui_kit::init);
+    let (backend, requests) = BackendWorker::deferred_for_test();
+    let mut bundle = SupervisorPolicy::default();
+    bundle
+        .set_model_preference(
+            "build",
+            ModelPreference {
+                model: "openai/gpt-5".to_owned(),
+                thinking: None,
+                fallbacks: Vec::new(),
+            },
+        )
+        .unwrap();
+    bundle
+        .set_model_preference(
+            "review",
+            ModelPreference {
+                model: "anthropic/claude-sonnet-4".to_owned(),
+                thinking: None,
+                fallbacks: Vec::new(),
+            },
+        )
+        .unwrap();
+    let now = Timestamp::now();
+    let preset = SupervisorPreset {
+        id: loom_core::SupervisorPresetId::new(),
+        name: "ModelPreset".to_owned(),
+        builtin: false,
+        version: 1,
+        bundle: bundle.clone(),
+        created_at: now,
+        updated_at: now,
+    };
+    let mut overrides = SupervisorPolicyOverrides::default();
+    overrides
+        .model_preferences
+        .insert("build".to_owned(), ModelPreferenceOverride::Remove);
+    let effective_removed = effective_policy(&bundle, &overrides).unwrap();
+    let prov_removed = provenance(true, &effective_removed, &overrides);
+    let meta_removed = SupervisorPolicyMeta {
+        applied_preset_id: Some(preset.id),
+        applied_preset_name: Some(preset.name.clone()),
+        applied_preset_version: Some(preset.version),
+        overrides: overrides.clone(),
+        provenance: prov_removed,
+    };
+
+    let preset_for_setup = preset.clone();
+    let effective_for_setup = effective_removed.clone();
+    let meta_for_setup = meta_removed.clone();
+    let (handle, view) = open_bot_mode_window(cx, move |view| {
+        view.backend = backend.clone();
+        view.node_backends.clear();
+        view.node_backends
+            .insert(view.default_backend_node_id.clone(), backend);
+        view.bot_mode = true;
+        let ws = view.active_session.workspace_id;
+        view.supervisor.apply_presets(vec![preset_for_setup]);
+        view.supervisor.apply_policy_with_meta(
+            SupervisorScope::Workspace(ws),
+            2,
+            true,
+            effective_for_setup,
+            SupervisorAllowlistCatalog::current(),
+            meta_for_setup,
+        );
+    });
+    let scope = view.read_with(cx, |view, _| view.active_supervisor_scope());
+
+    // 1. BotMode shows removed preset kind ("build") with Override badge + Reset,
+    //    active preset kind ("review") with Preset badge, and section-header Reset.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        view.update(cx, |view, cx| {
+            view.bot_mode_scroll_handle
+                .set_offset(gpui_kit::point(px(0.), px(-760.)));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let list = window.find("bot-mode-model-prefs-list");
+        assert!(
+            list.value()
+                .is_some_and(|v| v.contains("build=(removed)") && v.contains("review=")),
+            "unexpected model-prefs-list value: {:?}",
+            list.value()
+        );
+        let removed_row = window.find("bot-mode-model-pref-item-0");
+        assert!(removed_row.visible());
+        assert!(
+            removed_row
+                .label()
+                .is_some_and(|l| l.contains("build") && l.contains("Removed")),
+            "unexpected removed row label: {:?}",
+            removed_row.label()
+        );
+        assert!(window.try_find("bot-mode-model-pref-remove-0").is_none());
+        assert_eq!(
+            window.find("bot-mode-provenance-model-pref-0").label(),
+            Some("Override")
+        );
+        assert!(window.find("bot-mode-reset-model-pref-0").visible());
+        assert_eq!(
+            window.find("bot-mode-provenance-model-pref-1").label(),
+            Some("Preset")
+        );
+        assert_eq!(
+            window.find("bot-mode-provenance-model-prefs").label(),
+            Some("Override")
+        );
+        assert!(window.find("bot-mode-reset-model-prefs").visible());
+
+        // Click per-row Reset to restore the removed preset kind.
+        window.click("bot-mode-reset-model-pref-0", cx);
+    })
+    .unwrap();
+
+    let row_reset_job = recv_supervisor_job(&requests);
+    assert!(matches!(
+        &row_reset_job.request.request,
+        ClientRequest::Supervisor(SupervisorRequest::ClearOverride {
+            field: SupervisorPolicyField::ModelPreference(Some(kind)),
+            expected_version: 2,
+            ..
+        }) if kind == "build"
+    ));
+    // Reply keeping the removed state (simulating another removed kind) so we can verify
+    // Settings -> Supervisor surface and section-header Reset too.
+    row_reset_job
+        .reply
+        .send(ResponseEnvelope::success(
+            row_reset_job.request.request_id,
+            ServerResponse::Supervisor(SupervisorResponse::Policy {
+                scope,
+                version: 3,
+                stored: true,
+                policy: effective_removed.clone(),
+                updated_at: Some(Timestamp::now()),
+                catalog: Box::new(SupervisorAllowlistCatalog::current()),
+                meta: Box::new(meta_removed.clone()),
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    // 2. Settings -> Supervisor shows the same removed row + Override badge + section-header Reset.
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.bot_mode = false;
+            view.show_surface(CoveringSurface::Settings(SettingsSection::Supervisor));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        view.update(cx, |view, cx| {
+            view.settings_scroll_handle
+                .set_offset(gpui_kit::point(px(0.), px(-650.)));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let mut settings = window.within("settings-dialog");
+        assert!(settings.find("supervisor-model-pref-item-0").visible());
+        assert!(
+            settings
+                .try_find("supervisor-model-pref-remove-0")
+                .is_none()
+        );
+        assert_eq!(
+            settings.find("supervisor-provenance-model-pref-0").label(),
+            Some("Override")
+        );
+        assert!(settings.find("supervisor-reset-model-pref-0").visible());
+        assert_eq!(
+            settings.find("supervisor-provenance-model-prefs").label(),
+            Some("Override")
+        );
+        assert!(settings.find("supervisor-reset-model-prefs").visible());
+
+        // Click section-header Reset (SupervisorPolicyField::ModelPreference(None)).
+        settings.click("supervisor-reset-model-prefs", cx);
+    })
+    .unwrap();
+
+    let section_reset_job = recv_supervisor_job(&requests);
+    assert!(matches!(
+        &section_reset_job.request.request,
+        ClientRequest::Supervisor(SupervisorRequest::ClearOverride {
+            field: SupervisorPolicyField::ModelPreference(None),
+            expected_version: 3,
+            ..
+        })
+    ));
+
+    let restored_overrides = SupervisorPolicyOverrides::default();
+    let restored_policy = effective_policy(&bundle, &restored_overrides).unwrap();
+    let restored_meta = SupervisorPolicyMeta {
+        applied_preset_id: Some(preset.id),
+        applied_preset_name: Some(preset.name),
+        applied_preset_version: Some(preset.version),
+        overrides: restored_overrides.clone(),
+        provenance: provenance(true, &restored_policy, &restored_overrides),
+    };
+    section_reset_job
+        .reply
+        .send(ResponseEnvelope::success(
+            section_reset_job.request.request_id,
+            ServerResponse::Supervisor(SupervisorResponse::Policy {
+                scope,
+                version: 4,
+                stored: true,
+                policy: restored_policy,
+                updated_at: Some(Timestamp::now()),
+                catalog: Box::new(SupervisorAllowlistCatalog::current()),
+                meta: Box::new(restored_meta),
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let settings = window.within("settings-dialog");
+        assert_eq!(
+            settings.find("supervisor-provenance-model-prefs").label(),
+            Some("Preset")
+        );
+        assert!(settings.try_find("supervisor-reset-model-prefs").is_none());
+        assert_eq!(
+            settings.find("supervisor-provenance-model-pref-0").label(),
+            Some("Preset")
+        );
+        assert!(settings.try_find("supervisor-reset-model-pref-0").is_none());
+        assert!(settings.find("supervisor-model-pref-remove-0").visible());
+    })
+    .unwrap();
+}

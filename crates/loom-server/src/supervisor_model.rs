@@ -6,19 +6,29 @@
 //! allowlists. Any model error or timeout returns `Err(reason)` so callers fall
 //! back deterministically to the rules-only behavior.
 
-use std::{sync::mpsc, thread, time::Duration};
+use std::{
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
 
 use loom_model::{
     CancellationToken, CompletionOptions, DECIDER_PROVIDER_ID, MessageRole, ModelId, ModelMessage,
     ModelRequest, ModelStreamEvent, StreamFlow,
 };
 use loom_protocol::{
-    SupervisorOverview, SupervisorPolicy, SupervisorPrompt, SupervisorScope,
-    resolve_supervisor_model,
+    SupervisorOverview, SupervisorPolicy, SupervisorPrompt, SupervisorScope, ThinkingLevel,
+    resolve_supervisor_model_candidates,
 };
 use loom_providers::ProviderRegistry;
 
 use crate::backend::ResolvedSupervisorPolicy;
+
+/// Provider ID for the built-in deterministic demo/test provider, excluded from
+/// supervisor model resolution so supervisor chat and AFK drafting never return
+/// canned demo responses.
+const DETERMINISTIC_PROVIDER_ID: &str = "deterministic";
+const DETERMINISTIC_DEMO_MODEL_ID: &str = "deterministic/demo";
 
 /// Default timeout for supervisor model calls (AFK answers and bot-mode chat).
 pub(crate) const DEFAULT_SUPERVISOR_MODEL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -30,8 +40,10 @@ pub(crate) struct SupervisorModelReply {
     pub text: String,
 }
 
-/// Runs one non-tool model completion for `prompt` using `policy`'s preferred
-/// `supervisor` -> `default` -> first available live model.
+/// Runs a non-tool model completion for `prompt`, trying candidate models from
+/// `policy`'s `supervisor` -> `default` (primary + configured fallbacks) or the
+/// first available live model (excluding deterministic test providers and
+/// deciders) until one succeeds or all candidates fail.
 pub(crate) fn complete_supervisor_prompt(
     providers: &ProviderRegistry,
     policy: &SupervisorPolicy,
@@ -42,7 +54,11 @@ pub(crate) fn complete_supervisor_prompt(
         .list_models()
         .map_err(|error| format!("could not list live models: {error}"))?
         .into_iter()
-        .filter(|descriptor| descriptor.provider.as_str() != DECIDER_PROVIDER_ID)
+        .filter(|descriptor| {
+            descriptor.provider.as_str() != DETERMINISTIC_PROVIDER_ID
+                && descriptor.id.as_str() != DETERMINISTIC_DEMO_MODEL_ID
+                && descriptor.provider.as_str() != DECIDER_PROVIDER_ID
+        })
         .map(|descriptor| {
             ModelId::for_provider(&descriptor.provider, &descriptor.id)
                 .as_str()
@@ -53,12 +69,51 @@ pub(crate) fn complete_supervisor_prompt(
         return Err("no live chat models are available".to_owned());
     }
 
-    let Some((chosen_model_id, thinking)) = resolve_supervisor_model(policy, &available_models)
-    else {
+    let candidates = resolve_supervisor_model_candidates(policy, &available_models);
+    if candidates.is_empty() {
         return Err("no live chat models matched supervisor preferences".to_owned());
-    };
+    }
 
-    let model_id = ModelId::new(chosen_model_id.clone());
+    let deadline = Instant::now() + timeout;
+    let mut failures = Vec::new();
+    for (idx, (chosen_model_id, thinking)) in candidates.into_iter().enumerate() {
+        let remaining = if idx == 0 {
+            timeout
+        } else {
+            let Some(left) = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|duration| !duration.is_zero())
+            else {
+                failures.push(format!(
+                    "skipped fallback {chosen_model_id}: timeout budget exhausted"
+                ));
+                break;
+            };
+            left
+        };
+        match attempt_supervisor_model_call(
+            providers,
+            &chosen_model_id,
+            thinking,
+            prompt,
+            remaining,
+        ) {
+            Ok(reply) => return Ok(reply),
+            Err(error) => failures.push(error),
+        }
+    }
+
+    Err(failures.join("; "))
+}
+
+fn attempt_supervisor_model_call(
+    providers: &ProviderRegistry,
+    chosen_model_id: &str,
+    thinking: Option<ThinkingLevel>,
+    prompt: &SupervisorPrompt,
+    timeout: Duration,
+) -> std::result::Result<SupervisorModelReply, String> {
+    let model_id = ModelId::new(chosen_model_id.to_owned());
     let mut provider = providers
         .provider(&model_id)
         .map_err(|error| format!("model {chosen_model_id} unavailable: {error}"))?;
@@ -110,7 +165,7 @@ pub(crate) fn complete_supervisor_prompt(
                 Err(format!("model {chosen_model_id} returned an empty reply"))
             } else {
                 Ok(SupervisorModelReply {
-                    model_id: chosen_model_id,
+                    model_id: chosen_model_id.to_owned(),
                     text: trimmed.to_owned(),
                 })
             }

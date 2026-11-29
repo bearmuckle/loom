@@ -1037,14 +1037,35 @@ impl LoomView {
             );
         }
 
-        let summary_value = prefs
-            .iter()
-            .map(|(kind, pref)| {
-                let mut entry = format!("{kind}={}", format_preference_model_id(&pref.model));
-                if let Some(level) = pref.thinking {
-                    entry.push_str(&format!(" ({level})"));
+        let linked = self.supervisor.applied_preset_id.is_some();
+        let applied_preset = self.supervisor.applied_preset_id.and_then(|id| {
+            self.supervisor
+                .presets
+                .iter()
+                .find(|preset| preset.id == id)
+        });
+        let mut visible_kinds: std::collections::BTreeSet<&str> =
+            prefs.keys().map(String::as_str).collect();
+        if linked {
+            for (kind, prov) in &self.supervisor.provenance.model_preferences {
+                if *prov == FieldProvenance::Override && !prefs.contains_key(kind) {
+                    visible_kinds.insert(kind.as_str());
                 }
-                entry
+            }
+        }
+
+        let summary_value = visible_kinds
+            .iter()
+            .map(|kind| {
+                if let Some(pref) = prefs.get(*kind) {
+                    let mut entry = format!("{kind}={}", format_preference_model_id(&pref.model));
+                    if let Some(level) = pref.thinking {
+                        entry.push_str(&format!(" ({level})"));
+                    }
+                    entry
+                } else {
+                    format!("{kind}=(removed)")
+                }
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -1060,7 +1081,7 @@ impl LoomView {
             .flex_col()
             .gap_1p5();
 
-        if prefs.is_empty() {
+        if visible_kinds.is_empty() {
             rows = rows.child(
                 div()
                     .text_xs()
@@ -1068,112 +1089,181 @@ impl LoomView {
                     .child("None configured. Add a free-text kind (e.g. plan, build, review, cheap, or default) below."),
             );
         } else {
-            for (idx, (kind, pref)) in prefs.iter().enumerate() {
-                let remove_kind = kind.clone();
+            for (idx, kind) in visible_kinds.iter().enumerate() {
+                let kind_owned = (*kind).to_owned();
                 let item_id = format!("{prefix}-model-pref-item-{idx}");
-                let remove_id = format!("{prefix}-model-pref-remove-{idx}");
-                let model_display = format_preference_model_id(&pref.model);
-                let fallbacks_display = pref
-                    .fallbacks
-                    .iter()
-                    .map(|fb| format_preference_model_id(fb))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let aria = format!("{kind}: {model_display}");
-                rows = rows.child(
-                    div()
-                        .id(item_id)
-                        .test_support()
-                        .role(Role::Group)
-                        .aria_label(aria)
-                        .w_full()
-                        .px_2p5()
-                        .py_1p5()
-                        .rounded_md()
-                        .bg(rgb(0x1f2937))
-                        .border_1()
-                        .border_color(rgb(0x374151))
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_1p5()
-                                .min_w(px(0.))
-                                .child(
-                                    div()
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded_sm()
-                                        .bg(rgb(0x202b3b))
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(0x93c5fd))
-                                        .child(kind.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(0xf3f4f6))
-                                        .child(model_display),
-                                )
-                                .when_some(pref.thinking, |el, level| {
-                                    el.child(
+                if let Some(pref) = prefs.get(*kind) {
+                    let remove_kind = kind_owned.clone();
+                    let remove_id = format!("{prefix}-model-pref-remove-{idx}");
+                    let model_display = format_preference_model_id(&pref.model);
+                    let fallbacks_display = pref
+                        .fallbacks
+                        .iter()
+                        .map(|fb| format_preference_model_id(fb))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let aria = format!("{kind}: {model_display}");
+                    rows = rows.child(
+                        div()
+                            .id(item_id)
+                            .test_support()
+                            .role(Role::Group)
+                            .aria_label(aria)
+                            .w_full()
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_md()
+                            .bg(rgb(0x1f2937))
+                            .border_1()
+                            .border_color(rgb(0x374151))
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .min_w(px(0.))
+                                    .child(
                                         div()
                                             .px_1p5()
                                             .py_0p5()
                                             .rounded_sm()
-                                            .bg(rgb(0x1e293b))
+                                            .bg(rgb(0x202b3b))
                                             .text_xs()
-                                            .text_color(rgb(0xcbd5e1))
-                                            .child(format!("thinking: {level}")),
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(0x93c5fd))
+                                            .child(kind_owned.clone()),
                                     )
-                                })
-                                .when(!fallbacks_display.is_empty(), |el| {
-                                    el.child(
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(0xf3f4f6))
+                                            .child(model_display),
+                                    )
+                                    .when_some(pref.thinking, |el, level| {
+                                        el.child(
+                                            div()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .bg(rgb(0x1e293b))
+                                                .text_xs()
+                                                .text_color(rgb(0xcbd5e1))
+                                                .child(format!("thinking: {level}")),
+                                        )
+                                    })
+                                    .when(!fallbacks_display.is_empty(), |el| {
+                                        el.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(0x94a3b8))
+                                                .child(format!("fallback: {fallbacks_display}")),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1()
+                                    .children(self.render_supervisor_provenance_controls(
+                                        surface,
+                                        connected,
+                                        &format!("model-pref-{idx}"),
+                                        SupervisorPolicyField::ModelPreference(Some(
+                                            kind_owned.clone(),
+                                        )),
+                                        cx,
+                                    ))
+                                    .child(
+                                        Button::new(remove_id)
+                                            .label("Remove")
+                                            .ghost()
+                                            .xsmall()
+                                            .accessibility_label(format!(
+                                                "Remove model preference {kind}"
+                                            ))
+                                            .disabled(!connected || busy)
+                                            .on_click(cx.listener(move |view, _, _, cx| {
+                                                view.remove_supervisor_model_preference(
+                                                    remove_kind.clone(),
+                                                    cx,
+                                                );
+                                            })),
+                                    ),
+                            ),
+                    );
+                } else {
+                    let preset_note = applied_preset
+                        .and_then(|preset| preset.bundle.model_preferences.get(*kind))
+                        .map(|preset_pref| {
+                            format!(
+                                "Removed (preset: {})",
+                                format_preference_model_id(&preset_pref.model)
+                            )
+                        })
+                        .unwrap_or_else(|| "Removed from preset".to_owned());
+                    let aria = format!("{kind}: {preset_note}");
+                    rows = rows.child(
+                        div()
+                            .id(item_id)
+                            .test_support()
+                            .role(Role::Group)
+                            .aria_label(aria)
+                            .w_full()
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_md()
+                            .bg(rgb(0x1f232c))
+                            .border_1()
+                            .border_color(rgb(0x5b4a1f))
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .min_w(px(0.))
+                                    .child(
+                                        div()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .bg(rgb(0x2a2313))
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(0xfcd34d))
+                                            .child(kind_owned.clone()),
+                                    )
+                                    .child(
                                         div()
                                             .text_xs()
                                             .text_color(rgb(0x94a3b8))
-                                            .child(format!("fallback: {fallbacks_display}")),
-                                    )
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_1()
-                                .children(self.render_supervisor_provenance_controls(
+                                            .child(preset_note),
+                                    ),
+                            )
+                            .child(div().flex().flex_wrap().items_center().gap_1().children(
+                                self.render_supervisor_provenance_controls(
                                     surface,
                                     connected,
                                     &format!("model-pref-{idx}"),
-                                    SupervisorPolicyField::ModelPreference(Some(kind.clone())),
+                                    SupervisorPolicyField::ModelPreference(Some(kind_owned)),
                                     cx,
-                                ))
-                                .child(
-                                    Button::new(remove_id)
-                                        .label("Remove")
-                                        .ghost()
-                                        .xsmall()
-                                        .accessibility_label(format!(
-                                            "Remove model preference {kind}"
-                                        ))
-                                        .disabled(!connected || busy)
-                                        .on_click(cx.listener(move |view, _, _, cx| {
-                                            view.remove_supervisor_model_preference(
-                                                remove_kind.clone(),
-                                                cx,
-                                            );
-                                        })),
                                 ),
-                        ),
-                );
+                            )),
+                    );
+                }
             }
         }
 
@@ -1198,15 +1288,31 @@ impl LoomView {
                     .gap_0p5()
                     .child(
                         div()
-                            .id(format!("{prefix}-model-prefs-heading"))
-                            .test_support()
-                            .role(Role::Heading)
-                            .aria_level(3)
-                            .aria_label("Model preferences")
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xf3f4f6))
-                            .child("Model preferences"),
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id(format!("{prefix}-model-prefs-heading"))
+                                    .test_support()
+                                    .role(Role::Heading)
+                                    .aria_level(3)
+                                    .aria_label("Model preferences")
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xf3f4f6))
+                                    .child("Model preferences"),
+                            )
+                            .children(self.render_supervisor_provenance_controls(
+                                surface,
+                                connected,
+                                "model-prefs",
+                                SupervisorPolicyField::ModelPreference(None),
+                                cx,
+                            )),
                     )
                     .child(div().text_xs().text_color(rgb(0x8f98a6)).child(
                         "Map free-text task kinds (e.g. plan, build, review, cheap, or default) \

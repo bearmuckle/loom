@@ -45,4 +45,5 @@ pub use policy::{
 pub use prompts::{
     SUPERVISOR_MODEL_PREFERENCE_KIND, SUPERVISOR_RULES_FLOOR_PROMPT, SupervisorPrompt,
     SupervisorPromptKind, build_supervisor_prompt, resolve_supervisor_model,
+    resolve_supervisor_model_candidates,
 };

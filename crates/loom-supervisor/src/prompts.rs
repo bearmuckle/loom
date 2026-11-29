@@ -136,8 +136,59 @@ pub fn build_supervisor_prompt(
     SupervisorPrompt { system, user }
 }
 
+/// Resolves the ordered list of live candidate models (and optional thinking
+/// levels) the supervisor driver or bot-mode chat should try from
+/// `policy.model_preferences`.
+///
+/// Precedence:
+/// 1. `model_preferences["supervisor"]` (preferred model, then fallbacks)
+/// 2. `model_preferences["default"]` (preferred model, then fallbacks),
+///    skipping models already included from `"supervisor"`
+/// 3. If neither `"supervisor"` nor `"default"` matched any model in
+///    `available_models`, the first model in `available_models` (with
+///    `thinking: None`)
+pub fn resolve_supervisor_model_candidates(
+    policy: &SupervisorPolicy,
+    available_models: &[String],
+) -> Vec<(String, Option<ThinkingLevel>)> {
+    if available_models.is_empty() {
+        return Vec::new();
+    }
+    let normalized_available: Vec<String> = available_models
+        .iter()
+        .map(|raw| normalize_preference_model_id(raw).unwrap_or_else(|_| raw.trim().to_owned()))
+        .collect();
+    let available_set: BTreeSet<&str> = normalized_available.iter().map(String::as_str).collect();
+
+    let mut candidates = Vec::new();
+    let mut seen = BTreeSet::new();
+
+    for kind in [SUPERVISOR_MODEL_PREFERENCE_KIND, "default"] {
+        if let Some(pref) = policy.model_preferences.get(kind)
+            && let Ok(normalized_pref) = pref.normalized()
+        {
+            for candidate in normalized_pref.candidate_models() {
+                if available_set.contains(candidate) && seen.insert(candidate.to_owned()) {
+                    candidates.push((candidate.to_owned(), normalized_pref.thinking));
+                }
+            }
+        }
+    }
+
+    if !candidates.is_empty() {
+        return candidates;
+    }
+
+    normalized_available
+        .into_iter()
+        .next()
+        .map(|model| (model, None))
+        .into_iter()
+        .collect()
+}
+
 /// Resolves which live model (and optional thinking level) the supervisor driver
-/// or bot-mode chat should use from `policy.model_preferences`.
+/// or bot-mode chat should try first from `policy.model_preferences`.
 ///
 /// Precedence:
 /// 1. `model_preferences["supervisor"]` (preferred model, then fallbacks)
@@ -147,28 +198,7 @@ pub fn resolve_supervisor_model(
     policy: &SupervisorPolicy,
     available_models: &[String],
 ) -> Option<(String, Option<ThinkingLevel>)> {
-    if available_models.is_empty() {
-        return None;
-    }
-    let normalized_available: Vec<String> = available_models
-        .iter()
-        .map(|raw| normalize_preference_model_id(raw).unwrap_or_else(|_| raw.trim().to_owned()))
-        .collect();
-    let available_set: BTreeSet<&str> = normalized_available.iter().map(String::as_str).collect();
-
-    for kind in [SUPERVISOR_MODEL_PREFERENCE_KIND, "default"] {
-        if let Some(pref) = policy.model_preferences.get(kind)
-            && let Ok(normalized_pref) = pref.normalized()
-            && let Some(chosen) = normalized_pref
-                .candidate_models()
-                .find(|candidate| available_set.contains(candidate))
-        {
-            return Some((chosen.to_owned(), normalized_pref.thinking));
-        }
-    }
-
-    normalized_available
+    resolve_supervisor_model_candidates(policy, available_models)
         .into_iter()
         .next()
-        .map(|model| (model, None))
 }

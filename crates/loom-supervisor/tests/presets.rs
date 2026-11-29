@@ -10,7 +10,7 @@ use loom_supervisor::{
     SupervisorPromptKind, SupervisorScope, ThinkingLevel, UsageGuardPolicyOverrides,
     build_supervisor_prompt, compute_overrides_from_local, decide, default_engineering_lead_preset,
     diff_effective_into_overrides, effective_policy, provenance, resolve_supervisor_model,
-    rules_floor_allows_approval,
+    resolve_supervisor_model_candidates, rules_floor_allows_approval,
 };
 use serde_json::json;
 
@@ -411,4 +411,64 @@ fn resolve_supervisor_model_prefers_supervisor_then_default_then_first_available
     assert_eq!(field.to_string(), "model_preferences.supervisor");
     let ws_scope = SupervisorScope::Workspace(loom_core::WorkspaceId::new());
     assert!(ws_scope.to_string().starts_with("workspace:"));
+}
+
+#[test]
+fn resolve_supervisor_model_candidates_orders_supervisor_and_default_fallbacks_without_duplicates()
+{
+    let mut policy = SupervisorPolicy::default();
+    let available = vec![
+        "loom:model:v1:[\"openai\",\"gpt-5\"]".to_owned(),
+        "loom:model:v1:[\"anthropic\",\"claude-sonnet-4\"]".to_owned(),
+        "loom:model:v1:[\"deepseek\",\"deepseek-chat\"]".to_owned(),
+    ];
+
+    // No preferences -> single first available candidate.
+    assert_eq!(
+        resolve_supervisor_model_candidates(&policy, &available),
+        vec![("loom:model:v1:[\"openai\",\"gpt-5\"]".to_owned(), None)]
+    );
+
+    policy
+        .set_model_preference(
+            SUPERVISOR_MODEL_PREFERENCE_KIND,
+            ModelPreference {
+                model: "anthropic/claude-sonnet-4".to_owned(),
+                thinking: Some(ThinkingLevel::High),
+                fallbacks: vec![
+                    "openai/offline-model".to_owned(),
+                    "deepseek/deepseek-chat".to_owned(),
+                ],
+            },
+        )
+        .unwrap();
+    policy
+        .set_model_preference(
+            "default",
+            ModelPreference {
+                model: "deepseek/deepseek-chat".to_owned(),
+                thinking: Some(ThinkingLevel::Low),
+                fallbacks: vec!["openai/gpt-5".to_owned()],
+            },
+        )
+        .unwrap();
+
+    // Supervisor primary + available fallbacks come first, then non-duplicate default candidates.
+    assert_eq!(
+        resolve_supervisor_model_candidates(&policy, &available),
+        vec![
+            (
+                "loom:model:v1:[\"anthropic\",\"claude-sonnet-4\"]".to_owned(),
+                Some(ThinkingLevel::High)
+            ),
+            (
+                "loom:model:v1:[\"deepseek\",\"deepseek-chat\"]".to_owned(),
+                Some(ThinkingLevel::High)
+            ),
+            (
+                "loom:model:v1:[\"openai\",\"gpt-5\"]".to_owned(),
+                Some(ThinkingLevel::Low)
+            ),
+        ]
+    );
 }

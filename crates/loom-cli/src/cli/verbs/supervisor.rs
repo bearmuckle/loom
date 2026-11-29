@@ -2,7 +2,7 @@
 //! `supervisor policy get|set|allow-tool|deny-tool|allow-command|remove-command|set-model|unset-model|apply-preset|detach-preset|set-override|clear-override`,
 //! `supervisor decisions`, and `supervisor resolve`.
 
-use std::io::Write;
+use std::{collections::BTreeSet, io::Write};
 
 use loom_core::{LoomError, RequestId, SupervisorPresetId, SupervisorProposalId, Timestamp};
 use loom_protocol::{
@@ -952,34 +952,55 @@ fn emit_policy_knobs(
             tag(|p| p.usage_guard.warn_at_pct)
         ),
     )?;
-    if policy.model_preferences.is_empty() {
+    let mut kinds: BTreeSet<&str> = policy
+        .model_preferences
+        .keys()
+        .map(String::as_str)
+        .collect();
+    if linked && let Some(p) = provenance {
+        for (kind, prov) in &p.model_preferences {
+            if *prov == FieldProvenance::Override && !policy.model_preferences.contains_key(kind) {
+                kinds.insert(kind.as_str());
+            }
+        }
+    }
+    if kinds.is_empty() {
         emit(out, "model_preferences none\n")?;
     } else {
-        for (kind, pref) in &policy.model_preferences {
-            let mut line = format!(
-                "model_preferences.{} model={}",
-                escape(kind),
-                escape(&format_preference_model_id(&pref.model))
-            );
-            if let Some(thinking) = pref.thinking {
-                line.push_str(&format!(" thinking={thinking}"));
+        for kind in kinds {
+            if let Some(pref) = policy.model_preferences.get(kind) {
+                let mut line = format!(
+                    "model_preferences.{} model={}",
+                    escape(kind),
+                    escape(&format_preference_model_id(&pref.model))
+                );
+                if let Some(thinking) = pref.thinking {
+                    line.push_str(&format!(" thinking={thinking}"));
+                }
+                if !pref.fallbacks.is_empty() {
+                    let fallbacks = pref
+                        .fallbacks
+                        .iter()
+                        .map(|item| escape(&format_preference_model_id(item)))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    line.push_str(&format!(" fallbacks={fallbacks}"));
+                }
+                if let Some(p) = provenance
+                    && let Some(kind_prov) = p.model_preferences.get(kind)
+                {
+                    line.push_str(provenance_suffix(linked, *kind_prov));
+                }
+                line.push('\n');
+                emit(out, &line)?;
+            } else {
+                let line = format!(
+                    "model_preferences.{} removed{}\n",
+                    escape(kind),
+                    provenance_suffix(linked, FieldProvenance::Override),
+                );
+                emit(out, &line)?;
             }
-            if !pref.fallbacks.is_empty() {
-                let fallbacks = pref
-                    .fallbacks
-                    .iter()
-                    .map(|item| escape(&format_preference_model_id(item)))
-                    .collect::<Vec<_>>()
-                    .join(",");
-                line.push_str(&format!(" fallbacks={fallbacks}"));
-            }
-            if let Some(p) = provenance
-                && let Some(kind_prov) = p.model_preferences.get(kind)
-            {
-                line.push_str(provenance_suffix(linked, *kind_prov));
-            }
-            line.push('\n');
-            emit(out, &line)?;
         }
     }
     Ok(())

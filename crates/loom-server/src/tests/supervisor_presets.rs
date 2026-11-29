@@ -14,13 +14,13 @@ use loom_core::{
 };
 use loom_model::{AgentRunState, ModelCapabilities, ModelDescriptor, ModelId, ProviderId};
 use loom_protocol::{
-    AfkPolicyOverrides, ClientRequest, ENGINEERING_LEAD_PRESET_ID, ENGINEERING_LEAD_PRESET_NAME,
-    EventsRequest, EventsResponse, FieldProvenance, ModelPreference, QuestionStrategy, RunRequest,
-    RunResponse, SUPERVISOR_MODEL_PREFERENCE_KIND, SUPERVISOR_RULES_FLOOR_PROMPT, ServerResponse,
-    SessionRequest, SessionResponse, SupervisorAction, SupervisorDecisionOutcome,
-    SupervisorDecisionRecord, SupervisorPolicy, SupervisorPolicyField, SupervisorPolicyOverrides,
-    SupervisorRequest, SupervisorResponse, SupervisorScope, WorkspaceEvent, WorkspaceFeedEvent,
-    WorkspaceRequest, WorkspaceResponse,
+    AccessRequest, AfkPolicyOverrides, ClientRequest, ENGINEERING_LEAD_PRESET_ID,
+    ENGINEERING_LEAD_PRESET_NAME, EventsRequest, EventsResponse, FieldProvenance, ModelPreference,
+    QuestionStrategy, RunRequest, RunResponse, SUPERVISOR_MODEL_PREFERENCE_KIND,
+    SUPERVISOR_RULES_FLOOR_PROMPT, ServerResponse, SessionRequest, SessionResponse,
+    SupervisorAction, SupervisorDecisionOutcome, SupervisorDecisionRecord, SupervisorPolicy,
+    SupervisorPolicyField, SupervisorPolicyOverrides, SupervisorRequest, SupervisorResponse,
+    SupervisorScope, WorkspaceEvent, WorkspaceFeedEvent, WorkspaceRequest, WorkspaceResponse,
 };
 use loom_providers::{ProviderConfig, ProviderRegistry};
 
@@ -701,7 +701,9 @@ fn live_link_apply_override_provenance_live_preset_update_reset_and_detach() {
 
 #[test]
 fn preset_and_override_authorization_enforces_operator_bot_and_project_roles() {
-    let backend = InProcessBackend::new();
+    let providers = ProviderRegistry::new();
+    providers.register(ProviderConfig::deterministic()).unwrap();
+    let backend = InProcessBackend::with_provider_registry(providers);
     let operator = backend.connect();
     negotiate(&operator);
 
@@ -713,18 +715,48 @@ fn preset_and_override_authorization_enforces_operator_bot_and_project_roles() {
         id: ParticipantId::new(),
         display_name: "Participant".to_owned(),
     };
+    let observer = ParticipantIdentity {
+        id: ParticipantId::new(),
+        display_name: "Observer".to_owned(),
+    };
     backend
-        .register_participants(&[owner.clone(), participant.clone()])
+        .register_participants(&[owner.clone(), participant.clone(), observer.clone()])
         .unwrap();
 
     let tokens = AuthTokenStore::new();
     let owner_conn = person_connection(&backend, &tokens, &owner);
     let participant_conn = person_connection(&backend, &tokens, &participant);
+    let observer_conn = person_connection(&backend, &tokens, &observer);
     let (ws_id, session_id) = create_workspace_and_session(&owner_conn, "authz-scope");
     backend
         .access
         .grant(session_id, participant.id, Some(owner.id))
         .unwrap();
+    backend
+        .access
+        .grant(session_id, observer.id, Some(owner.id))
+        .unwrap();
+    send(
+        &owner_conn,
+        ClientRequest::Access(AccessRequest::SetSessionRole {
+            session_id,
+            participant_id: observer.id,
+            role: loom_core::SessionRole::Observer,
+        }),
+    )
+    .unwrap();
+    let read_only_issued = tokens
+        .issue(AuthorizationScope {
+            capabilities: Some(CapabilitySet::new([
+                Capability::JsonProtocol,
+                Capability::ReadSupervisorDecisions,
+            ])),
+            ..AuthorizationScope::all()
+        })
+        .unwrap();
+    let read_only_conn =
+        backend.connect_authenticated(tokens.authenticate(&read_only_issued.token).unwrap());
+    negotiate(&read_only_conn);
     let project_id = ProjectId::from_uuid(*session_id.as_uuid());
     let ws_scope = SupervisorScope::Workspace(ws_id);
     let proj_scope = SupervisorScope::Project(project_id);
@@ -772,6 +804,10 @@ fn preset_and_override_authorization_enforces_operator_bot_and_project_roles() {
         },
         SupervisorRequest::Chat {
             scope: ws_scope,
+            message: "hi".to_owned(),
+        },
+        SupervisorRequest::Chat {
+            scope: proj_scope,
             message: "hi".to_owned(),
         },
     ] {
@@ -846,9 +882,44 @@ fn preset_and_override_authorization_enforces_operator_bot_and_project_roles() {
     };
     assert!(!reply.is_empty());
 
-    // Non-owner participant can read project policy, but cannot apply, override, or detach.
+    // Operator can chat on both workspace and project scopes.
+    for op_scope in [ws_scope, proj_scope] {
+        let SupervisorResponse::ChatReply { reply, .. } = sup(
+            &operator,
+            SupervisorRequest::Chat {
+                scope: op_scope,
+                message: "Operator status?".to_owned(),
+            },
+        )
+        .unwrap() else {
+            panic!("expected ChatReply for operator");
+        };
+        assert!(!reply.is_empty());
+    }
+
+    // Non-operator project owner cannot chat on workspace scope.
+    assert_eq!(
+        sup(
+            &owner_conn,
+            SupervisorRequest::Chat {
+                scope: ws_scope,
+                message: "Workspace status?".to_owned(),
+            },
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::AuthorizationDenied
+    );
+
+    // Non-owner participant and project observer can read project policy,
+    // but cannot apply, override, detach, or chat.
     sup(
         &participant_conn,
+        SupervisorRequest::GetPolicy { scope: proj_scope },
+    )
+    .unwrap();
+    sup(
+        &observer_conn,
         SupervisorRequest::GetPolicy { scope: proj_scope },
     )
     .unwrap();
@@ -861,7 +932,7 @@ fn preset_and_override_authorization_enforces_operator_bot_and_project_roles() {
         SupervisorRequest::SetOverride {
             scope: proj_scope,
             expected_version: 2,
-            overrides: Box::new(ov),
+            overrides: Box::new(ov.clone()),
         },
         SupervisorRequest::ClearOverride {
             scope: proj_scope,
@@ -872,10 +943,54 @@ fn preset_and_override_authorization_enforces_operator_bot_and_project_roles() {
             scope: proj_scope,
             expected_version: 2,
         },
+        SupervisorRequest::Chat {
+            scope: proj_scope,
+            message: "Participant chat?".to_owned(),
+        },
+        SupervisorRequest::Chat {
+            scope: ws_scope,
+            message: "Workspace chat?".to_owned(),
+        },
     ] {
         assert_eq!(
-            sup(&participant_conn, denied_proj).unwrap_err().code,
+            sup(&participant_conn, denied_proj.clone())
+                .unwrap_err()
+                .code,
             ErrorCode::AuthorizationDenied
+        );
+        assert_eq!(
+            sup(&observer_conn, denied_proj).unwrap_err().code,
+            ErrorCode::AuthorizationDenied
+        );
+    }
+
+    // A read-only token (ReadSupervisorDecisions only, no ConfigureSupervisor) can read
+    // policies/presets but cannot trigger live model completions via Chat.
+    sup(
+        &read_only_conn,
+        SupervisorRequest::GetPolicy { scope: ws_scope },
+    )
+    .unwrap();
+    sup(
+        &read_only_conn,
+        SupervisorRequest::GetPolicy { scope: proj_scope },
+    )
+    .unwrap();
+    for scope in [ws_scope, proj_scope] {
+        let err = sup(
+            &read_only_conn,
+            SupervisorRequest::Chat {
+                scope,
+                message: "Read-only token chat?".to_owned(),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err.code,
+                ErrorCode::AuthorizationDenied | ErrorCode::CapabilityDenied
+            ),
+            "unexpected error for read-only token chat on {scope}: {err:?}"
         );
     }
 
@@ -1189,4 +1304,441 @@ fn rules_floor_and_model_assisted_afk_answer_and_bot_chat_with_fallback() {
         matches!(&d.action, SupervisorAction::Reject { .. })
             && matches!(d.outcome, SupervisorDecisionOutcome::Applied)
     }));
+}
+
+fn register_scripted_provider(
+    registry: &ProviderRegistry,
+    provider_name: &str,
+    endpoint: &str,
+    model_name: &str,
+    display: &str,
+) {
+    let provider_id = ProviderId::new(provider_name);
+    let descriptor = ModelDescriptor {
+        id: ModelId::new(model_name),
+        provider: provider_id.clone(),
+        display_name: display.to_owned(),
+        context_window: Some(16_384),
+        max_input_tokens: None,
+        max_output_tokens: None,
+        capabilities: ModelCapabilities {
+            streaming: false,
+            tool_calling: true,
+            vision: false,
+            json_mode: false,
+        },
+    };
+    registry
+        .register(ProviderConfig::openai_compatible(
+            provider_id,
+            display,
+            endpoint,
+            descriptor,
+            None,
+        ))
+        .unwrap();
+}
+
+#[test]
+fn supervisor_model_excludes_deterministic_demo_provider() {
+    use loom_protocol::{
+        SupervisorPromptKind, build_supervisor_prompt, format_preference_model_id,
+    };
+
+    // 1) Registry containing only the deterministic demo provider must fall back to rules,
+    //    even with the seeded Engineering lead preset or an explicit deterministic preference.
+    let det_only = ProviderRegistry::new();
+    det_only.register(ProviderConfig::deterministic()).unwrap();
+    let det_backend = InProcessBackend::with_provider_registry(det_only);
+    let det_conn = det_backend.connect();
+    negotiate(&det_conn);
+    let (det_ws, _) = create_workspace_and_session(&det_conn, "det-only");
+    let det_scope = SupervisorScope::Workspace(det_ws);
+    sup(
+        &det_conn,
+        SupervisorRequest::ApplyPreset {
+            scope: det_scope,
+            expected_version: 0,
+            preset_id: ENGINEERING_LEAD_PRESET_ID,
+        },
+    )
+    .unwrap();
+    let SupervisorResponse::ChatReply {
+        reply,
+        model_id,
+        used_fallback,
+        fallback_reason,
+        ..
+    } = sup(
+        &det_conn,
+        SupervisorRequest::Chat {
+            scope: det_scope,
+            message: "What is our status?".to_owned(),
+        },
+    )
+    .unwrap()
+    else {
+        panic!("expected ChatReply");
+    };
+    assert!(used_fallback, "deterministic/demo must not answer chat");
+    assert!(model_id.is_none());
+    assert!(
+        fallback_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("no live chat models")),
+        "unexpected fallback_reason: {fallback_reason:?}"
+    );
+    assert!(reply.contains("Rules-only status for"));
+    assert!(!reply.contains("I'll inspect the workspace"));
+
+    // Even an explicit preference naming deterministic/demo is excluded.
+    let mut explicit_det_policy = SupervisorPolicy::default();
+    explicit_det_policy
+        .set_model_preference(
+            SUPERVISOR_MODEL_PREFERENCE_KIND,
+            ModelPreference {
+                model: "deterministic/demo".to_owned(),
+                thinking: None,
+                fallbacks: Vec::new(),
+            },
+        )
+        .unwrap();
+    let prompt = build_supervisor_prompt(
+        &explicit_det_policy,
+        SupervisorPromptKind::AfkAnswer {
+            question: "Proceed?",
+            session_name: None,
+        },
+    );
+    let err = crate::supervisor_model::complete_supervisor_prompt(
+        &det_backend.provider_registry(),
+        &explicit_det_policy,
+        &prompt,
+        Duration::from_millis(200),
+    )
+    .unwrap_err();
+    assert!(err.contains("no live chat models"), "unexpected err: {err}");
+
+    // 2) Full ProviderRegistry::demo() (build_demo registers deterministic first) must never
+    //    select deterministic/demo when Engineering lead (empty model_preferences) is active.
+    let demo_registry = ProviderRegistry::demo();
+    let demo_policy = loom_protocol::default_engineering_lead_preset(Timestamp::now()).bundle;
+    let demo_prompt = build_supervisor_prompt(
+        &demo_policy,
+        SupervisorPromptKind::BotMode {
+            user_message: "Status?",
+            context_summary: "Scope: workspace:demo",
+        },
+    );
+    match crate::supervisor_model::complete_supervisor_prompt(
+        &demo_registry,
+        &demo_policy,
+        &demo_prompt,
+        Duration::from_millis(500),
+    ) {
+        Ok(reply) => {
+            assert_ne!(
+                format_preference_model_id(&reply.model_id),
+                "deterministic/demo",
+                "build_demo must never pick deterministic/demo"
+            );
+            assert!(!reply.text.contains("I'll inspect the workspace"));
+        }
+        Err(reason) => {
+            assert!(
+                !reason.contains("deterministic/demo"),
+                "build_demo should not even attempt deterministic/demo: {reason}"
+            );
+        }
+    }
+
+    // 3) Registry with deterministic registered FIRST and a live provider registered AFTER it:
+    //    applying Engineering lead (empty model_preferences) skips deterministic/demo and uses
+    //    the real live provider.
+    let live_endpoint = std::sync::Mutex::new(ScriptedOpenAiEndpoint::start());
+    let mixed = ProviderRegistry::new();
+    mixed.register(ProviderConfig::deterministic()).unwrap();
+    {
+        let ep = live_endpoint.lock().unwrap();
+        register_scripted_provider(
+            &mixed,
+            "scripted-live",
+            &ep.endpoint,
+            "live-model",
+            "Scripted Live",
+        );
+    }
+    let mixed_backend = InProcessBackend::with_provider_registry(mixed);
+    let mixed_conn = mixed_backend.connect();
+    negotiate(&mixed_conn);
+    let (mixed_ws, _) = create_workspace_and_session(&mixed_conn, "mixed-live");
+    let mixed_scope = SupervisorScope::Workspace(mixed_ws);
+    sup(
+        &mixed_conn,
+        SupervisorRequest::ApplyPreset {
+            scope: mixed_scope,
+            expected_version: 0,
+            preset_id: ENGINEERING_LEAD_PRESET_ID,
+        },
+    )
+    .unwrap();
+    let chat_res = std::thread::scope(|s| {
+        let responder = s.spawn(|| {
+            let ep = live_endpoint.lock().unwrap();
+            let req = ep.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(req.request["model"], "live-model");
+            ep.respond_with_text(req, "Live supervisor model ready.");
+        });
+        let res = sup(
+            &mixed_conn,
+            SupervisorRequest::Chat {
+                scope: mixed_scope,
+                message: "Ready?".to_owned(),
+            },
+        )
+        .unwrap();
+        responder.join().unwrap();
+        res
+    });
+    let SupervisorResponse::ChatReply {
+        reply,
+        model_id,
+        used_fallback,
+        fallback_reason,
+        ..
+    } = chat_res
+    else {
+        panic!("expected ChatReply");
+    };
+    assert!(!used_fallback);
+    assert!(fallback_reason.is_none());
+    assert_eq!(
+        model_id.as_deref().map(format_preference_model_id),
+        Some("scripted-live/live-model".to_owned())
+    );
+    assert_eq!(reply, "Live supervisor model ready.");
+}
+
+#[test]
+fn supervisor_model_tries_configured_fallbacks_before_rules_fallback() {
+    use loom_protocol::format_preference_model_id;
+
+    let primary_ep = std::sync::Mutex::new(ScriptedOpenAiEndpoint::start());
+    let fallback_ep = std::sync::Mutex::new(ScriptedOpenAiEndpoint::start());
+    let default_ep = std::sync::Mutex::new(ScriptedOpenAiEndpoint::start());
+
+    let providers = ProviderRegistry::new();
+    providers.register(ProviderConfig::deterministic()).unwrap();
+    {
+        let p = primary_ep.lock().unwrap();
+        register_scripted_provider(
+            &providers,
+            "sup-primary",
+            &p.endpoint,
+            "primary-model",
+            "Primary Supervisor",
+        );
+        let f = fallback_ep.lock().unwrap();
+        register_scripted_provider(
+            &providers,
+            "sup-fallback",
+            &f.endpoint,
+            "fallback-model",
+            "Fallback Supervisor",
+        );
+        let d = default_ep.lock().unwrap();
+        register_scripted_provider(
+            &providers,
+            "sup-default",
+            &d.endpoint,
+            "default-model",
+            "Default Supervisor",
+        );
+    }
+
+    let backend = InProcessBackend::with_provider_registry(providers);
+    let conn = backend.connect();
+    negotiate(&conn);
+    let (ws_id, _) = create_workspace_and_session(&conn, "fallback-chain");
+    let scope = SupervisorScope::Workspace(ws_id);
+
+    let mut policy = SupervisorPolicy {
+        instructions: "Answer concisely.".to_owned(),
+        ..Default::default()
+    };
+    policy
+        .set_model_preference(
+            SUPERVISOR_MODEL_PREFERENCE_KIND,
+            ModelPreference {
+                model: "sup-primary/primary-model".to_owned(),
+                thinking: Some(ThinkingLevel::High),
+                fallbacks: vec![
+                    "deterministic/demo".to_owned(),
+                    "sup-fallback/fallback-model".to_owned(),
+                ],
+            },
+        )
+        .unwrap();
+    policy
+        .set_model_preference(
+            "default",
+            ModelPreference {
+                model: "sup-default/default-model".to_owned(),
+                thinking: Some(ThinkingLevel::Low),
+                fallbacks: Vec::new(),
+            },
+        )
+        .unwrap();
+    sup(
+        &conn,
+        SupervisorRequest::SetPolicy {
+            scope,
+            expected_version: 0,
+            policy,
+        },
+    )
+    .unwrap();
+
+    // 1) Primary fails at runtime -> deterministic fallback is ignored -> configured fallback succeeds.
+    let res1 = std::thread::scope(|s| {
+        let primary_worker = s.spawn(|| {
+            let ep = primary_ep.lock().unwrap();
+            let req = ep.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            ep.respond_with_failure(req, 401, "primary auth failed");
+        });
+        let fallback_worker = s.spawn(|| {
+            let ep = fallback_ep.lock().unwrap();
+            let req = ep.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(req.request["model"], "fallback-model");
+            ep.respond_with_text(req, "Handled by configured fallback.");
+        });
+        let res = sup(
+            &conn,
+            SupervisorRequest::Chat {
+                scope,
+                message: "Try fallback".to_owned(),
+            },
+        )
+        .unwrap();
+        primary_worker.join().unwrap();
+        fallback_worker.join().unwrap();
+        res
+    });
+    let SupervisorResponse::ChatReply {
+        reply,
+        model_id,
+        used_fallback,
+        fallback_reason,
+        ..
+    } = res1
+    else {
+        panic!("expected ChatReply");
+    };
+    assert!(!used_fallback);
+    assert!(fallback_reason.is_none());
+    assert_eq!(
+        model_id.as_deref().map(format_preference_model_id),
+        Some("sup-fallback/fallback-model".to_owned())
+    );
+    assert_eq!(reply, "Handled by configured fallback.");
+
+    // 2) Primary and supervisor fallback both fail -> default preference candidate succeeds.
+    let res2 = std::thread::scope(|s| {
+        let primary_worker = s.spawn(|| {
+            let ep = primary_ep.lock().unwrap();
+            let req = ep.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            ep.respond_with_failure(req, 400, "primary rejected");
+        });
+        let fallback_worker = s.spawn(|| {
+            let ep = fallback_ep.lock().unwrap();
+            let req = ep.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            ep.respond_with_failure(req, 400, "fallback rejected");
+        });
+        let default_worker = s.spawn(|| {
+            let ep = default_ep.lock().unwrap();
+            let req = ep.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(req.request["model"], "default-model");
+            ep.respond_with_text(req, "Handled by default preference.");
+        });
+        let res = sup(
+            &conn,
+            SupervisorRequest::Chat {
+                scope,
+                message: "Try default candidate".to_owned(),
+            },
+        )
+        .unwrap();
+        primary_worker.join().unwrap();
+        fallback_worker.join().unwrap();
+        default_worker.join().unwrap();
+        res
+    });
+    let SupervisorResponse::ChatReply {
+        reply,
+        model_id,
+        used_fallback,
+        fallback_reason,
+        ..
+    } = res2
+    else {
+        panic!("expected ChatReply");
+    };
+    assert!(!used_fallback);
+    assert!(fallback_reason.is_none());
+    assert_eq!(
+        model_id.as_deref().map(format_preference_model_id),
+        Some("sup-default/default-model".to_owned())
+    );
+    assert_eq!(reply, "Handled by default preference.");
+
+    // 3) All candidates fail -> rules-only fallback is used and reported honestly.
+    let res3 = std::thread::scope(|s| {
+        let primary_worker = s.spawn(|| {
+            let ep = primary_ep.lock().unwrap();
+            let req = ep.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            ep.respond_with_failure(req, 400, "primary failure");
+        });
+        let fallback_worker = s.spawn(|| {
+            let ep = fallback_ep.lock().unwrap();
+            let req = ep.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            ep.respond_with_failure(req, 400, "fallback failure");
+        });
+        let default_worker = s.spawn(|| {
+            let ep = default_ep.lock().unwrap();
+            let req = ep.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            ep.respond_with_failure(req, 400, "default failure");
+        });
+        let res = sup(
+            &conn,
+            SupervisorRequest::Chat {
+                scope,
+                message: "All fail".to_owned(),
+            },
+        )
+        .unwrap();
+        primary_worker.join().unwrap();
+        fallback_worker.join().unwrap();
+        default_worker.join().unwrap();
+        res
+    });
+    let SupervisorResponse::ChatReply {
+        reply,
+        model_id,
+        used_fallback,
+        fallback_reason,
+        ..
+    } = res3
+    else {
+        panic!("expected ChatReply");
+    };
+    assert!(used_fallback);
+    assert!(model_id.is_none());
+    let reason = fallback_reason.expect("fallback_reason should be reported");
+    assert!(
+        reason.contains("sup-primary")
+            && reason.contains("sup-fallback")
+            && reason.contains("sup-default"),
+        "fallback_reason should summarize all failed candidates: {reason}"
+    );
+    assert!(reply.contains("Rules-only status for"));
 }
