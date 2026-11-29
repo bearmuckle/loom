@@ -139,6 +139,19 @@ impl Default for HttpLimits {
 pub struct AppState {
     pub config: Config,
     pub limits: HttpLimits,
+    /// The MCP sessions that follow worker sessions, and the watchers and
+    /// server-to-client streams behind them.
+    pub hub: Arc<crate::notify::Hub>,
+}
+
+impl AppState {
+    pub fn new(config: Config) -> Self {
+        Self {
+            config,
+            limits: HttpLimits::default(),
+            hub: Arc::new(crate::notify::Hub::new()),
+        }
+    }
 }
 
 /// Validates that a non-loopback bind is only served with TLS or an explicit

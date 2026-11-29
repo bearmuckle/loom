@@ -5,7 +5,7 @@
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use loom_cli::cli::{resolve_connect_from_env, resolve_token_file_from_env};
-use loom_mcp::{AppState, Config, HttpLimits, Secret, TlsConfig, config::read_token};
+use loom_mcp::{AppState, Config, Secret, TlsConfig, config::read_token};
 
 /// The bind address used when `--bind` is not supplied.
 const DEFAULT_BIND: &str = "127.0.0.1:8766";
@@ -223,10 +223,7 @@ fn run(arguments: impl IntoIterator<Item = String>) -> Result<(), String> {
             .enable_all()
             .build()
             .map_err(|error| format!("could not start the async runtime: {error}"))?;
-        let state = Arc::new(AppState {
-            config,
-            limits: HttpLimits::default(),
-        });
+        let state = Arc::new(AppState::new(config));
         log::info!(
             "loom-mcp serving stdio for worker {}{}",
             connect,
@@ -303,10 +300,12 @@ fn help_text() -> String {
      \x20 --allowed-host <host>   also accept this hostname in Host/Origin headers;\n\
      \x20                        repeatable, and the bind address plus localhost are\n\
      \x20                        always accepted\n\
-     \x20 --read-only             expose only the read tools (ls, status, models,\n\
+     \x20 --read-only             expose only the read tools (ls, status, doctor,\n\
+     \x20                        wait, result, project tree and worktrees, models,\n\
      \x20                        providers, and the log resources)\n\
-     \x20 --allow-mutating-tools  opt in to the mutating tools (run, send, approve,\n\
-     \x20                        deny, archive); off by default\n\
+     \x20 --allow-mutating-tools  opt in to the mutating tools (run, sub-project\n\
+     \x20                        creation, send, approve, deny, archive, and the\n\
+     \x20                        copilot login); off by default\n\
      \x20 --stdio                 serve newline-delimited JSON-RPC on stdio instead of\n\
      \x20                        HTTP\n\
      \x20 -h, --help              print this help and exit\n\

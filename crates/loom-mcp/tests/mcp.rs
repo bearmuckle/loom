@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use loom_core::{Capability, CapabilitySet};
-use loom_mcp::{AppState, Config, HttpLimits, Secret, http, resources, runner, tools};
+use loom_mcp::{AppState, Config, Secret, http, resources, runner, tools};
 use loom_protocol::{
     CURRENT_PROTOCOL_VERSION, ClientRequest, ControlRequest, ControlResponse, RequestEnvelope,
     ServerResponse, SessionResponse, WorkspaceRequest, WorkspaceResponse,
@@ -171,10 +171,7 @@ async fn status_ls_and_events_resources_read_session_state() {
     assert_eq!(status.exit_code, 0, "{}", status.stderr);
     assert!(status.stdout.contains("idle"), "{}", status.stdout);
 
-    let state = AppState {
-        config,
-        limits: HttpLimits::default(),
-    };
+    let state = AppState::new(config);
     let read = resources::read_resource(
         &state,
         &json!({ "uri": format!("loom://sessions/{}/events", session.id) }),
@@ -195,10 +192,7 @@ async fn status_ls_and_events_resources_read_session_state() {
 #[tokio::test(flavor = "multi_thread")]
 async fn read_only_mode_rejects_mutating_tools() {
     let worker = spawn_worker().await;
-    let state = AppState {
-        config: config(&worker.url, &worker.token, true),
-        limits: HttpLimits::default(),
-    };
+    let state = AppState::new(config(&worker.url, &worker.token, true));
 
     let blocked = tools::call_tool(
         &state,
@@ -213,12 +207,16 @@ async fn read_only_mode_rejects_mutating_tools() {
         "approve",
         "deny",
         "archive",
+        "project_create_sub_project",
         "copilot_login_start",
         "copilot_login_status",
     ] {
         let arguments = match name {
             "archive" => json!({ "session": "s1" }),
             "send" => json!({ "run": "r1", "text": "x" }),
+            "project_create_sub_project" => {
+                json!({ "workspace": "w1", "project": "s1", "task": "x" })
+            }
             "copilot_login_start" => json!({ "provider": "github-copilot", "no_wait": true }),
             "copilot_login_status" => json!({ "login_id": "login-1" }),
             _ => json!({ "run": "r1", "tool_call": "t1" }),
@@ -288,7 +286,7 @@ async fn streamable_http_endpoint_authenticates_and_serves_tools() {
     assert_eq!(list.status(), 200);
     let list_body: Value = list.json().await.unwrap();
     let listed_tools = list_body["result"]["tools"].as_array().unwrap();
-    assert_eq!(listed_tools.len(), 11);
+    assert_eq!(listed_tools.len(), 17);
     for mutating_name in ["copilot_login_start", "copilot_login_status"] {
         let tool = listed_tools
             .iter()
@@ -451,20 +449,14 @@ async fn mutating_tools_are_opt_in_and_archive_runs_end_to_end() {
 
     // Calling one is invalid params until the operator opts in.
     let blocked = tools::call_tool(
-        &AppState {
-            config: config.clone(),
-            limits: HttpLimits::default(),
-        },
+        &AppState::new(config.clone()),
         &json!({ "name": "archive", "arguments": { "session": session.id.to_string() } }),
     )
     .await;
     assert!(blocked.is_err());
 
     config.allow_mutating = true;
-    let state = AppState {
-        config,
-        limits: HttpLimits::default(),
-    };
+    let state = AppState::new(config);
     let archived = tools::call_tool(
         &state,
         &json!({ "name": "archive", "arguments": { "session": session.id.to_string() } }),
@@ -477,6 +469,484 @@ async fn mutating_tools_are_opt_in_and_archive_runs_end_to_end() {
     running.shutdown();
     let _ = running.task.await;
     worker.server.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_later_verbs_run_against_a_real_worker() {
+    let worker = spawn_worker().await;
+    let connection = worker._backend.connect();
+    negotiate(&connection);
+    let workspace = create_workspace(&connection, "later-verbs workspace");
+    let session = create_session(&connection, workspace.id, "later-verbs session");
+    let state = AppState::new(config(&worker.url, &worker.token, false));
+    let session_id = session.id.to_string();
+
+    // `doctor` reports the negotiated connection and its participant.
+    let doctor = tools::call_tool(&state, &json!({ "name": "doctor", "arguments": {} }))
+        .await
+        .expect("doctor runs");
+    assert_eq!(doctor["structuredContent"]["exit_code"], 0, "{doctor}");
+    assert!(
+        doctor["structuredContent"]["output"]
+            .as_str()
+            .unwrap()
+            .contains("participant"),
+        "{doctor}"
+    );
+    assert!(!doctor.to_string().contains(&worker.token), "token leaked");
+
+    // `result` reports the session's checkouts, of which a fresh one has none.
+    let result = tools::call_tool(
+        &state,
+        &json!({ "name": "result", "arguments": { "session": session_id } }),
+    )
+    .await
+    .expect("result runs");
+    assert_eq!(result["structuredContent"]["exit_code"], 0, "{result}");
+
+    // The project reads work from any member, and a plain session is a project
+    // root of its own.
+    let tree = tools::call_tool(
+        &state,
+        &json!({ "name": "project_tree", "arguments": { "session": session_id } }),
+    )
+    .await
+    .expect("project tree runs");
+    assert_eq!(tree["structuredContent"]["exit_code"], 0, "{tree}");
+    assert!(
+        tree["structuredContent"]["output"]
+            .as_str()
+            .unwrap()
+            .contains(&session_id),
+        "{tree}"
+    );
+
+    let worktrees = tools::call_tool(
+        &state,
+        &json!({ "name": "project_worktrees", "arguments": { "session": session_id } }),
+    )
+    .await
+    .expect("project worktrees runs");
+    assert_eq!(
+        worktrees["structuredContent"]["exit_code"], 0,
+        "{worktrees}"
+    );
+
+    // A session with nothing running is a bounded wait that reports the deadline
+    // instead of holding the caller.
+    let wait = tools::call_tool(
+        &state,
+        &json!({ "name": "wait", "arguments": { "session": session_id, "timeout": 1 } }),
+    )
+    .await
+    .expect("wait runs");
+    assert_eq!(wait["structuredContent"]["exit_code"], 4, "{wait}");
+    assert_eq!(
+        wait["structuredContent"]["error"]["code"], "deadline_exceeded",
+        "{wait}"
+    );
+
+    worker.server.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sub_project_creation_is_mutating_and_reaches_the_worker() {
+    let worker = spawn_worker().await;
+    let connection = worker._backend.connect();
+    negotiate(&connection);
+    let workspace = create_workspace(&connection, "sub project workspace");
+    let project = create_session(&connection, workspace.id, "sub project root");
+    let unknown = "99999999-9999-4999-8999-999999999999";
+    let arguments = json!({
+        "workspace": workspace.id.to_string(),
+        "project": project.id.to_string(),
+        "task": "delegate the review",
+    });
+
+    // Off by default, and still off in read-only mode.
+    for config in [
+        config(&worker.url, &worker.token, false),
+        config(&worker.url, &worker.token, true),
+    ] {
+        let refused = tools::call_tool(
+            &AppState::new(config),
+            &json!({ "name": "project_create_sub_project", "arguments": arguments }),
+        )
+        .await;
+        assert!(refused.is_err(), "the tool must stay opt-in");
+    }
+
+    let mut enabled = config(&worker.url, &worker.token, false);
+    enabled.allow_mutating = true;
+    let state = AppState::new(enabled);
+
+    // A project id the worker does not know is the worker's own refusal, which
+    // proves the tool maps onto `run --project` instead of a usage error.
+    let refused = tools::call_tool(
+        &state,
+        &json!({ "name": "project_create_sub_project", "arguments": {
+            "workspace": workspace.id.to_string(),
+            "project": unknown,
+            "task": "delegate the review",
+        } }),
+    )
+    .await
+    .expect("the tool runs and the worker refuses");
+    assert_eq!(refused["structuredContent"]["exit_code"], 5, "{refused}");
+    assert_eq!(
+        refused["structuredContent"]["error"]["code"], "not_found",
+        "{refused}"
+    );
+    assert!(!refused.to_string().contains(&worker.token), "token leaked");
+
+    worker.server.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_followed_session_notifies_its_block_and_terminal_state() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::{
+        Router,
+        extract::{
+            State,
+            ws::{Message, WebSocket, WebSocketUpgrade},
+        },
+        response::IntoResponse,
+        routing::get,
+    };
+    use futures_util::StreamExt;
+    use loom_protocol::{
+        AgentSessionSnapshotProjection, CollaborationRequest, CollaborationResponse,
+        NegotiationResult, ResponseEnvelope, SessionRequest,
+    };
+
+    // The stub reports the same run blocked twice, then completed, so one
+    // subscription sees exactly one block notification and one terminal one.
+    const SESSION: &str = "55555555-5555-4555-8555-555555555555";
+    const WORKSPACE: &str = "11111111-1111-4111-8111-111111111111";
+    const RUN: &str = "22222222-2222-4222-8222-222222222222";
+    const ATTEMPT: &str = "33333333-3333-4333-8333-333333333331";
+    const TOOL_CALL: &str = "44444444-4444-4444-8444-444444444444";
+
+    fn projection(state: &str, terminal: bool) -> AgentSessionSnapshotProjection {
+        let value = json!({
+            "session": {
+                "id": SESSION,
+                "workspace_id": WORKSPACE,
+                "name": "followed",
+                "state": if terminal { "completed" } else { "awaiting_approval" },
+                "created_at": 1,
+                "updated_at": 2,
+            },
+            "active_run": {
+                "run": {
+                    "id": RUN,
+                    "attempt_id": ATTEMPT,
+                    "control_revision": 1,
+                    "session_id": SESSION,
+                    "task": "do the thing",
+                    "model": "deterministic/demo",
+                    "state": state,
+                    "started_at": 1,
+                    "updated_at": 2,
+                    "completed_at": if terminal { json!(3) } else { Value::Null },
+                    "summary": if terminal { json!("done") } else { Value::Null },
+                },
+                "plan": [],
+                "messages": [],
+                "pending_approval": if terminal {
+                    Value::Null
+                } else {
+                    json!({ "id": TOOL_CALL, "name": "shell", "arguments": { "command": "ls" } })
+                },
+                "pending_input": Value::Null,
+                "usage": {
+                    "input_tokens": 10,
+                    "output_tokens": 5,
+                    "cached_input_tokens": 0,
+                    "tool_calls": 1,
+                    "cost_micros": 0,
+                    "elapsed_ms": 10,
+                },
+            },
+            "latest_sequence": 3,
+        });
+        serde_json::from_value(value).expect("a decodable projection")
+    }
+
+    #[derive(Clone)]
+    struct StubState {
+        reads: Arc<AtomicUsize>,
+    }
+
+    async fn handle_socket(mut socket: WebSocket, state: StubState) {
+        while let Some(Ok(message)) = socket.recv().await {
+            let bytes = match message {
+                Message::Text(text) => text.as_bytes().to_vec(),
+                Message::Binary(bin) => bin.to_vec(),
+                Message::Close(_) => break,
+                _ => continue,
+            };
+            let request = loom_protocol::decode_request(&bytes).expect("decode request");
+            let response = match request.request {
+                ClientRequest::Control(ControlRequest::Negotiate { capabilities, .. }) => {
+                    ResponseEnvelope::success(
+                        request.request_id,
+                        ServerResponse::Control(ControlResponse::Negotiated(NegotiationResult {
+                            protocol_version: CURRENT_PROTOCOL_VERSION,
+                            capabilities,
+                        })),
+                    )
+                }
+                ClientRequest::Session(SessionRequest::GetAgentSessionSnapshotMetadata {
+                    ..
+                }) => {
+                    let read = state.reads.fetch_add(1, Ordering::SeqCst);
+                    let (name, terminal) = if read < 2 {
+                        ("awaiting_approval", false)
+                    } else {
+                        ("completed", true)
+                    };
+                    ResponseEnvelope::success(
+                        request.request_id,
+                        ServerResponse::Session(SessionResponse::AgentSessionSnapshot(Box::new(
+                            projection(name, terminal),
+                        ))),
+                    )
+                }
+                ClientRequest::Collaboration(CollaborationRequest::GetRunRevision { run_id }) => {
+                    ResponseEnvelope::success(
+                        request.request_id,
+                        ServerResponse::Collaboration(CollaborationResponse::RunRevision {
+                            run_id,
+                            revision: loom_core::RunRevision {
+                                attempt_id: ATTEMPT.parse().expect("attempt id"),
+                                control_revision: 1,
+                                action_sequence: 0,
+                            },
+                        }),
+                    )
+                }
+                other => panic!("unexpected request to the follow stub worker: {other:?}"),
+            };
+            let encoded = loom_protocol::encode_response(&response).expect("encode response");
+            let text = String::from_utf8(encoded).expect("utf-8 response");
+            if socket.send(Message::Text(text.into())).await.is_err() {
+                break;
+            }
+        }
+    }
+
+    async fn ws_handler(ws: WebSocketUpgrade, State(state): State<StubState>) -> impl IntoResponse {
+        ws.on_upgrade(move |socket| handle_socket(socket, state))
+    }
+
+    let stub_state = StubState {
+        reads: Arc::new(AtomicUsize::new(0)),
+    };
+    let app = Router::new()
+        .route("/ws", get(ws_handler))
+        .with_state(stub_state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind ephemeral stub worker");
+    let addr = listener.local_addr().unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let stub_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await;
+    });
+
+    let token = "follow-stub-bearer-token";
+    let running = http::serve(config(&format!("ws://{addr}/ws"), token, false))
+        .await
+        .expect("serve MCP over HTTP");
+    let endpoint = format!("http://{}/mcp", running.local_addr);
+    let client = reqwest::Client::new();
+
+    // 1. initialize assigns the MCP session id.
+    let initialized = client
+        .post(&endpoint)
+        .bearer_auth(token)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18" },
+        }))
+        .send()
+        .await
+        .expect("initialize");
+    assert_eq!(initialized.status(), 200);
+    let session_id = initialized
+        .headers()
+        .get(http::SESSION_HEADER)
+        .expect("initialize assigns an Mcp-Session-Id")
+        .to_str()
+        .unwrap()
+        .to_owned();
+
+    // 2. GET /mcp is the server-to-client stream and needs the session header.
+    let empty_session = client
+        .get(&endpoint)
+        .bearer_auth(token)
+        .header(reqwest::header::ACCEPT, "text/event-stream")
+        .header(http::SESSION_HEADER, "x".repeat(129))
+        .send()
+        .await
+        .expect("GET with an unusable session id");
+    assert_eq!(empty_session.status(), 400);
+
+    let bad_post = client
+        .post(&endpoint)
+        .bearer_auth(token)
+        .header(http::SESSION_HEADER, "y".repeat(129))
+        .json(&json!({ "jsonrpc": "2.0", "id": 9, "method": "ping" }))
+        .send()
+        .await
+        .expect("POST with an unusable session id");
+    assert_eq!(bad_post.status(), 400);
+
+    let without_session = client
+        .get(&endpoint)
+        .bearer_auth(token)
+        .header(reqwest::header::ACCEPT, "text/event-stream")
+        .send()
+        .await
+        .expect("GET without a session");
+    assert_eq!(without_session.status(), 400);
+
+    let without_accept = client
+        .get(&endpoint)
+        .bearer_auth(token)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .header(http::SESSION_HEADER, &session_id)
+        .send()
+        .await
+        .expect("GET that only accepts JSON");
+    assert_eq!(without_accept.status(), 406);
+
+    let mut stream = client
+        .get(&endpoint)
+        .bearer_auth(token)
+        .header(reqwest::header::ACCEPT, "text/event-stream")
+        .header(http::SESSION_HEADER, &session_id)
+        .send()
+        .await
+        .expect("open the server-to-client stream")
+        .bytes_stream();
+
+    // 3. Subscribing to the events resource is what follows the session.
+    let subscribed = client
+        .post(&endpoint)
+        .bearer_auth(token)
+        .header(http::SESSION_HEADER, &session_id)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "resources/subscribe",
+            "params": { "uri": format!("loom://sessions/{SESSION}/events") },
+        }))
+        .send()
+        .await
+        .expect("subscribe");
+    assert_eq!(subscribed.status(), 200);
+    let subscribed_body: Value = subscribed.json().await.unwrap();
+    assert_eq!(subscribed_body["result"], json!({}), "{subscribed_body}");
+
+    // 4. One block and one terminal notification arrive on the stream.
+    let mut buffer = String::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !buffer.contains("\"event\":\"terminal\"") {
+        let chunk = tokio::time::timeout_at(deadline, stream.next())
+            .await
+            .expect("a notification arrived before the deadline")
+            .expect("the stream is still open")
+            .expect("a readable chunk");
+        buffer.push_str(&String::from_utf8_lossy(&chunk));
+    }
+
+    assert!(
+        buffer.contains("event: message"),
+        "the stream frames SSE messages: {buffer}"
+    );
+    let notifications = buffer
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(|line| serde_json::from_str::<Value>(line).expect("a JSON-RPC notification"))
+        .collect::<Vec<_>>();
+    let event = |name: &str| {
+        notifications
+            .iter()
+            .find(|notification| notification["params"]["data"]["event"] == name)
+            .unwrap_or_else(|| panic!("no {name} notification in {buffer}"))
+            .clone()
+    };
+
+    let blocked = event("blocked");
+    assert_eq!(blocked["method"], "notifications/message");
+    assert_eq!(blocked["params"]["level"], "warning");
+    assert_eq!(blocked["params"]["data"]["session"], SESSION);
+    assert_eq!(blocked["params"]["data"]["state"], "awaiting_approval");
+    assert_eq!(blocked["params"]["data"]["run_id"], RUN);
+    assert_eq!(blocked["params"]["data"]["tool_call_id"], TOOL_CALL);
+    assert_eq!(
+        blocked["params"]["data"]["approve_command"],
+        format!("loom-cli approve --run {RUN} --tool-call {TOOL_CALL}")
+    );
+
+    let terminal = event("terminal");
+    assert_eq!(terminal["params"]["data"]["state"], "completed");
+    assert_eq!(terminal["params"]["data"]["terminal"], true);
+
+    // A client that only handles resource updates is told to re-read too.
+    let updated = notifications
+        .iter()
+        .find(|notification| notification["method"] == "notifications/resources/updated")
+        .expect("the subscribed resource is marked updated");
+    assert_eq!(
+        updated["params"]["uri"],
+        format!("loom://sessions/{SESSION}/events")
+    );
+
+    // One block was reported once, however many rounds the watcher ran.
+    let blocks = notifications
+        .iter()
+        .filter(|notification| notification["params"]["data"]["event"] == "blocked")
+        .count();
+    assert_eq!(blocks, 1, "{buffer}");
+    assert!(
+        !buffer.contains(token),
+        "the token leaked into a notification"
+    );
+    // The watcher unlinks itself once it reached a terminal state.
+    let retired = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !running.hub.followed(&session_id).is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(retired.is_ok(), "the watcher retired");
+
+    // 5. DELETE /mcp ends the session.
+    let ended = client
+        .delete(&endpoint)
+        .bearer_auth(token)
+        .header(http::SESSION_HEADER, &session_id)
+        .send()
+        .await
+        .expect("delete the session");
+    assert_eq!(ended.status(), 204);
+
+    drop(stream);
+    running.shutdown();
+    let _ = running.task.await;
+    let _ = shutdown_tx.send(());
+    let _ = stub_task.await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -588,10 +1058,7 @@ async fn copilot_login_tools_run_against_stub_worker_without_tokens_and_refuse_i
     let fake_bearer = "stub-operator-bearer-token";
     let mut cfg = config(&stub_url, fake_bearer, false);
     cfg.allow_mutating = true;
-    let state = AppState {
-        config: cfg,
-        limits: HttpLimits::default(),
-    };
+    let state = AppState::new(cfg);
 
     let assert_clean = |value: &Value| {
         let serialized = value.to_string();
@@ -722,10 +1189,7 @@ async fn copilot_login_tools_run_against_stub_worker_without_tokens_and_refuse_i
     let mut insecure_cfg = config("ws://worker.example/ws", fake_bearer, false);
     insecure_cfg.allow_mutating = true;
     insecure_cfg.allow_insecure_remote = true;
-    let insecure_state = AppState {
-        config: insecure_cfg,
-        limits: HttpLimits::default(),
-    };
+    let insecure_state = AppState::new(insecure_cfg);
     for (name, arguments) in [
         (
             "copilot_login_start",

@@ -48,6 +48,31 @@ impl RpcError {
     }
 }
 
+/// The MCP session one JSON-RPC message arrived on.
+///
+/// The session is what ties a request to a server-to-client stream, which is
+/// the only way a notification reaches a client. A message that arrives on a
+/// `POST /mcp` without an `Mcp-Session-Id` has no session, so it can call every
+/// tool and read every resource but cannot follow one.
+#[derive(Clone, Debug, Default)]
+pub struct ClientContext {
+    pub session_id: Option<String>,
+}
+
+impl ClientContext {
+    /// A message that arrived without an MCP session.
+    pub fn anonymous() -> Self {
+        Self::default()
+    }
+
+    /// A message that arrived on the named MCP session.
+    pub fn new(session_id: impl Into<String>) -> Self {
+        Self {
+            session_id: Some(session_id.into()),
+        }
+    }
+}
+
 fn rpc_result(id: Value, result: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
@@ -60,10 +85,21 @@ fn rpc_error(id: Value, error: &RpcError) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": object })
 }
 
-/// Handles one parsed JSON-RPC message. `None` means the message was a valid
-/// notification and produced no response; a malformed message always produces
-/// an error so it is never mistaken for an acknowledged notification.
+/// Handles one parsed JSON-RPC message without an MCP session. `None` means the
+/// message was a valid notification and produced no response; a malformed
+/// message always produces an error so it is never mistaken for an acknowledged
+/// notification.
 pub async fn handle_message(state: &AppState, message: &Value) -> Option<Value> {
+    handle_message_with(state, &ClientContext::anonymous(), message).await
+}
+
+/// Handles one parsed JSON-RPC message that arrived on `client`, which is the
+/// MCP session whose server-to-client stream carries its notifications.
+pub async fn handle_message_with(
+    state: &AppState,
+    client: &ClientContext,
+    message: &Value,
+) -> Option<Value> {
     if let Err(reason) = validate_message(message) {
         return Some(rpc_error(
             error_id(message),
@@ -76,7 +112,7 @@ pub async fn handle_message(state: &AppState, message: &Value) -> Option<Value> 
         return None;
     };
     let params = message.get("params").cloned().unwrap_or(Value::Null);
-    let response = match dispatch(state, method, &params).await {
+    let response = match dispatch(state, client, method, &params).await {
         Ok(result) => rpc_result(id, result),
         Err(error) => rpc_error(id, &error),
     };
@@ -121,10 +157,16 @@ fn error_id(message: &Value) -> Value {
     }
 }
 
-async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<Value, RpcError> {
+async fn dispatch(
+    state: &AppState,
+    client: &ClientContext,
+    method: &str,
+    params: &Value,
+) -> Result<Value, RpcError> {
     match method {
         "initialize" => initialize(params),
         "ping" => Ok(json!({})),
+        "logging/setLevel" => logging_set_level(state, client, params),
         "tools/list" => Ok(tools_list(state)),
         "tools/call" => tools::call_tool(state, params).await,
         "resources/list" => Ok(json!({ "resources": resources::resources_list() })),
@@ -132,8 +174,32 @@ async fn dispatch(state: &AppState, method: &str, params: &Value) -> Result<Valu
             Ok(json!({ "resourceTemplates": resources::resource_templates() }))
         }
         "resources/read" => resources::read_resource(state, params).await,
+        "resources/subscribe" => resources::subscribe(state, client, params).await,
+        "resources/unsubscribe" => resources::unsubscribe(state, client, params).await,
         _ => Err(RpcError::method_not_found()),
     }
+}
+
+/// Records the minimum logging level the client asked for, so a client that
+/// wants only errors still receives the ones a watcher reports.
+fn logging_set_level(
+    state: &AppState,
+    client: &ClientContext,
+    params: &Value,
+) -> Result<Value, RpcError> {
+    let level = params
+        .get("level")
+        .and_then(Value::as_str)
+        .ok_or_else(|| RpcError::invalid_params("logging/setLevel requires a 'level'"))?;
+    if crate::notify::severity_of(level).is_none() {
+        return Err(RpcError::invalid_params(format!(
+            "unknown logging level '{level}'"
+        )));
+    }
+    if let Some(client_id) = client.session_id.as_deref() {
+        state.hub.set_level(client_id, level);
+    }
+    Ok(json!({}))
 }
 
 fn initialize(params: &Value) -> Result<Value, RpcError> {
@@ -151,7 +217,10 @@ fn initialize(params: &Value) -> Result<Value, RpcError> {
         "protocolVersion": requested,
         "capabilities": {
             "tools": { "listChanged": false },
-            "resources": { "subscribe": false, "listChanged": false },
+            // Sessions are followed by subscribing to their events resource, so
+            // `resources/subscribe` is how a client asks for notifications.
+            "resources": { "subscribe": true, "listChanged": false },
+            "logging": {},
         },
         "serverInfo": {
             "name": "loom-mcp",
@@ -172,24 +241,21 @@ fn tools_list(state: &AppState) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Config, HttpLimits, Secret};
+    use crate::config::{Config, Secret};
 
     fn state(read_only: bool, allow_mutating: bool) -> AppState {
-        AppState {
-            config: Config {
-                connect: "ws://127.0.0.1:1/ws".to_owned(),
-                token: Secret::new("token".to_owned()).unwrap(),
-                ca_file: None,
-                allow_insecure_remote: false,
-                max_frame_bytes: None,
-                bind: "127.0.0.1:8766".parse().unwrap(),
-                tls: None,
-                read_only,
-                allow_mutating,
-                allowed_hosts: Vec::new(),
-            },
-            limits: HttpLimits::default(),
-        }
+        AppState::new(Config {
+            connect: "ws://127.0.0.1:1/ws".to_owned(),
+            token: Secret::new("token".to_owned()).unwrap(),
+            ca_file: None,
+            allow_insecure_remote: false,
+            max_frame_bytes: None,
+            bind: "127.0.0.1:8766".parse().unwrap(),
+            tls: None,
+            read_only,
+            allow_mutating,
+            allowed_hosts: Vec::new(),
+        })
     }
 
     #[tokio::test]
@@ -244,7 +310,13 @@ mod tests {
             vec![
                 "ls",
                 "status",
+                "doctor",
+                "wait",
+                "result",
+                "project_tree",
+                "project_worktrees",
                 "run",
+                "project_create_sub_project",
                 "send",
                 "approve",
                 "deny",
@@ -255,13 +327,132 @@ mod tests {
                 "copilot_login_status",
             ]
         );
+        let read_only_names = vec![
+            "ls",
+            "status",
+            "doctor",
+            "wait",
+            "result",
+            "project_tree",
+            "project_worktrees",
+            "models_list",
+            "providers_list",
+        ];
+        assert_eq!(names(&state(false, false)), read_only_names);
+        assert_eq!(names(&state(true, true)), read_only_names);
+    }
+
+    #[test]
+    fn every_declared_tool_has_a_mapping_and_a_known_hint() {
+        let specs = tools_list(&state(false, true));
+        for tool in specs["tools"].as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            if let Err(error) = crate::tools::tool_argv(name, &json!({})) {
+                assert!(!error.contains("unknown tool"), "{name}: {error}");
+            }
+            let hinted = tool["annotations"]["readOnlyHint"] == true
+                || tool["annotations"]["destructiveHint"] == true;
+            assert!(hinted, "{name} must declare one hint: {tool}");
+            let serialized = tool.to_string();
+            for forbidden in ["api_key", "access_token", "ConfigureGitHubCopilot"] {
+                assert!(!serialized.contains(forbidden), "{name}: {serialized}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn initialize_advertises_subscriptions_and_logging() {
+        let state = state(false, false);
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18" },
+        });
+        let response = handle_message(&state, &request).await.unwrap();
         assert_eq!(
-            names(&state(false, false)),
-            vec!["ls", "status", "models_list", "providers_list"]
+            response["result"]["capabilities"]["resources"]["subscribe"],
+            true
         );
+        assert!(response["result"]["capabilities"]["logging"].is_object());
+    }
+
+    #[tokio::test]
+    async fn following_a_session_needs_an_mcp_session() {
+        let state = state(false, false);
+        let subscribe = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "resources/subscribe",
+            "params": { "uri": "loom://sessions/08bb3935/events" },
+        });
+        let anonymous = handle_message(&state, &subscribe).await.unwrap();
+        assert_eq!(anonymous["error"]["code"], -32602);
+        assert!(
+            anonymous["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Mcp-Session-Id"),
+            "{anonymous}"
+        );
+
+        // A named session with no attached stream cannot follow anything either:
+        // the notification would have nowhere to go.
+        let client = ClientContext::new("session-1");
+        let no_stream = handle_message_with(&state, &client, &subscribe)
+            .await
+            .unwrap();
+        assert_eq!(no_stream["error"]["code"], -32000);
+        assert!(
+            no_stream["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("GET /mcp"),
+            "{no_stream}"
+        );
+
+        let bad_uri = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "resources/subscribe",
+            "params": { "uri": "loom://sessions/08bb3935/peek" },
+        });
+        let rejected = handle_message_with(&state, &client, &bad_uri)
+            .await
+            .unwrap();
+        assert_eq!(rejected["error"]["code"], -32602);
+
+        // Unsubscribing is idempotent, and the level a client asks for is kept.
+        let unsubscribe = json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "resources/unsubscribe",
+            "params": { "uri": "loom://sessions/08bb3935/events" },
+        });
+        let unsubscribed = handle_message_with(&state, &client, &unsubscribe)
+            .await
+            .unwrap();
+        assert_eq!(unsubscribed["result"], json!({}));
+
+        let level = json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "logging/setLevel",
+            "params": { "level": "error" },
+        });
         assert_eq!(
-            names(&state(true, true)),
-            vec!["ls", "status", "models_list", "providers_list"]
+            handle_message_with(&state, &client, &level).await.unwrap()["result"],
+            json!({})
+        );
+        let bogus = json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "logging/setLevel",
+            "params": { "level": "loud" },
+        });
+        assert_eq!(
+            handle_message_with(&state, &client, &bogus).await.unwrap()["error"]["code"],
+            -32602
         );
     }
 
