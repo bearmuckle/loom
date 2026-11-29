@@ -828,19 +828,19 @@ impl ClientRequest {
             // Choosing the models a project's children run on changes what the
             // project spends, so it needs the role that may change the project.
             Self::Project(ProjectRequest::SetProjectChildModels { .. }) => Some(Owner),
+            Self::Supervisor(SupervisorRequest::SetPolicy {
+                scope: SupervisorScope::Project(_),
+                ..
+            }) => Some(Owner),
             Self::Supervisor(
                 SupervisorRequest::GetPolicy {
                     scope: SupervisorScope::Project(_),
                 }
-                | SupervisorRequest::SetPolicy {
-                    scope: SupervisorScope::Project(_),
+                | SupervisorRequest::ListDecisions {
+                    scope: Some(SupervisorScope::Project(_)),
                     ..
                 },
-            ) => Some(Owner),
-            Self::Supervisor(SupervisorRequest::ListDecisions {
-                scope: Some(SupervisorScope::Project(_)),
-                ..
-            }) => Some(Observer),
+            ) => Some(Observer),
             Self::Supervisor(
                 SupervisorRequest::GetPolicy {
                     scope: SupervisorScope::Workspace(_),
@@ -1180,7 +1180,10 @@ mod source_transfer_request_tests {
         let get_proj = ClientRequest::Supervisor(SupervisorRequest::GetPolicy {
             scope: project_scope,
         });
-        assert_eq!(get_proj.required_session_role(), Some(SessionRole::Owner));
+        assert_eq!(
+            get_proj.required_session_role(),
+            Some(SessionRole::Observer)
+        );
         assert_eq!(
             get_proj.access_target(),
             Some(AccessTarget::Project(project_id))

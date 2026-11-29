@@ -968,7 +968,9 @@ Requests under `ClientRequest::Supervisor`:
 
 - `GetPolicy { scope }`: reads the stored (or dormant default) policy for
   `SupervisorScope::Workspace` (operator or supervisor bot only) or
-  `SupervisorScope::Project` (`SessionRole::Owner`, operator, or supervisor bot).
+  `SupervisorScope::Project` (any project reader with at least
+  `SessionRole::Observer` — observers, participants, and owners — as well as
+  operators and the supervisor bot).
 - `SetPolicy { scope, expected_version, policy }`: persists a policy with
   optimistic concurrency (`Conflict` on stale version). Requires operator
   authority on `Workspace` scope and `SessionRole::Owner` on `Project` scope;

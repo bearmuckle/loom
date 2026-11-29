@@ -1283,9 +1283,10 @@ fn non_operator_persons_and_session_scoped_tokens_cannot_escalate_supervisor_req
 
     let (_ungranted_id, ungranted) = connect_person("ungranted");
     let (observer_id, observer) = connect_person("observer");
+    let (participant_id, participant) = connect_person("participant");
     let (owner_id, owner) = connect_person("owner");
 
-    // Grant roles on session_a only (neither observer nor owner has any grant on session_b).
+    // Grant roles on session_a only (none of observer, participant, or owner has any grant on session_b).
     req(
         &operator,
         ClientRequest::Access(AccessRequest::GrantSessionAccess {
@@ -1300,6 +1301,23 @@ fn non_operator_persons_and_session_scoped_tokens_cannot_escalate_supervisor_req
             session_id: session_a,
             participant_id: owner_id.id,
             role: SessionRole::Owner,
+        }),
+    )
+    .unwrap();
+    req(
+        &operator,
+        ClientRequest::Access(AccessRequest::GrantSessionAccess {
+            session_id: session_a,
+            participant_id: participant_id.id,
+        }),
+    )
+    .unwrap();
+    req(
+        &operator,
+        ClientRequest::Access(AccessRequest::SetSessionRole {
+            session_id: session_a,
+            participant_id: participant_id.id,
+            role: SessionRole::Participant,
         }),
     )
     .unwrap();
@@ -1332,9 +1350,9 @@ fn non_operator_persons_and_session_scoped_tokens_cannot_escalate_supervisor_req
         backend.connect_authenticated(tokens.authenticate(&scoped_issued.token).unwrap());
     negotiate(&scoped_token);
 
-    // 1. None of ungranted / observer / owner / session-scoped token may GetPolicy or SetPolicy
-    //    on Workspace scope.
-    for conn in [&ungranted, &observer, &owner, &scoped_token] {
+    // 1. None of ungranted / observer / participant / owner / session-scoped token may GetPolicy
+    //    or SetPolicy on Workspace scope.
+    for conn in [&ungranted, &observer, &participant, &owner, &scoped_token] {
         let get_err = req(
             conn,
             ClientRequest::Supervisor(SupervisorRequest::GetPolicy { scope: ws_scope }),
@@ -1354,32 +1372,64 @@ fn non_operator_persons_and_session_scoped_tokens_cannot_escalate_supervisor_req
         assert_eq!(set_err.code, ErrorCode::AuthorizationDenied);
     }
 
-    // 2. Project scope policy requires Owner: Observer & ungranted cannot read or write;
-    //    Owner of project_a can read and write project_a, but not project_b.
-    assert_eq!(
-        req(
-            &observer,
+    // 2. Project scope policy: SetPolicy stays Owner-only; GetPolicy succeeds for readers
+    //    (Owner, Participant, and Observer on that project), while outsiders and tokens without
+    //    project access are denied both GetPolicy and SetPolicy.
+    let mut stored_proj_policy = SupervisorPolicy::default();
+    stored_proj_policy.afk.enabled = true;
+    stored_proj_policy.afk.deny_after_secs = 42;
+    req(
+        &owner,
+        ClientRequest::Supervisor(SupervisorRequest::SetPolicy {
+            scope: proj_a_scope,
+            expected_version: 0,
+            policy: stored_proj_policy.clone(),
+        }),
+    )
+    .unwrap();
+
+    // Owner, Participant, and Observer on project_a can all read the stored policy.
+    for reader in [&owner, &participant, &observer] {
+        let ServerResponse::Supervisor(SupervisorResponse::Policy {
+            scope,
+            version,
+            stored,
+            policy,
+            ..
+        }) = req(
+            reader,
             ClientRequest::Supervisor(SupervisorRequest::GetPolicy {
-                scope: proj_a_scope
-            }),
-        )
-        .unwrap_err()
-        .code,
-        ErrorCode::AuthorizationDenied
-    );
-    assert_eq!(
-        req(
-            &observer,
-            ClientRequest::Supervisor(SupervisorRequest::SetPolicy {
                 scope: proj_a_scope,
-                expected_version: 0,
-                policy: SupervisorPolicy::default(),
             }),
         )
-        .unwrap_err()
-        .code,
-        ErrorCode::AuthorizationDenied
-    );
+        .unwrap()
+        else {
+            panic!("expected SupervisorResponse::Policy");
+        };
+        assert_eq!(scope, proj_a_scope);
+        assert_eq!(version, 1);
+        assert!(stored);
+        assert_eq!(policy, stored_proj_policy);
+    }
+
+    // Participant and Observer cannot mutate project_a policy (AuthorizationDenied).
+    for non_owner in [&participant, &observer] {
+        assert_eq!(
+            req(
+                non_owner,
+                ClientRequest::Supervisor(SupervisorRequest::SetPolicy {
+                    scope: proj_a_scope,
+                    expected_version: 1,
+                    policy: SupervisorPolicy::default(),
+                }),
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::AuthorizationDenied
+        );
+    }
+
+    // Outsider (no grant on project_a) is denied both GetPolicy and SetPolicy on project_a.
     assert!(
         req(
             &ungranted,
@@ -1389,33 +1439,42 @@ fn non_operator_persons_and_session_scoped_tokens_cannot_escalate_supervisor_req
         )
         .is_err()
     );
-    req(
-        &owner,
-        ClientRequest::Supervisor(SupervisorRequest::SetPolicy {
-            scope: proj_a_scope,
-            expected_version: 0,
-            policy: SupervisorPolicy::default(),
-        }),
-    )
-    .unwrap();
-    req(
-        &owner,
-        ClientRequest::Supervisor(SupervisorRequest::GetPolicy {
-            scope: proj_a_scope,
-        }),
-    )
-    .unwrap();
     assert!(
         req(
-            &owner,
+            &ungranted,
             ClientRequest::Supervisor(SupervisorRequest::SetPolicy {
-                scope: proj_b_scope,
-                expected_version: 0,
+                scope: proj_a_scope,
+                expected_version: 1,
                 policy: SupervisorPolicy::default(),
             }),
         )
         .is_err()
     );
+
+    // Callers with access only to project_a (owner, participant, observer, and session_a token)
+    // are denied GetPolicy and SetPolicy on unreadable project_b.
+    for conn in [&owner, &participant, &observer, &scoped_token] {
+        assert!(
+            req(
+                conn,
+                ClientRequest::Supervisor(SupervisorRequest::GetPolicy {
+                    scope: proj_b_scope,
+                }),
+            )
+            .is_err()
+        );
+        assert!(
+            req(
+                conn,
+                ClientRequest::Supervisor(SupervisorRequest::SetPolicy {
+                    scope: proj_b_scope,
+                    expected_version: 0,
+                    policy: SupervisorPolicy::default(),
+                }),
+            )
+            .is_err()
+        );
+    }
 
     // 3. ListDecisions must filter out unreadable sessions and workspace-wide notices.
     let (ungranted_decisions, ungranted_proposals) = list_decisions(&ungranted, None, None);

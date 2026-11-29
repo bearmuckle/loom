@@ -1288,13 +1288,7 @@ impl InProcessConnection {
                 false,
             ));
         }
-        let is_bot_policy_read = matches!(
-            request,
-            ClientRequest::Supervisor(loom_protocol::SupervisorRequest::GetPolicy { .. })
-        );
-        if !is_bot_policy_read
-            && request.required_session_role() == Some(loom_core::SessionRole::Owner)
-        {
+        if request.required_session_role() == Some(loom_core::SessionRole::Owner) {
             return Err(LoomError::new(
                 ErrorCode::AuthorizationDenied,
                 "supervisor bot is not permitted to perform owner requests",

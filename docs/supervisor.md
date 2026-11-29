@@ -62,7 +62,7 @@ When a policy is saved with `SupervisorPolicy::default()`:
 
 - Capabilities: `ConfigureSupervisor`, `ReadSupervisorDecisions`.
 - Requests (`ClientRequest::Supervisor`):
-  - `GetPolicy { scope }`: operator (or supervisor bot) for `Workspace` scope; `SessionRole::Owner` (or supervisor bot) for `Project` scope.
+  - `GetPolicy { scope }`: operator (or supervisor bot) for `Workspace` scope; at least `SessionRole::Observer` (observers, participants, and owners who can read the project, plus operators and supervisor bot) for `Project` scope.
   - `SetPolicy { scope, expected_version, policy }`: `Conflict` on stale version; operator only for `Workspace` scope, `SessionRole::Owner` for `Project` scope; denied for `Principal::SupervisorBot` and session-scoped tokens on workspace scope.
   - `ListDecisions { scope, since, limit }`: filtered by `readable_sessions()` and token scope; `Project` scope requires at least `SessionRole::Observer`.
   - `ResolveProposal { proposal_id, accept }`: requires operator authority or `SessionRole::Owner` on the target session/project for all proposal kinds and both accept/reject; denied for observers, session-scoped non-operator tokens, and `Principal::SupervisorBot`.
