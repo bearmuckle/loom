@@ -22,6 +22,7 @@ pub(crate) fn card_value_font() -> gpui_kit::Rems {
 mod changes;
 mod people;
 mod run;
+mod supervisor;
 
 impl LoomView {
     pub(crate) fn render_inspector(
@@ -103,6 +104,9 @@ impl LoomView {
             InspectorTab::Changes => self.render_inspector_changes(window, cx).into_any_element(),
             InspectorTab::Run => self.render_inspector_run(window, cx).into_any_element(),
             InspectorTab::People => self.render_inspector_people(window, cx).into_any_element(),
+            InspectorTab::Supervisor => self
+                .render_inspector_supervisor(window, cx)
+                .into_any_element(),
         };
         div()
             .id("inspector-layer")
@@ -160,12 +164,17 @@ impl LoomView {
                         InspectorTab::People if !self.collaboration.roster.is_empty() => {
                             Some(self.collaboration.roster.len().to_string())
                         }
+                        InspectorTab::Supervisor
+                            if !self.supervisor.open_proposals().is_empty() =>
+                        {
+                            Some(self.supervisor.open_proposals().len().to_string())
+                        }
                         _ => None,
                     };
                     let unread = match tab {
                         InspectorTab::Changes => self.review.unread.changes,
                         InspectorTab::Run => self.review.unread.plan,
-                        InspectorTab::People => false,
+                        InspectorTab::People | InspectorTab::Supervisor => false,
                     };
                     // A run blocked on the user is the one figure the tab dot
                     // should carry: it is the only state that needs an answer.
@@ -241,6 +250,11 @@ impl LoomView {
                 1 => "1 person".to_owned(),
                 count => format!("{count} people"),
             },
+            InspectorTab::Supervisor => {
+                let open = self.supervisor.open_proposals().len();
+                let total = self.supervisor.decisions.len();
+                format!("{total} decisions  ·  {open} open proposals")
+            }
         }
     }
 

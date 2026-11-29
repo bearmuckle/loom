@@ -40,8 +40,20 @@ pub struct WorkspaceEventEnvelope {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum WorkspaceEvent {
-    Renamed { name: String },
-    ConfigChanged { revision: u64 },
+    Renamed {
+        name: String,
+    },
+    ConfigChanged {
+        revision: u64,
+    },
+    /// A typed supervisor decision persisted in the workspace event journal.
+    SupervisorDecision {
+        decision: Box<loom_supervisor::SupervisorDecisionRecord>,
+    },
+    /// A user's acceptance or rejection of a supervisor proposal.
+    SupervisorProposalResolved {
+        resolution: loom_supervisor::SupervisorProposalResolution,
+    },
 }
 
 /// Unified entries in a workspace reconnect stream.

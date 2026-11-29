@@ -14002,3 +14002,230 @@ async fn providers_login_negotiates_configure_providers_and_fails_clearly_when_d
     assert_eq!(envelope["ok"], false);
     assert_eq!(envelope["error"]["code"], "capability_denied");
 }
+
+#[test]
+fn supervisor_policy_get_set_and_decisions_json_match_pinned_snapshots() {
+    let backend = InProcessBackend::new();
+    let mut client = InProcessClient::new(&backend);
+
+    // Create a workspace and session so we have a real workspace scope.
+    let admin = backend.connect();
+    let _ = admin.request(RequestEnvelope::new(ClientRequest::Control(
+        ControlRequest::Negotiate {
+            client_version: CURRENT_PROTOCOL_VERSION,
+            capabilities: CapabilitySet::new([
+                Capability::ManageWorkspaces,
+                Capability::CreateAgentSession,
+                Capability::ReadSupervisorDecisions,
+                Capability::ConfigureSupervisor,
+            ]),
+        },
+    )));
+    let ServerResponse::Workspace(WorkspaceResponse::WorkspaceCreated(ws)) = admin
+        .request(RequestEnvelope::new(ClientRequest::Workspace(
+            WorkspaceRequest::CreateWorkspace {
+                name: "cli-sup".to_owned(),
+            },
+        )))
+        .result
+        .unwrap()
+    else {
+        panic!("expected WorkspaceCreated");
+    };
+    let ServerResponse::Session(SessionResponse::AgentSessionCreated(session)) = admin
+        .request(RequestEnvelope::new(ClientRequest::Workspace(
+            WorkspaceRequest::CreateAgentSessionInWorkspace {
+                workspace_id: ws.id,
+                name: "cli-session".to_owned(),
+            },
+        )))
+        .result
+        .unwrap()
+    else {
+        panic!("expected AgentSessionCreated");
+    };
+
+    let ws_str = ws.id.to_string();
+
+    // 1. `supervisor policy get` before any policy is stored -> dormant default snapshot.
+    let get_before = run(
+        &mut client,
+        &["supervisor", "policy", "get", "--workspace", &ws_str],
+    );
+    assert_eq!(get_before.code, exit::OK, "stderr: {}", get_before.stderr);
+    assert_eq!(
+        get_before.stdout,
+        format!(
+            "scope workspace:{ws_str}\n\
+             version 0\n\
+             stored false\n\
+             afk.enabled false\n\
+             afk.read_only_auto_approve true\n\
+             afk.question_strategy escalate\n\
+             afk.deny_after_secs 300\n\
+             afk.carry_on_message User is away; skip this change for now and carry on with read-only work or other tasks.\n\
+             hung_watch.enabled true\n\
+             hung_watch.threshold_secs 300\n\
+             usage_guard.enabled true\n\
+             usage_guard.warn_at_pct 80\n"
+        )
+    );
+
+    // 2. `supervisor policy set` updates fields and increments version to 1.
+    let set_out = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "set",
+            "--workspace",
+            &ws_str,
+            "--afk",
+            "true",
+            "--question-strategy",
+            "simplest",
+            "--deny-after",
+            "45",
+            "--carry-on-message",
+            "AFK carry on",
+            "--hung-threshold",
+            "180",
+            "--usage-warn-pct",
+            "85",
+        ],
+    );
+    assert_eq!(set_out.code, exit::OK, "stderr: {}", set_out.stderr);
+    assert_eq!(
+        set_out.stdout,
+        format!(
+            "scope workspace:{ws_str}\n\
+             version 1\n\
+             stored true\n\
+             afk.enabled true\n\
+             afk.read_only_auto_approve true\n\
+             afk.question_strategy simplest\n\
+             afk.deny_after_secs 45\n\
+             afk.carry_on_message AFK carry on\n\
+             hung_watch.enabled true\n\
+             hung_watch.threshold_secs 180\n\
+             usage_guard.enabled true\n\
+             usage_guard.warn_at_pct 85\n"
+        )
+    );
+
+    // 3. Stale --expected-version returns Conflict.
+    let stale = run(
+        &mut client,
+        &[
+            "supervisor",
+            "policy",
+            "set",
+            "--workspace",
+            &ws_str,
+            "--expected-version",
+            "0",
+            "--afk",
+            "false",
+            "--json",
+        ],
+    );
+    assert_eq!(stale.code, exit::for_code(loom_core::ErrorCode::Conflict));
+    let stale_json = json_envelope(&stale);
+    assert_eq!(stale_json["ok"], false);
+    assert_eq!(stale_json["error"]["code"], "conflict");
+
+    // 4. Seed one approval decision and one archive proposal, then snapshot `supervisor decisions --json`.
+    let scope = loom_protocol::SupervisorScope::Workspace(ws.id);
+    let run_id = RunId::new();
+    let tool_call_id = ToolCallId::new();
+    let approve_id = loom_core::SupervisorDecisionId::new();
+    let proposal_decision_id = loom_core::SupervisorDecisionId::new();
+    for decision in [
+        loom_protocol::SupervisorDecisionRecord {
+            id: approve_id,
+            scope,
+            workspace_id: ws.id,
+            project_id: None,
+            session_id: Some(session.id),
+            run_id: Some(run_id),
+            tool_call_id: Some(tool_call_id),
+            policy_version: 1,
+            action: loom_protocol::SupervisorAction::Approve {
+                run_id,
+                tool_call_id,
+                reason: "AFK auto-approved read-only tool call 'read_file'".to_owned(),
+            },
+            outcome: loom_protocol::SupervisorDecisionOutcome::Applied,
+            dedupe_key: None,
+            created_at: Timestamp::from_unix_millis(1_700_000_000_000),
+        },
+        loom_protocol::SupervisorDecisionRecord {
+            id: proposal_decision_id,
+            scope,
+            workspace_id: ws.id,
+            project_id: None,
+            session_id: Some(session.id),
+            run_id: None,
+            tool_call_id: None,
+            policy_version: 1,
+            action: loom_protocol::SupervisorAction::ProposeArchive {
+                session_id: session.id,
+                reason: "finished session".to_owned(),
+            },
+            outcome: loom_protocol::SupervisorDecisionOutcome::Recorded,
+            dedupe_key: None,
+            created_at: Timestamp::from_unix_millis(1_700_000_001_000),
+        },
+    ] {
+        admin
+            .request(RequestEnvelope::new(ClientRequest::Supervisor(
+                loom_protocol::SupervisorRequest::RecordDecision {
+                    decision: Box::new(decision),
+                },
+            )))
+            .result
+            .unwrap();
+    }
+
+    let decisions_json_out = run(
+        &mut client,
+        &["supervisor", "decisions", "--workspace", &ws_str, "--json"],
+    );
+    assert_eq!(
+        decisions_json_out.code,
+        exit::OK,
+        "stderr: {}",
+        decisions_json_out.stderr
+    );
+    let envelope = json_envelope(&decisions_json_out);
+    assert_eq!(envelope["ok"], true);
+    assert_eq!(envelope["verb"], "supervisor decisions");
+    assert_eq!(
+        envelope["data"]["overview"],
+        serde_json::json!({
+            "approved_count": 1,
+            "rejected_count": 0,
+            "answered_count": 0,
+            "hung_notices_count": 0,
+            "usage_warnings_count": 0,
+            "conflicts_count": 0,
+            "open_proposals_count": 1
+        })
+    );
+    assert_eq!(envelope["data"]["decisions"].as_array().unwrap().len(), 2);
+    assert_eq!(envelope["data"]["proposals"].as_array().unwrap().len(), 1);
+    assert_eq!(envelope["data"]["proposals"][0]["status"], "pending");
+
+    // 5. Resolve proposal via `supervisor resolve --accept` and confirm status flips to accepted.
+    let proposal_id = envelope["data"]["proposals"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let resolved = run(
+        &mut client,
+        &["supervisor", "resolve", &proposal_id, "--accept", "--json"],
+    );
+    assert_eq!(resolved.code, exit::OK, "stderr: {}", resolved.stderr);
+    let resolved_json = json_envelope(&resolved);
+    assert_eq!(resolved_json["data"]["proposal"]["status"], "accepted");
+}

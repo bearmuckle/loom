@@ -402,6 +402,7 @@ crates/
   loom-session/
   loom-agent/
   loom-model/
+  loom-supervisor/
   loom-providers/
   loom-context/
   loom-persistence/

@@ -90,6 +90,9 @@ impl LoomView {
             .is_some_and(|shown| shown != section)
         {
             self.show_surface(CoveringSurface::Settings(section));
+            if section == SettingsSection::Supervisor {
+                self.refresh_supervisor_policy(cx);
+            }
         }
         cx.notify();
     }

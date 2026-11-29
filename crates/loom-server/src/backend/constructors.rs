@@ -349,6 +349,8 @@ impl InProcessBackend {
             // so it is supported whether or not a worker enables it; a worker
             // that does not reports the refusal when a sign-in is started.
             Capability::GitHubSignIn,
+            Capability::ConfigureSupervisor,
+            Capability::ReadSupervisorDecisions,
         ];
         if persistence.is_some() {
             supported_capabilities.extend([
@@ -398,6 +400,7 @@ impl InProcessBackend {
             identity: IdentityService::new(),
             person_tokens: Mutex::new(PersonTokenState::default()),
             collaboration: CollaborationService::new(),
+            supervisor: SupervisorService::new(),
             self_reference: Mutex::new(Weak::new()),
             request_lifecycle: RwLock::new(0),
             persistence_failed: AtomicBool::new(false),
@@ -436,6 +439,9 @@ impl InProcessBackend {
             backend
                 .collaboration
                 .restore(persistence.load_run_action_sequences()?);
+            backend
+                .supervisor
+                .load_from_persistence(persistence.as_ref())?;
         }
         backend
             .provider_credentials

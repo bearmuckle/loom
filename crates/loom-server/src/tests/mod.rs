@@ -63,6 +63,7 @@ mod session_deletion;
 mod session_restore;
 mod session_workspace;
 mod shutdown;
+mod supervisor;
 mod support;
 mod title;
 mod util;

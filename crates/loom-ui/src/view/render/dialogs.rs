@@ -1619,6 +1619,287 @@ impl LoomView {
                         )),
                 )
                 .into_any_element(),
+            SettingsSection::Supervisor => {
+                let connected = self.is_connected();
+                let busy = self.supervisor.loading_policy || self.supervisor.saving_policy;
+                let policy = &self.supervisor.policy;
+                let strategy_label = match policy.afk.question_strategy {
+                    loom_protocol::QuestionStrategy::Escalate => "Escalate",
+                    loom_protocol::QuestionStrategy::Simplest => "Simplest (rules-only)",
+                };
+                let status_text = if self.supervisor.stored {
+                    format!("Active (v{})", self.supervisor.version)
+                } else {
+                    "Dormant (no policy saved yet — sends 0 requests)".to_owned()
+                };
+                div()
+                    .id("settings-supervisor-section")
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(settings_section_heading("SUPERVISOR"))
+                    .when_some(self.supervisor.error.clone(), |el, error| {
+                        el.child(
+                            div()
+                                .w_full()
+                                .p_2()
+                                .rounded_md()
+                                .bg(rgb(ERROR_CARD_SURFACE))
+                                .border_1()
+                                .border_color(rgb(ERROR_CARD_ACCENT))
+                                .text_xs()
+                                .text_color(rgb(ERROR_CARD_FOREGROUND))
+                                .child(error),
+                        )
+                    })
+                    .child(
+                        settings_card()
+                            .child(settings_row(
+                                "Policy scope",
+                                &status_text,
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("supervisor-scope-workspace")
+                                            .label("Workspace")
+                                            .small()
+                                            .when(
+                                                self.supervisor.scope_choice
+                                                    == SupervisorScopeChoice::Workspace,
+                                                Button::primary,
+                                            )
+                                            .on_click(cx.listener(|view, _, _, cx| {
+                                                view.select_supervisor_scope_choice(
+                                                    SupervisorScopeChoice::Workspace,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("supervisor-scope-project")
+                                            .label("Project")
+                                            .small()
+                                            .when(
+                                                self.supervisor.scope_choice
+                                                    == SupervisorScopeChoice::Project,
+                                                Button::primary,
+                                            )
+                                            .on_click(cx.listener(|view, _, _, cx| {
+                                                view.select_supervisor_scope_choice(
+                                                    SupervisorScopeChoice::Project,
+                                                    cx,
+                                                );
+                                            })),
+                                    ),
+                                true,
+                                phone,
+                            ))
+                            .child(settings_row(
+                                "AFK mode",
+                                "Approve allowlisted read-only calls and deny writes after timeout",
+                                Switch::new("supervisor-afk-toggle")
+                                    .checked(policy.afk.enabled)
+                                    .disabled(!connected || busy)
+                                    .accessibility_label("AFK mode")
+                                    .on_change({
+                                        let view = cx.entity();
+                                        move |_checked, _window, cx| {
+                                            view.update(cx, |view, cx| {
+                                                view.supervisor.toggle_afk();
+                                                cx.notify();
+                                            });
+                                        }
+                                    }),
+                                false,
+                                phone,
+                            ))
+                            .child(settings_row(
+                                "AFK auto-approve read-only calls",
+                                "Allowlisted read-only tools and safe commands only (fail-closed)",
+                                Switch::new("supervisor-ro-auto-approve-toggle")
+                                    .checked(policy.afk.read_only_auto_approve)
+                                    .disabled(!connected || busy)
+                                    .accessibility_label("AFK auto-approve read-only calls")
+                                    .on_change({
+                                        let view = cx.entity();
+                                        move |_checked, _window, cx| {
+                                            view.update(cx, |view, cx| {
+                                                view.supervisor.toggle_read_only_auto_approve();
+                                                cx.notify();
+                                            });
+                                        }
+                                    }),
+                                false,
+                                phone,
+                            ))
+                            .child(settings_row(
+                                "AFK question strategy",
+                                "Rules-only in slice 1 (no model answers)",
+                                Button::new("supervisor-question-strategy")
+                                    .label(strategy_label)
+                                    .small()
+                                    .disabled(!connected || busy)
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.supervisor.cycle_question_strategy();
+                                        cx.notify();
+                                    })),
+                                false,
+                                phone,
+                            ))
+                            .child(settings_row(
+                                "AFK deny non-read-only after",
+                                "Wait time before rejecting writes with the carry-on message",
+                                settings_stepper(
+                                    "supervisor-deny-after-value",
+                                    Button::new("supervisor-deny-after-decrease")
+                                        .label("-")
+                                        .small()
+                                        .disabled(!connected || busy || policy.afk.deny_after_secs <= 1)
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.supervisor.adjust_deny_after_secs(-30);
+                                            cx.notify();
+                                        })),
+                                    format!("{}s", policy.afk.deny_after_secs),
+                                    Button::new("supervisor-deny-after-increase")
+                                        .label("+")
+                                        .small()
+                                        .disabled(!connected || busy || policy.afk.deny_after_secs >= 3600)
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.supervisor.adjust_deny_after_secs(30);
+                                            cx.notify();
+                                        })),
+                                ),
+                                false,
+                                phone,
+                            ))
+                            .child(settings_row(
+                                "Hung-command watch",
+                                "Emit one advisory notice when a tool call runs past threshold",
+                                Switch::new("supervisor-hung-watch-toggle")
+                                    .checked(policy.hung_watch.enabled)
+                                    .disabled(!connected || busy)
+                                    .accessibility_label("Hung-command watch")
+                                    .on_change({
+                                        let view = cx.entity();
+                                        move |_checked, _window, cx| {
+                                            view.update(cx, |view, cx| {
+                                                view.supervisor.toggle_hung_watch();
+                                                cx.notify();
+                                            });
+                                        }
+                                    }),
+                                false,
+                                phone,
+                            ))
+                            .child(settings_row(
+                                "Hung-command threshold",
+                                "Seconds before flagging a running tool call",
+                                settings_stepper(
+                                    "supervisor-hung-threshold-value",
+                                    Button::new("supervisor-hung-threshold-decrease")
+                                        .label("-")
+                                        .small()
+                                        .disabled(!connected || busy || policy.hung_watch.threshold_secs <= 10)
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.supervisor.adjust_hung_threshold_secs(-30);
+                                            cx.notify();
+                                        })),
+                                    format!("{}s", policy.hung_watch.threshold_secs),
+                                    Button::new("supervisor-hung-threshold-increase")
+                                        .label("+")
+                                        .small()
+                                        .disabled(!connected || busy || policy.hung_watch.threshold_secs >= 7200)
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.supervisor.adjust_hung_threshold_secs(30);
+                                            cx.notify();
+                                        })),
+                                ),
+                                false,
+                                phone,
+                            ))
+                            .child(settings_row(
+                                "Usage guard",
+                                "Emit one advisory warning when a provider window crosses threshold",
+                                Switch::new("supervisor-usage-guard-toggle")
+                                    .checked(policy.usage_guard.enabled)
+                                    .disabled(!connected || busy)
+                                    .accessibility_label("Usage guard")
+                                    .on_change({
+                                        let view = cx.entity();
+                                        move |_checked, _window, cx| {
+                                            view.update(cx, |view, cx| {
+                                                view.supervisor.toggle_usage_guard();
+                                                cx.notify();
+                                            });
+                                        }
+                                    }),
+                                false,
+                                phone,
+                            ))
+                            .child(settings_row(
+                                "Usage warning threshold",
+                                "Percent of a provider window before warning",
+                                settings_stepper(
+                                    "supervisor-usage-warn-value",
+                                    Button::new("supervisor-usage-warn-decrease")
+                                        .label("-")
+                                        .small()
+                                        .disabled(!connected || busy || policy.usage_guard.warn_at_pct <= 1)
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.supervisor.adjust_usage_warn_pct(-5);
+                                            cx.notify();
+                                        })),
+                                    format!("{}%", policy.usage_guard.warn_at_pct),
+                                    Button::new("supervisor-usage-warn-increase")
+                                        .label("+")
+                                        .small()
+                                        .disabled(!connected || busy || policy.usage_guard.warn_at_pct >= 100)
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.supervisor.adjust_usage_warn_pct(5);
+                                            cx.notify();
+                                        })),
+                                ),
+                                false,
+                                phone,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("supervisor-policy-refresh")
+                                    .label("Reload")
+                                    .ghost()
+                                    .small()
+                                    .disabled(!connected || busy)
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.refresh_supervisor_policy(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("supervisor-policy-save")
+                                    .label(if self.supervisor.saving_policy {
+                                        "Saving…"
+                                    } else {
+                                        "Save policy"
+                                    })
+                                    .primary()
+                                    .small()
+                                    .disabled(!connected || busy)
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.save_supervisor_policy(cx);
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            }
             SettingsSection::Providers => {
                 let node_name = self
                     .providers_node_id

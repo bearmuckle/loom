@@ -481,6 +481,39 @@ pub enum ServerResponse {
     Project(ProjectResponse),
     Access(AccessResponse),
     Collaboration(CollaborationResponse),
+    Supervisor(SupervisorResponse),
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum SupervisorResponse {
+    /// The supervisor policy for `scope`. When `stored` is `false`, `version`
+    /// is `0` and the supervisor is dormant for that scope.
+    Policy {
+        scope: SupervisorScope,
+        version: u64,
+        stored: bool,
+        policy: SupervisorPolicy,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        updated_at: Option<Timestamp>,
+    },
+
+    /// Journaled supervisor decisions and projected proposals.
+    Decisions {
+        decisions: Vec<SupervisorDecisionRecord>,
+        proposals: Vec<SupervisorProposalRecord>,
+    },
+
+    /// Updated proposal after a user accepted or rejected it.
+    ProposalResolved {
+        proposal: Box<SupervisorProposalRecord>,
+    },
+
+    /// Confirmation that a supervisor decision was journaled (or deduplicated).
+    DecisionRecorded {
+        decision: Box<SupervisorDecisionRecord>,
+        duplicate: bool,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

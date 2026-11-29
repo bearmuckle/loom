@@ -15,6 +15,7 @@ mod run_service;
 mod runs;
 mod session_filesystem_service;
 mod session_service;
+mod supervisor_service;
 mod workspace_service;
 
 pub(crate) use process_service::ProcessService;
@@ -23,4 +24,5 @@ pub(crate) use run_service::RunService;
 pub(crate) use runs::{log_parked_run, parked_run_last_tool_call};
 pub(crate) use session_filesystem_service::SessionFilesystemService;
 pub(crate) use session_service::SessionService;
+pub(crate) use supervisor_service::SupervisorService;
 pub(crate) use workspace_service::WorkspaceService;

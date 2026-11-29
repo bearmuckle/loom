@@ -566,6 +566,9 @@ impl InProcessConnection {
         // A connection accepted without a credential because GitHub sign-in is
         // enabled may do nothing but sign in until a person is bound to it.
         self.require_sign_in_for(request)?;
+        if self.supervisor_bot().is_some() {
+            return self.authorize_supervisor_bot_request(request);
+        }
         let Some(auth) = self.auth_session() else {
             return Ok(());
         };
@@ -1110,6 +1113,38 @@ impl InProcessConnection {
             | ClientRequest::Collaboration(loom_protocol::CollaborationRequest::GetRunRevision {
                 run_id: requested_run,
             }) => run_id = Some(*requested_run),
+            ClientRequest::Supervisor(loom_protocol::SupervisorRequest::GetPolicy {
+                scope: loom_protocol::SupervisorScope::Workspace(requested_workspace),
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::SetPolicy {
+                scope: loom_protocol::SupervisorScope::Workspace(requested_workspace),
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::ListDecisions {
+                scope: Some(loom_protocol::SupervisorScope::Workspace(requested_workspace)),
+                ..
+            }) => workspace_id = Some(*requested_workspace),
+            ClientRequest::Supervisor(loom_protocol::SupervisorRequest::GetPolicy {
+                scope: loom_protocol::SupervisorScope::Project(project_id),
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::SetPolicy {
+                scope: loom_protocol::SupervisorScope::Project(project_id),
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::ListDecisions {
+                scope: Some(loom_protocol::SupervisorScope::Project(project_id)),
+                ..
+            }) => session_id = Some(AgentSessionId::from_uuid(*project_id.as_uuid())),
+            ClientRequest::Supervisor(loom_protocol::SupervisorRequest::ListDecisions {
+                scope: None,
+                ..
+            })
+            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::ResolveProposal {
+                ..
+            }) => {}
+            ClientRequest::Supervisor(loom_protocol::SupervisorRequest::RecordDecision {
+                decision,
+            }) => workspace_id = Some(decision.workspace_id),
         }
 
         if let ClientRequest::Repository(RepositoryRequest::AttachSessionRepository {
@@ -1197,6 +1232,61 @@ impl InProcessConnection {
             ));
         }
         self.authorize_session_role(request)
+    }
+
+    /// Authorizes a request sent by the built-in supervisor bot principal.
+    ///
+    /// The bot is strictly restricted to [`supervisor_bot_capabilities()`] and
+    /// is unconditionally denied `ArchiveAgentSession`, `DeleteAgentSession`,
+    /// worktree integration/merge, policy configuration, proposal resolution,
+    /// worker credential admin, and every `Owner`-role request.
+    fn authorize_supervisor_bot_request(&self, request: &ClientRequest) -> Result<()> {
+        if matches!(
+            request,
+            ClientRequest::Session(
+                SessionRequest::ArchiveAgentSession { .. }
+                    | SessionRequest::DeleteAgentSession { .. }
+                    | SessionRequest::RestoreAgentSession { .. }
+            ) | ClientRequest::Project(
+                ProjectRequest::IntegrateProjectChild { .. }
+                    | ProjectRequest::CleanupProjectChildWorktree { .. }
+            ) | ClientRequest::Supervisor(
+                loom_protocol::SupervisorRequest::SetPolicy { .. }
+                    | loom_protocol::SupervisorRequest::ResolveProposal { .. }
+            ) | ClientRequest::Control(ControlRequest::SetArchiveRetentionPolicy { .. })
+                | ClientRequest::Workspace(
+                    WorkspaceRequest::CreateWorkspace { .. }
+                        | WorkspaceRequest::RegisterWorkspace { .. }
+                        | WorkspaceRequest::RenameWorkspace { .. }
+                        | WorkspaceRequest::SetWorkspaceConfigForWorkspace { .. }
+                        | WorkspaceRequest::CreateAgentSessionInWorkspace { .. }
+                )
+        ) || Self::is_worker_credential_admin(request)
+        {
+            return Err(LoomError::new(
+                ErrorCode::AuthorizationDenied,
+                "supervisor bot is not permitted to perform administrative, archival, or merge \
+                 requests",
+                false,
+            ));
+        }
+        if request.required_session_role() == Some(loom_core::SessionRole::Owner) {
+            return Err(LoomError::new(
+                ErrorCode::AuthorizationDenied,
+                "supervisor bot is not permitted to perform owner requests",
+                false,
+            ));
+        }
+        if let Some(required) = request.required_capability()
+            && !supervisor_bot_capabilities().contains(required)
+        {
+            return Err(LoomError::new(
+                ErrorCode::AuthorizationDenied,
+                format!("supervisor bot is not authorized for capability {required:?}"),
+                false,
+            ));
+        }
+        Ok(())
     }
 
     /// Holds a connection bound to a person to their role in the session the

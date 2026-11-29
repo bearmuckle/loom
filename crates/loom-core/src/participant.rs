@@ -70,6 +70,56 @@ pub struct ParticipantIdentity {
     pub display_name: String,
 }
 
+/// Identity of the built-in supervisor bot principal.
+///
+/// Separate from human [`ParticipantIdentity`] and from unrestricted operators:
+/// a supervisor bot holds a narrow capability set, never holds [`SessionRole::Owner`]
+/// authority, and is always attributed distinctly in collaboration and decision logs.
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+pub struct SupervisorBotIdentity {
+    pub id: ParticipantId,
+    pub display_name: String,
+}
+
+/// Default display name for the built-in supervisor bot.
+pub const DEFAULT_SUPERVISOR_BOT_DISPLAY_NAME: &str = "Loom Supervisor";
+
+/// First bytes of every participant id derived for a built-in supervisor bot.
+const SUPERVISOR_BOT_ID_NAMESPACE: [u8; 8] = *b"loombot1";
+
+/// Stable deterministic participant id for the built-in supervisor bot.
+pub fn supervisor_bot_participant_id(instance_tag: u64) -> ParticipantId {
+    let mut bytes = [0_u8; 16];
+    bytes[..8].copy_from_slice(&SUPERVISOR_BOT_ID_NAMESPACE);
+    bytes[8..].copy_from_slice(&instance_tag.to_be_bytes());
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    ParticipantId::from_uuid(uuid::Uuid::from_bytes(bytes))
+}
+
+impl SupervisorBotIdentity {
+    /// Default built-in supervisor bot identity for a worker node.
+    pub fn built_in() -> Self {
+        Self {
+            id: supervisor_bot_participant_id(1),
+            display_name: DEFAULT_SUPERVISOR_BOT_DISPLAY_NAME.to_owned(),
+        }
+    }
+}
+
+/// Authenticated principal class of a protocol connection.
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum Principal {
+    /// An unrestricted or scope-only operator connection.
+    Operator,
+    /// A human person authenticated via a person token or GitHub sign-in.
+    Person(ParticipantIdentity),
+    /// The built-in supervisor bot, restricted to its own capability set and
+    /// denied owner-only and destructive requests.
+    SupervisorBot(SupervisorBotIdentity),
+}
+
 /// First bytes of every participant id derived from a GitHub account.
 ///
 /// They keep a GitHub-derived id from colliding with a randomly generated one

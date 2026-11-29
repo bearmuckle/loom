@@ -82,7 +82,7 @@ mod build_cache;
 
 use backend::{
     CachedMirrorRefresh, MirrorFreshness, ProcessService, RepositoryService, RunService,
-    SessionFilesystemService, SessionService, WorkspaceService,
+    SessionFilesystemService, SessionService, SupervisorService, WorkspaceService,
 };
 mod connection;
 mod deployment;
@@ -101,6 +101,7 @@ mod run_handle;
 mod run_projection;
 mod serve;
 mod services;
+mod supervisor_driver;
 pub mod update;
 mod util;
 
@@ -183,6 +184,10 @@ pub use serve::{
     ProviderRegistryChoice, ServingBackend, bind_exposure_warning, ensure_state_database,
     ensure_state_database_with, open_backend, open_backend_named, open_backend_named_with,
     report_github_sign_in, start_remote_server,
+};
+pub use supervisor_driver::{
+    DEFAULT_SUPERVISOR_DRIVER_INTERVAL, SupervisorDriver, SupervisorDriverHandle,
+    run_supervisor_driver, supervisor_bot_capabilities,
 };
 pub use util::{MAX_NODE_NAME_BYTES, NODE_NAME_ENV, NODE_NAME_FLAG, resolve_node_name};
 
@@ -461,6 +466,8 @@ pub struct InProcessBackend {
     person_tokens: Mutex<PersonTokenState>,
     /// Per-run ordering of people's directions and control actions.
     collaboration: CollaborationService,
+    /// Storage-backed supervisor policies and driver wake-up signaling.
+    supervisor: SupervisorService,
     self_reference: Mutex<Weak<InProcessBackend>>,
     request_lifecycle: RwLock<u8>,
     persistence_failed: AtomicBool,
@@ -831,6 +838,10 @@ struct ConnectionIdentity {
     /// The person this connection is bound to, whether the token named them or
     /// a GitHub sign-in did.
     participant: Option<loom_core::ParticipantIdentity>,
+    /// The built-in supervisor bot principal, when this connection belongs to
+    /// the supervisor driver. Mutually exclusive with human person identity and
+    /// unrestricted operator authority.
+    supervisor_bot: Option<loom_core::SupervisorBotIdentity>,
     /// The live presence of that person. Dropping the last clone of the
     /// connection removes it from the roster.
     presence: Option<Arc<ConnectionPresence>>,
@@ -857,6 +868,22 @@ impl InProcessConnection {
     /// The person this connection is bound to, if any.
     pub fn participant(&self) -> Option<loom_core::ParticipantIdentity> {
         self.identity_state().ok()?.participant.clone()
+    }
+
+    /// The supervisor bot identity bound to this connection, if any.
+    pub fn supervisor_bot(&self) -> Option<loom_core::SupervisorBotIdentity> {
+        self.identity_state().ok()?.supervisor_bot.clone()
+    }
+
+    /// Authenticated principal class of this connection.
+    pub fn principal(&self) -> loom_core::Principal {
+        if let Some(bot) = self.supervisor_bot() {
+            return loom_core::Principal::SupervisorBot(bot);
+        }
+        if let Some(person) = self.participant() {
+            return loom_core::Principal::Person(person);
+        }
+        loom_core::Principal::Operator
     }
 
     /// Presence handle of this connection, so a transport can refresh
@@ -909,6 +936,9 @@ impl InProcessConnection {
     }
 
     fn authorized_capabilities(&self) -> CapabilitySet {
+        if self.supervisor_bot().is_some() {
+            return supervisor_bot_capabilities();
+        }
         self.auth_session()
             .and_then(|auth| auth.scope().capabilities.clone())
             .unwrap_or_else(|| self.backend.supported_capabilities.clone())

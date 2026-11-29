@@ -77,11 +77,12 @@ use crate::{
         ASK_USER_TOOL, AgentQuestion, AssistantPart, AssistantTurn, DECIDE_TOOL, EvidenceText,
         GitHubLoginKind, GitHubLoginState, InspectorTab, MAX_QUESTION_CHOICE_BYTES,
         MAX_QUESTION_CHOICES, OutputDetail, PlanState, PlanStepStatus, ProjectDeleteDialogState,
-        RenameDialogState, ReviewState, SubProjectDialogState, SystemNote, SystemTone, ThemeChoice,
-        TimelineItem, ToolPart, ToolPartStatus, UsageState, bounded, bounded_to,
-        finish_assistant_turn, push_assistant_evidence, push_assistant_reasoning,
-        push_assistant_text, run_state_for_session, run_state_is_active, run_state_is_terminal,
-        session_state_for_run, tool_part_status, upsert_tool_part,
+        RenameDialogState, ReviewState, SubProjectDialogState, SupervisorScopeChoice,
+        SupervisorState, SystemNote, SystemTone, ThemeChoice, TimelineItem, ToolPart,
+        ToolPartStatus, UsageState, bounded, bounded_to, finish_assistant_turn,
+        push_assistant_evidence, push_assistant_reasoning, push_assistant_text,
+        run_state_for_session, run_state_is_active, run_state_is_terminal, session_state_for_run,
+        tool_part_status, upsert_tool_part,
     },
     syntax::{self, Language},
     theme::{
@@ -143,14 +144,16 @@ enum CompletionKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SettingsSection {
     Agents,
+    Supervisor,
     Providers,
     Workers,
     Appearance,
     About,
 }
 
-const SETTINGS_SECTIONS: [(SettingsSection, &str); 5] = [
+const SETTINGS_SECTIONS: [(SettingsSection, &str); 6] = [
     (SettingsSection::Agents, "Agents"),
+    (SettingsSection::Supervisor, "Supervisor"),
     (SettingsSection::Providers, "Providers"),
     (SettingsSection::Workers, "Workers"),
     (SettingsSection::Appearance, "Appearance"),
@@ -813,6 +816,7 @@ pub(crate) struct LoomView {
     pub(crate) session_state: AgentSessionState,
     pub(crate) run_state: Option<AgentRunState>,
     pub(crate) review: ReviewState,
+    pub(crate) supervisor: SupervisorState,
     session_repositories: Vec<SessionRepository>,
     session_directories: Vec<SessionDirectory>,
     selected_repository_id: Option<RepositoryId>,
@@ -2329,6 +2333,7 @@ impl LoomView {
             session_state: active_session.state,
             run_state: None,
             review: ReviewState::default(),
+            supervisor: SupervisorState::default(),
             session_repositories: Vec::new(),
             session_directories: Vec::new(),
             selected_repository_id: None,
@@ -2484,6 +2489,7 @@ mod runs;
 mod sessions;
 mod source;
 mod sub_project;
+mod supervisor;
 mod surfaces;
 mod timeline;
 mod timeline_scroller;

@@ -26,6 +26,9 @@ impl InProcessConnection {
     /// from the authenticated credential; operator connections that are not
     /// bound to a person are reported as [`Author::Operator`].
     pub(crate) fn author(&self, session_id: AgentSessionId) -> Result<Author> {
+        if let Some(bot) = self.supervisor_bot() {
+            return Ok(Author::SupervisorBot { bot });
+        }
         let Some(participant) = self.participant() else {
             return Ok(Author::Operator);
         };

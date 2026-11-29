@@ -121,7 +121,7 @@ impl InProcessConnection {
     /// credential. A pre-login connection that signed in, a credential-bound
     /// person, and a token narrowed by scope are governed by their roles instead.
     pub(crate) fn retains_operator_authority(&self) -> bool {
-        if self.pre_login {
+        if self.pre_login || self.supervisor_bot().is_some() {
             return false;
         }
         match self.auth_session() {

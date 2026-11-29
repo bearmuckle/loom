@@ -57,7 +57,8 @@ pub use filesystem::{
 pub use id::{
     AccessRequestId, ActivityId, AgentMessageId, AgentSessionId, CheckpointId, CredentialId,
     EventSequence, InteractionId, ParticipantId, ProjectId, ProjectManagerWaitId, RepositoryId,
-    RequestId, RunAttemptId, RunId, StepId, TaskId, TerminalId, ToolCallId, WorkspaceId,
+    RequestId, RunAttemptId, RunId, StepId, SupervisorDecisionId, SupervisorProposalId, TaskId,
+    TerminalId, ToolCallId, WorkspaceId,
 };
 pub use jev::{
     DEFAULT_MAX_DECIDE_CALLS_PER_RUN, JevPolicy, JevSettings, ProjectJevPolicy, SessionJevPolicy,
@@ -65,9 +66,10 @@ pub use jev::{
 };
 pub use limits::{DeciderUsage, LimitKind, LimitStatus, SessionLimits, UsageSnapshot};
 pub use participant::{
-    AccessRequestDecision, GitHubSignInStatus, MAX_ACCESS_REQUEST_NOTE_BYTES,
-    MAX_PARTICIPANT_DISPLAY_NAME_BYTES, ParticipantIdentity, PresenceStatus, RosterEntry,
-    SessionAccessRequest, SessionGrant, SessionRole, github_participant_id,
+    AccessRequestDecision, DEFAULT_SUPERVISOR_BOT_DISPLAY_NAME, GitHubSignInStatus,
+    MAX_ACCESS_REQUEST_NOTE_BYTES, MAX_PARTICIPANT_DISPLAY_NAME_BYTES, ParticipantIdentity,
+    PresenceStatus, Principal, RosterEntry, SessionAccessRequest, SessionGrant, SessionRole,
+    SupervisorBotIdentity, github_participant_id, supervisor_bot_participant_id,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use paths::{

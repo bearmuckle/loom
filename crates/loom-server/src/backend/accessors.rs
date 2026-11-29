@@ -30,7 +30,35 @@ impl InProcessBackend {
             identity: Arc::new(Mutex::new(ConnectionIdentity {
                 auth: Some(auth),
                 participant,
+                supervisor_bot: None,
                 presence,
+                person_token: None,
+            })),
+            pre_login: false,
+            max_response_bytes: None,
+        }
+    }
+
+    /// Opens an ordinary client connection authenticated as the built-in
+    /// supervisor bot principal with its restricted capability set.
+    pub fn connect_supervisor_bot(self: &Arc<Self>) -> InProcessConnection {
+        self.connect_supervisor_bot_with_identity(loom_core::SupervisorBotIdentity::built_in())
+    }
+
+    /// Opens an ordinary client connection authenticated as a specific
+    /// supervisor bot principal.
+    pub fn connect_supervisor_bot_with_identity(
+        self: &Arc<Self>,
+        bot: loom_core::SupervisorBotIdentity,
+    ) -> InProcessConnection {
+        InProcessConnection {
+            backend: Arc::clone(self),
+            negotiated_capabilities: Arc::new(Mutex::new(None)),
+            identity: Arc::new(Mutex::new(ConnectionIdentity {
+                auth: None,
+                participant: None,
+                supervisor_bot: Some(bot),
+                presence: None,
                 person_token: None,
             })),
             pre_login: false,

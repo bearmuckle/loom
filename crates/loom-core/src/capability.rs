@@ -77,6 +77,10 @@ pub enum Capability {
     /// before it is bound to a person; see the pre-login state described in
     /// `docs/protocol.md`.
     GitHubSignIn,
+    /// Allows configuring supervisor policies and resolving supervisor proposals.
+    ConfigureSupervisor,
+    /// Allows reading supervisor policies and decision/proposal logs.
+    ReadSupervisorDecisions,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

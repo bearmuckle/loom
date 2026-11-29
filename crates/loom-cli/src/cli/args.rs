@@ -12,8 +12,12 @@ use std::{
     str::FromStr,
 };
 
-use loom_core::{AgentSessionId, RequestId, RunId, TaskId, ToolCallId, WorkspaceId};
+use loom_core::{
+    AgentSessionId, ProjectId, RequestId, RunId, SupervisorProposalId, TaskId, Timestamp,
+    ToolCallId, WorkspaceId,
+};
 use loom_model::ModelId;
+use loom_protocol::{QuestionStrategy, SupervisorScope};
 
 /// The budget `--max-bytes` defaults to.
 pub(crate) const DEFAULT_MAX_BYTES: usize = 4096;
@@ -116,6 +120,25 @@ Verbs:
                 [--sub-agent <duration>]
                                     store a worker-wide archive-retention
                                     policy; the next sweep applies it
+  supervisor policy get (--workspace <id> | --project <id>)
+                                    report the supervisor policy for a
+                                    workspace or project
+  supervisor policy set (--workspace <id> | --project <id>)
+                        [--expected-version <n>] [--afk <bool>]
+                        [--read-only-auto-approve <bool>]
+                        [--question-strategy simplest|escalate]
+                        [--deny-after <secs>] [--carry-on-message <text>]
+                        [--hung-watch <bool>] [--hung-threshold <secs>]
+                        [--usage-guard <bool>] [--usage-warn-pct <1..100>]
+                        [--policy-json <json>] [--request-id <uuid>]
+                                    store a workspace or project supervisor
+                                    policy with optimistic concurrency
+  supervisor decisions [--workspace <id> | --project <id>] [--since <unix-ms>]
+                       [--limit <n>]
+                                    list journaled supervisor decisions and
+                                    open proposals
+  supervisor resolve <proposal-id> (--accept | --reject) [--request-id <uuid>]
+                                    accept or reject a supervisor proposal
   cache prune [--yes] [--cache-root <path>]
                                     list the per-session build caches of the
                                     connected worker's instance with their
@@ -843,6 +866,24 @@ impl ProjectChildAction {
     }
 }
 
+/// The flags of `supervisor policy set`.
+#[derive(Clone, Debug)]
+pub(crate) struct SupervisorPolicySetArgs {
+    pub scope: SupervisorScope,
+    pub expected_version: Option<u64>,
+    pub afk_enabled: Option<bool>,
+    pub read_only_auto_approve: Option<bool>,
+    pub question_strategy: Option<QuestionStrategy>,
+    pub deny_after_secs: Option<u64>,
+    pub carry_on_message: Option<String>,
+    pub hung_watch_enabled: Option<bool>,
+    pub hung_threshold_secs: Option<u64>,
+    pub usage_guard_enabled: Option<bool>,
+    pub usage_warn_at_pct: Option<u8>,
+    pub policy_json: Option<String>,
+    pub request_id: Option<RequestId>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Verb {
     Doctor,
@@ -918,6 +959,20 @@ pub(crate) enum Verb {
     },
     RetentionGet,
     RetentionSet(RetentionSetArgs),
+    SupervisorPolicyGet {
+        scope: SupervisorScope,
+    },
+    SupervisorPolicySet(Box<SupervisorPolicySetArgs>),
+    SupervisorDecisions {
+        scope: Option<SupervisorScope>,
+        since: Option<Timestamp>,
+        limit: Option<u32>,
+    },
+    SupervisorResolve {
+        proposal_id: SupervisorProposalId,
+        accept: bool,
+        request_id: Option<RequestId>,
+    },
     /// `cache prune`: list the per-session build caches, and remove the ones of
     /// archived or vanished sessions under `--yes`.
     CachePrune(CachePruneArgs),
@@ -1101,6 +1156,10 @@ impl Verb {
             | Verb::Ls { .. }
             | Verb::RetentionGet
             | Verb::RetentionSet(_)
+            | Verb::SupervisorPolicyGet { .. }
+            | Verb::SupervisorPolicySet(_)
+            | Verb::SupervisorDecisions { .. }
+            | Verb::SupervisorResolve { .. }
             | Verb::CachePrune(_)
             | Verb::ProvidersList
             | Verb::ProvidersSetKey(_)
@@ -1230,6 +1289,10 @@ pub(crate) fn verb_name(verb: &Verb) -> &'static str {
         Verb::Result { .. } => "result",
         Verb::RetentionGet => "retention get",
         Verb::RetentionSet(_) => "retention set",
+        Verb::SupervisorPolicyGet { .. } => "supervisor policy get",
+        Verb::SupervisorPolicySet(_) => "supervisor policy set",
+        Verb::SupervisorDecisions { .. } => "supervisor decisions",
+        Verb::SupervisorResolve { .. } => "supervisor resolve",
         Verb::CachePrune(_) => "cache prune",
         Verb::ProvidersList => "providers list",
         Verb::ProvidersSetKey(_) => "providers set-key",
@@ -1318,6 +1381,7 @@ pub(crate) fn named_verb(arguments: &[String]) -> &'static str {
             "liveness" => "liveness",
             "result" => "result",
             "retention" => "retention",
+            "supervisor" => "supervisor",
             "cache" => "cache",
             "providers" => "providers",
             "jev" => "jev",
@@ -2721,6 +2785,19 @@ fn arity(name: &str) -> Option<bool> {
         "--no-child-model" | "--clear" => false,
         "--source" | "--state" | "--state-file" | "--question" | "--option" | "--threshold" => true,
         "--apply" => false,
+        "--expected-version"
+        | "--afk"
+        | "--read-only-auto-approve"
+        | "--question-strategy"
+        | "--deny-after"
+        | "--carry-on-message"
+        | "--hung-watch"
+        | "--hung-threshold"
+        | "--usage-guard"
+        | "--usage-warn-pct"
+        | "--policy-json"
+        | "--since" => true,
+        "--accept" | "--reject" => false,
         _ => return None,
     })
 }
@@ -3075,6 +3152,7 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Parsed, String> {
             }
         }
         "retention" => parse_retention(&mut flags, rest)?,
+        "supervisor" => parse_supervisor(&mut flags, rest)?,
         "cache" => parse_cache(&mut flags, rest)?,
         "providers" => parse_providers(&mut flags, rest)?,
         "models" => parse_models(&mut flags, rest)?,
@@ -3252,6 +3330,207 @@ fn parse_retention(flags: &mut FlagSet, rest: &[String]) -> Result<Verb, String>
         }
         other => Err(format!(
             "unknown retention sub-verb '{other}'; use get or set"
+        )),
+    }
+}
+
+fn parse_bool_flag(flag: &str, value: &str) -> Result<bool, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        other => Err(format!(
+            "{flag} must be true/false (or on/off, 1/0), got '{other}'"
+        )),
+    }
+}
+
+fn parse_supervisor_scope(
+    flags: &mut FlagSet,
+    required: bool,
+) -> Result<Option<SupervisorScope>, String> {
+    let workspace = flags.value("--workspace");
+    let project = flags.value("--project");
+    match (workspace, project) {
+        (Some(_), Some(_)) => Err("--workspace and --project are mutually exclusive".to_owned()),
+        (Some(ws), None) => Ok(Some(SupervisorScope::Workspace(parse_id(
+            "workspace id",
+            &ws,
+        )?))),
+        (None, Some(proj)) => Ok(Some(SupervisorScope::Project(parse_id::<ProjectId>(
+            "project id",
+            &proj,
+        )?))),
+        (None, None) if required => {
+            Err("supervisor policy requires --workspace <id> or --project <id>".to_owned())
+        }
+        (None, None) => Ok(None),
+    }
+}
+
+fn parse_supervisor(flags: &mut FlagSet, rest: &[String]) -> Result<Verb, String> {
+    let Some(sub_verb) = rest.first() else {
+        return Err("supervisor requires 'policy', 'decisions', or 'resolve'".to_owned());
+    };
+    match sub_verb.as_str() {
+        "policy" => {
+            let Some(action) = rest.get(1) else {
+                return Err("supervisor policy requires 'get' or 'set'".to_owned());
+            };
+            if rest.len() > 2 {
+                return Err(format!(
+                    "supervisor policy takes one sub-verb, got '{}'",
+                    rest[2]
+                ));
+            }
+            flags.verb = format!("supervisor policy {action}");
+            let scope = parse_supervisor_scope(flags, true)?.expect("required scope");
+            match action.as_str() {
+                "get" => Ok(Verb::SupervisorPolicyGet { scope }),
+                "set" => {
+                    let expected_version = match flags.value("--expected-version") {
+                        Some(v) => Some(
+                            v.parse::<u64>()
+                                .map_err(|_| format!("invalid --expected-version '{v}'"))?,
+                        ),
+                        None => None,
+                    };
+                    let afk_enabled = match flags.value("--afk") {
+                        Some(v) => Some(parse_bool_flag("--afk", &v)?),
+                        None => None,
+                    };
+                    let read_only_auto_approve = match flags.value("--read-only-auto-approve") {
+                        Some(v) => Some(parse_bool_flag("--read-only-auto-approve", &v)?),
+                        None => None,
+                    };
+                    let question_strategy = match flags.value("--question-strategy") {
+                        Some(v) => Some(match v.trim().to_ascii_lowercase().as_str() {
+                            "simplest" => QuestionStrategy::Simplest,
+                            "escalate" => QuestionStrategy::Escalate,
+                            other => {
+                                return Err(format!(
+                                    "--question-strategy must be 'simplest' or 'escalate', got '{other}'"
+                                ));
+                            }
+                        }),
+                        None => None,
+                    };
+                    let deny_after_secs = match flags.value("--deny-after") {
+                        Some(v) => Some(
+                            v.parse::<u64>()
+                                .map_err(|_| format!("invalid --deny-after '{v}'"))?,
+                        ),
+                        None => None,
+                    };
+                    let carry_on_message = flags.value("--carry-on-message");
+                    let hung_watch_enabled = match flags.value("--hung-watch") {
+                        Some(v) => Some(parse_bool_flag("--hung-watch", &v)?),
+                        None => None,
+                    };
+                    let hung_threshold_secs = match flags.value("--hung-threshold") {
+                        Some(v) => Some(
+                            v.parse::<u64>()
+                                .map_err(|_| format!("invalid --hung-threshold '{v}'"))?,
+                        ),
+                        None => None,
+                    };
+                    let usage_guard_enabled = match flags.value("--usage-guard") {
+                        Some(v) => Some(parse_bool_flag("--usage-guard", &v)?),
+                        None => None,
+                    };
+                    let usage_warn_at_pct = match flags.value("--usage-warn-pct") {
+                        Some(v) => Some(
+                            v.parse::<u8>()
+                                .map_err(|_| format!("invalid --usage-warn-pct '{v}'"))?,
+                        ),
+                        None => None,
+                    };
+                    let policy_json = flags.value("--policy-json");
+                    let request_id = match flags.value("--request-id") {
+                        Some(v) => Some(parse_id("request id", &v)?),
+                        None => None,
+                    };
+                    Ok(Verb::SupervisorPolicySet(Box::new(
+                        SupervisorPolicySetArgs {
+                            scope,
+                            expected_version,
+                            afk_enabled,
+                            read_only_auto_approve,
+                            question_strategy,
+                            deny_after_secs,
+                            carry_on_message,
+                            hung_watch_enabled,
+                            hung_threshold_secs,
+                            usage_guard_enabled,
+                            usage_warn_at_pct,
+                            policy_json,
+                            request_id,
+                        },
+                    )))
+                }
+                other => Err(format!(
+                    "unknown supervisor policy sub-verb '{other}'; use get or set"
+                )),
+            }
+        }
+        "decisions" => {
+            if rest.len() > 1 {
+                return Err(format!(
+                    "supervisor decisions takes no positional arguments, got '{}'",
+                    rest[1]
+                ));
+            }
+            flags.verb = "supervisor decisions".to_owned();
+            let scope = parse_supervisor_scope(flags, false)?;
+            let since = match flags.value("--since") {
+                Some(v) => Some(Timestamp::from_unix_millis(
+                    v.parse::<u64>()
+                        .map_err(|_| format!("invalid --since '{v}' (expected unix ms)"))?,
+                )),
+                None => None,
+            };
+            let limit = match flags.value("--limit") {
+                Some(v) => Some(
+                    v.parse::<u32>()
+                        .map_err(|_| format!("invalid --limit '{v}'"))?,
+                ),
+                None => None,
+            };
+            Ok(Verb::SupervisorDecisions {
+                scope,
+                since,
+                limit,
+            })
+        }
+        "resolve" => {
+            let Some(proposal_arg) = rest.get(1) else {
+                return Err("supervisor resolve requires a <proposal-id>".to_owned());
+            };
+            if rest.len() > 2 {
+                return Err(format!(
+                    "supervisor resolve takes one proposal id, got '{}'",
+                    rest[2]
+                ));
+            }
+            flags.verb = "supervisor resolve".to_owned();
+            let accept = flags.flag("--accept");
+            let reject = flags.flag("--reject");
+            if accept == reject {
+                return Err(
+                    "supervisor resolve requires exactly one of --accept or --reject".to_owned(),
+                );
+            }
+            let request_id = match flags.value("--request-id") {
+                Some(v) => Some(parse_id("request id", &v)?),
+                None => None,
+            };
+            Ok(Verb::SupervisorResolve {
+                proposal_id: parse_id("proposal id", proposal_arg)?,
+                accept,
+                request_id,
+            })
+        }
+        other => Err(format!(
+            "unknown supervisor sub-verb '{other}'; use policy, decisions, or resolve"
         )),
     }
 }

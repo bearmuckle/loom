@@ -5,7 +5,7 @@ Copyright (C) 2026 Björn Harrtell. See [COPYRIGHT](COPYRIGHT).
 Loom's Rust crates declare their license in each crate's `Cargo.toml`:
 
 - Crates that do not depend on AGPL code use `GPL-3.0-only`: `loom-build`,
-  `loom-core`, `loom-model`, `loom-session`, `loom-persistence`,
+  `loom-core`, `loom-supervisor`, `loom-model`, `loom-session`, `loom-persistence`,
   `loom-providers`, `loom-agent`, `loom-context`, `loom-process`,
   `loom-tools`, `loom-vcs`, `loom-sessionfs`, and `loom-harness`.
 - `loom-protocol` and crates that depend on it use `AGPL-3.0-only`:

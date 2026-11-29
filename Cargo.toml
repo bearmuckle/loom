@@ -9,6 +9,7 @@ members = [
     "crates/loom-process",
     "crates/loom-harness",
     "crates/loom-model",
+    "crates/loom-supervisor",
     "crates/loom-protocol",
     "crates/loom-providers",
     "crates/loom-agent",
@@ -49,6 +50,7 @@ loom-vcs = { path = "crates/loom-vcs" }
 loom-process = { path = "crates/loom-process" }
 loom-harness = { path = "crates/loom-harness" }
 loom-model = { path = "crates/loom-model" }
+loom-supervisor = { path = "crates/loom-supervisor" }
 loom-protocol = { path = "crates/loom-protocol" }
 loom-providers = { path = "crates/loom-providers" }
 loom-agent = { path = "crates/loom-agent" }

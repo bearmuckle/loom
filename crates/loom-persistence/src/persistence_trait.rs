@@ -1288,6 +1288,63 @@ impl<T: ProjectRepository + ?Sized> ProjectRepository for Arc<T> {
     }
 }
 
+pub trait SupervisorRepository: Send + Sync {
+    fn load_supervisor_policy(
+        &self,
+        scope: loom_supervisor::SupervisorScope,
+    ) -> Result<Option<loom_supervisor::StoredSupervisorPolicy>>;
+    fn load_all_supervisor_policies(&self) -> Result<Vec<loom_supervisor::StoredSupervisorPolicy>>;
+    fn save_supervisor_policy(
+        &self,
+        scope: loom_supervisor::SupervisorScope,
+        expected_version: u64,
+        policy: &loom_supervisor::SupervisorPolicy,
+        updated_at: Timestamp,
+    ) -> Result<loom_supervisor::StoredSupervisorPolicy>;
+}
+
+impl SupervisorRepository for FilePersistence {
+    fn load_supervisor_policy(
+        &self,
+        scope: loom_supervisor::SupervisorScope,
+    ) -> Result<Option<loom_supervisor::StoredSupervisorPolicy>> {
+        FilePersistence::load_supervisor_policy(self, scope)
+    }
+    fn load_all_supervisor_policies(&self) -> Result<Vec<loom_supervisor::StoredSupervisorPolicy>> {
+        FilePersistence::load_all_supervisor_policies(self)
+    }
+    fn save_supervisor_policy(
+        &self,
+        scope: loom_supervisor::SupervisorScope,
+        expected_version: u64,
+        policy: &loom_supervisor::SupervisorPolicy,
+        updated_at: Timestamp,
+    ) -> Result<loom_supervisor::StoredSupervisorPolicy> {
+        FilePersistence::save_supervisor_policy(self, scope, expected_version, policy, updated_at)
+    }
+}
+
+impl<T: SupervisorRepository + ?Sized> SupervisorRepository for Arc<T> {
+    fn load_supervisor_policy(
+        &self,
+        scope: loom_supervisor::SupervisorScope,
+    ) -> Result<Option<loom_supervisor::StoredSupervisorPolicy>> {
+        (**self).load_supervisor_policy(scope)
+    }
+    fn load_all_supervisor_policies(&self) -> Result<Vec<loom_supervisor::StoredSupervisorPolicy>> {
+        (**self).load_all_supervisor_policies()
+    }
+    fn save_supervisor_policy(
+        &self,
+        scope: loom_supervisor::SupervisorScope,
+        expected_version: u64,
+        policy: &loom_supervisor::SupervisorPolicy,
+        updated_at: Timestamp,
+    ) -> Result<loom_supervisor::StoredSupervisorPolicy> {
+        (**self).save_supervisor_policy(scope, expected_version, policy, updated_at)
+    }
+}
+
 pub trait Persistence:
     CatalogRepository
     + SessionRepository
@@ -1295,6 +1352,7 @@ pub trait Persistence:
     + FilesystemRepository
     + FeedRepository
     + ProjectRepository
+    + SupervisorRepository
 {
 }
 impl<
@@ -1303,7 +1361,8 @@ impl<
         + RunRepository
         + FilesystemRepository
         + FeedRepository
-        + ProjectRepository,
+        + ProjectRepository
+        + SupervisorRepository,
 > Persistence for T
 {
 }

@@ -16,6 +16,7 @@ mod run_control;
 mod run_query;
 mod session;
 mod session_events;
+mod supervisor;
 mod task;
 mod terminal;
 mod usage;
@@ -356,6 +357,7 @@ impl InProcessConnection {
             }
             ClientRequest::Access(_) => self.access_dispatch(request, request_id),
             ClientRequest::Collaboration(_) => self.collaboration_dispatch(request, request_id),
+            ClientRequest::Supervisor(_) => self.supervisor_dispatch(request, request_id),
         }
     }
 }

@@ -11,12 +11,14 @@ use gpui_kit::component::diff::{DiffFile, DiffState};
 use gpui_kit::{AppContext, Entity};
 use loom_core::{
     AgentSessionId, AgentSessionSnapshot, AgentSessionState, EventSequence, PolicyEvaluation,
-    ToolCallId, UsageSnapshot,
+    SupervisorProposalId, Timestamp, ToolCallId, UsageSnapshot,
 };
 use loom_model::{ProviderSummary, ProviderUsageSummary, UsageLimits};
 use loom_protocol::{
     ActivityDetail, AgentPlanProgress, AgentRunState, GitDiff, GitRepositoryStatus,
-    SessionFilesystemChange, SessionFilesystemFile,
+    QuestionStrategy, SessionFilesystemChange, SessionFilesystemFile, SupervisorDecisionRecord,
+    SupervisorOverview, SupervisorPolicy, SupervisorProposalRecord, SupervisorProposalStatus,
+    SupervisorScope,
 };
 use serde::{Deserialize, Serialize};
 
@@ -30,16 +32,19 @@ pub(crate) enum InspectorTab {
     Run,
     /// The session roster, access, run credential, and repository access.
     People,
+    /// Built-in supervisor decision log, overview on return, and open proposals.
+    Supervisor,
 }
 
 impl InspectorTab {
-    pub(crate) const ALL: [Self; 3] = [Self::Changes, Self::Run, Self::People];
+    pub(crate) const ALL: [Self; 4] = [Self::Changes, Self::Run, Self::People, Self::Supervisor];
 
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Changes => "Changes",
             Self::Run => "Run",
             Self::People => "People",
+            Self::Supervisor => "Supervisor",
         }
     }
 
@@ -48,6 +53,124 @@ impl InspectorTab {
             .iter()
             .position(|candidate| *candidate == self)
             .unwrap_or(0)
+    }
+}
+
+/// Which scope the Supervisor settings page is editing.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum SupervisorScopeChoice {
+    #[default]
+    Workspace,
+    Project,
+}
+
+/// Client-side projection of supervisor policy, decisions, and open proposals.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct SupervisorState {
+    pub(crate) scope_choice: SupervisorScopeChoice,
+    pub(crate) scope: Option<SupervisorScope>,
+    pub(crate) version: u64,
+    pub(crate) stored: bool,
+    pub(crate) policy: SupervisorPolicy,
+    pub(crate) decisions: Vec<SupervisorDecisionRecord>,
+    pub(crate) proposals: Vec<SupervisorProposalRecord>,
+    pub(crate) loading_policy: bool,
+    pub(crate) saving_policy: bool,
+    pub(crate) loading_decisions: bool,
+    pub(crate) resolving_proposal: Option<SupervisorProposalId>,
+    pub(crate) error: Option<String>,
+    pub(crate) last_viewed_at: Option<Timestamp>,
+}
+
+impl SupervisorState {
+    pub(crate) fn apply_policy(
+        &mut self,
+        scope: SupervisorScope,
+        version: u64,
+        stored: bool,
+        policy: SupervisorPolicy,
+    ) {
+        self.scope = Some(scope);
+        self.version = version;
+        self.stored = stored;
+        self.policy = policy;
+        self.loading_policy = false;
+        self.saving_policy = false;
+        self.error = None;
+    }
+
+    pub(crate) fn apply_decisions(
+        &mut self,
+        decisions: Vec<SupervisorDecisionRecord>,
+        proposals: Vec<SupervisorProposalRecord>,
+    ) {
+        self.decisions = decisions;
+        self.proposals = proposals;
+        self.loading_decisions = false;
+        self.error = None;
+    }
+
+    pub(crate) fn apply_proposal_resolved(&mut self, updated: SupervisorProposalRecord) {
+        self.resolving_proposal = None;
+        self.error = None;
+        if let Some(existing) = self
+            .proposals
+            .iter_mut()
+            .find(|proposal| proposal.id == updated.id)
+        {
+            *existing = updated;
+        } else {
+            self.proposals.push(updated);
+        }
+    }
+
+    pub(crate) fn open_proposals(&self) -> Vec<&SupervisorProposalRecord> {
+        self.proposals
+            .iter()
+            .filter(|proposal| proposal.status == SupervisorProposalStatus::Pending)
+            .collect()
+    }
+
+    pub(crate) fn overview(&self) -> SupervisorOverview {
+        SupervisorOverview::from_records(&self.decisions, &self.proposals)
+    }
+
+    pub(crate) fn toggle_afk(&mut self) {
+        self.policy.afk.enabled = !self.policy.afk.enabled;
+    }
+
+    pub(crate) fn toggle_read_only_auto_approve(&mut self) {
+        self.policy.afk.read_only_auto_approve = !self.policy.afk.read_only_auto_approve;
+    }
+
+    pub(crate) fn cycle_question_strategy(&mut self) {
+        self.policy.afk.question_strategy = match self.policy.afk.question_strategy {
+            QuestionStrategy::Escalate => QuestionStrategy::Simplest,
+            QuestionStrategy::Simplest => QuestionStrategy::Escalate,
+        };
+    }
+
+    pub(crate) fn adjust_deny_after_secs(&mut self, delta: i64) {
+        let next = (self.policy.afk.deny_after_secs as i64 + delta).clamp(1, 3600);
+        self.policy.afk.deny_after_secs = next as u64;
+    }
+
+    pub(crate) fn toggle_hung_watch(&mut self) {
+        self.policy.hung_watch.enabled = !self.policy.hung_watch.enabled;
+    }
+
+    pub(crate) fn adjust_hung_threshold_secs(&mut self, delta: i64) {
+        let next = (self.policy.hung_watch.threshold_secs as i64 + delta).clamp(10, 7200);
+        self.policy.hung_watch.threshold_secs = next as u64;
+    }
+
+    pub(crate) fn toggle_usage_guard(&mut self) {
+        self.policy.usage_guard.enabled = !self.policy.usage_guard.enabled;
+    }
+
+    pub(crate) fn adjust_usage_warn_pct(&mut self, delta: i16) {
+        let next = (i16::from(self.policy.usage_guard.warn_at_pct) + delta).clamp(1, 100);
+        self.policy.usage_guard.warn_at_pct = next as u8;
     }
 }
 
@@ -391,7 +514,7 @@ impl ReviewState {
                 self.changes_seen_key = Some(self.changes_content_key());
             }
             InspectorTab::Run => self.unread.plan = false,
-            InspectorTab::People => {}
+            InspectorTab::People | InspectorTab::Supervisor => {}
         }
     }
 
@@ -1071,11 +1194,96 @@ mod tests {
     fn inspector_tabs_report_stable_labels_and_indexes() {
         assert_eq!(
             InspectorTab::ALL.map(InspectorTab::label),
-            ["Changes", "Run", "People"]
+            ["Changes", "Run", "People", "Supervisor"]
         );
         for (index, tab) in InspectorTab::ALL.into_iter().enumerate() {
             assert_eq!(tab.index(), index);
         }
+    }
+
+    #[test]
+    fn supervisor_state_tracks_toggles_thresholds_decisions_and_proposals() {
+        let mut state = SupervisorState::default();
+        assert!(!state.stored);
+        assert_eq!(state.version, 0);
+        assert!(!state.policy.afk.enabled);
+        assert!(state.policy.hung_watch.enabled);
+        assert!(state.policy.usage_guard.enabled);
+
+        state.toggle_afk();
+        assert!(state.policy.afk.enabled);
+        state.toggle_read_only_auto_approve();
+        assert!(!state.policy.afk.read_only_auto_approve);
+        state.cycle_question_strategy();
+        assert_eq!(
+            state.policy.afk.question_strategy,
+            QuestionStrategy::Simplest
+        );
+        state.adjust_deny_after_secs(-10_000);
+        assert_eq!(state.policy.afk.deny_after_secs, 1);
+        state.adjust_hung_threshold_secs(100_000);
+        assert_eq!(state.policy.hung_watch.threshold_secs, 7200);
+        state.toggle_hung_watch();
+        assert!(!state.policy.hung_watch.enabled);
+        state.toggle_usage_guard();
+        assert!(!state.policy.usage_guard.enabled);
+        state.adjust_usage_warn_pct(50);
+        assert_eq!(state.policy.usage_guard.warn_at_pct, 100);
+        state.adjust_usage_warn_pct(-200);
+        assert_eq!(state.policy.usage_guard.warn_at_pct, 1);
+
+        let ws_id = loom_core::WorkspaceId::new();
+        let session_id = AgentSessionId::new();
+        let scope = SupervisorScope::Workspace(ws_id);
+        let decision_id = loom_core::SupervisorDecisionId::new();
+        let proposal_id = SupervisorProposalId::new();
+
+        state.apply_policy(scope, 2, true, SupervisorPolicy::default());
+        assert_eq!(state.scope, Some(scope));
+        assert_eq!(state.version, 2);
+        assert!(state.stored);
+
+        let decisions = vec![SupervisorDecisionRecord {
+            id: decision_id,
+            scope,
+            workspace_id: ws_id,
+            project_id: None,
+            session_id: Some(session_id),
+            run_id: None,
+            tool_call_id: None,
+            policy_version: 2,
+            action: loom_protocol::SupervisorAction::ProposeArchive {
+                session_id,
+                reason: "done".to_owned(),
+            },
+            outcome: loom_protocol::SupervisorDecisionOutcome::Recorded,
+            dedupe_key: None,
+            created_at: Timestamp::from_unix_millis(1000),
+        }];
+        let proposals = vec![SupervisorProposalRecord {
+            id: proposal_id,
+            decision_id,
+            scope,
+            workspace_id: ws_id,
+            session_id: Some(session_id),
+            action: loom_protocol::SupervisorAction::ProposeArchive {
+                session_id,
+                reason: "done".to_owned(),
+            },
+            status: SupervisorProposalStatus::Pending,
+            created_at: Timestamp::from_unix_millis(1000),
+            resolved_at: None,
+        }];
+        state.apply_decisions(decisions, proposals.clone());
+        assert_eq!(state.open_proposals().len(), 1);
+        assert_eq!(state.overview().open_proposals_count, 1);
+
+        let mut accepted = proposals[0].clone();
+        accepted.status = SupervisorProposalStatus::Accepted;
+        accepted.resolved_at = Some(Timestamp::from_unix_millis(2000));
+        state.apply_proposal_resolved(accepted);
+        assert!(state.open_proposals().is_empty());
+        assert_eq!(state.overview().open_proposals_count, 0);
     }
 
     #[test]

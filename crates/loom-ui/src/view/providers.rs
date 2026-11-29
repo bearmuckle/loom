@@ -745,6 +745,9 @@ impl LoomView {
         self.refresh_github_write_access(node_id.clone(), cx);
         self.refresh_github_repository_access(node_id.clone(), cx);
         self.load_provider_scope(node_id, cx);
+        if section == SettingsSection::Supervisor {
+            self.refresh_supervisor_policy(cx);
+        }
         cx.notify();
     }
 

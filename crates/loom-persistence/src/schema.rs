@@ -514,6 +514,15 @@ CREATE TABLE IF NOT EXISTS project_child_models (
     ),
     PRIMARY KEY(project_id, kind)
 ) WITHOUT ROWID, STRICT;
+-- Versioned supervisor policy per workspace or project (never per session).
+CREATE TABLE IF NOT EXISTS supervisor_policies (
+    scope_kind TEXT NOT NULL CHECK(scope_kind IN ('workspace', 'project')),
+    scope_id BLOB NOT NULL CHECK(length(scope_id) = 16),
+    version INTEGER NOT NULL CHECK(version >= 1),
+    policy_json TEXT NOT NULL CHECK(length(CAST(policy_json AS BLOB)) <= 65536),
+    updated_at INTEGER NOT NULL CHECK(updated_at >= 0),
+    PRIMARY KEY(scope_kind, scope_id)
+) WITHOUT ROWID, STRICT;
 -- People the backend knows. Identity is derived by the server from the
 -- credential a connection authenticated with; the display name is the one the
 -- operator bound to that credential.
@@ -1516,6 +1525,11 @@ fn migrate_schema_transaction(connection: &Connection, from_version: u32) -> Res
                     }
                 }
                 version = 23;
+            }
+            // v24 adds the `supervisor_policies` table via the idempotent
+            // baseline schema batch below.
+            23 => {
+                version = 24;
             }
             other => return Err(unsupported_database_error(other)),
         }

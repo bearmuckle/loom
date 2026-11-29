@@ -12,10 +12,11 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use loom_core::{
-    AccessRequestDecision, AccessRequestId, CredentialId, GitHubSignInStatus,
-    MAX_ACCESS_REQUEST_NOTE_BYTES, ParticipantId, ParticipantIdentity, PresenceStatus,
-    ProviderCredentialMetadata, RosterEntry, RunCredentialPin, SessionAccessRequest,
-    SessionCredentialSelection, SessionGrant, SessionRole,
+    AccessRequestDecision, AccessRequestId, CredentialId, DEFAULT_SUPERVISOR_BOT_DISPLAY_NAME,
+    GitHubSignInStatus, MAX_ACCESS_REQUEST_NOTE_BYTES, ParticipantId, ParticipantIdentity,
+    PresenceStatus, Principal, ProviderCredentialMetadata, RosterEntry, RunCredentialPin,
+    SessionAccessRequest, SessionCredentialSelection, SessionGrant, SessionRole,
+    SupervisorBotIdentity, SupervisorDecisionId, SupervisorProposalId, Timestamp,
 };
 pub use loom_core::{
     Author, CollaborationEntry, CollaborationEntryKind, MAX_COLLABORATION_TEXT_BYTES, Recipient,
@@ -49,6 +50,12 @@ pub use loom_model::{
     MAX_AGENT_RUN_TRANSCRIPT_PAGE_SIZE, ProjectJoinContinuation, ServerEvent, ServerEventEnvelope,
     ToolResult, ToolResultKind, WorkspaceEvent, WorkspaceEventEnvelope, WorkspaceFeedEvent,
     tool_result_kind,
+};
+pub use loom_supervisor::{
+    Action as SupervisorAction, AfkPolicy, HungWatchPolicy, QuestionStrategy,
+    StoredSupervisorPolicy, SupervisorDecisionOutcome, SupervisorDecisionRecord,
+    SupervisorNoticeKind, SupervisorOverview, SupervisorPolicy, SupervisorProposalRecord,
+    SupervisorProposalResolution, SupervisorProposalStatus, SupervisorScope, UsageGuardPolicy,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -665,6 +672,14 @@ impl ClientRequest {
             }
             Self::Access(AccessRequest::GetGitHubSignInStatus { .. })
             | Self::Access(AccessRequest::SignOutGitHub) => None,
+            Self::Supervisor(
+                SupervisorRequest::GetPolicy { .. }
+                | SupervisorRequest::ListDecisions { .. }
+                | SupervisorRequest::RecordDecision { .. },
+            ) => Some(Capability::ReadSupervisorDecisions),
+            Self::Supervisor(
+                SupervisorRequest::SetPolicy { .. } | SupervisorRequest::ResolveProposal { .. },
+            ) => Some(Capability::ConfigureSupervisor),
         }
     }
 
@@ -812,6 +827,25 @@ impl ClientRequest {
             // Choosing the models a project's children run on changes what the
             // project spends, so it needs the role that may change the project.
             Self::Project(ProjectRequest::SetProjectChildModels { .. }) => Some(Owner),
+            Self::Supervisor(SupervisorRequest::GetPolicy {
+                scope: SupervisorScope::Project(_),
+            }) => Some(Observer),
+            Self::Supervisor(SupervisorRequest::SetPolicy {
+                scope: SupervisorScope::Project(_),
+                ..
+            }) => Some(Owner),
+            Self::Supervisor(
+                SupervisorRequest::GetPolicy {
+                    scope: SupervisorScope::Workspace(_),
+                }
+                | SupervisorRequest::SetPolicy {
+                    scope: SupervisorScope::Workspace(_),
+                    ..
+                }
+                | SupervisorRequest::ListDecisions { .. }
+                | SupervisorRequest::ResolveProposal { .. }
+                | SupervisorRequest::RecordDecision { .. },
+            ) => None,
         }
     }
 
@@ -952,6 +986,15 @@ impl ClientRequest {
             Self::Project(ProjectRequest::SendProjectAgentMessage { message }) => {
                 Some(Project(message.project_id))
             }
+            Self::Supervisor(
+                SupervisorRequest::GetPolicy {
+                    scope: SupervisorScope::Project(project_id),
+                }
+                | SupervisorRequest::SetPolicy {
+                    scope: SupervisorScope::Project(project_id),
+                    ..
+                },
+            ) => Some(Project(*project_id)),
             _ => None,
         }
     }
@@ -1020,6 +1063,9 @@ impl ClientRequest {
                 | Self::Access(AccessRequest::ApproveSessionAccessRequest { .. })
                 | Self::Access(AccessRequest::DenySessionAccessRequest { .. })
                 | Self::Access(AccessRequest::WithdrawSessionAccessRequest { .. })
+                | Self::Supervisor(SupervisorRequest::SetPolicy { .. })
+                | Self::Supervisor(SupervisorRequest::ResolveProposal { .. })
+                | Self::Supervisor(SupervisorRequest::RecordDecision { .. })
         )
     }
 
@@ -1086,6 +1132,87 @@ mod source_transfer_request_tests {
             SOURCE_TRANSFER_TIMEOUT,
             std::time::Duration::from_secs(30 * 60)
         );
+    }
+
+    #[test]
+    fn supervisor_requests_map_capabilities_roles_and_round_trip() {
+        let workspace_scope = SupervisorScope::Workspace(WorkspaceId::new());
+        let project_id = ProjectId::new();
+        let project_scope = SupervisorScope::Project(project_id);
+        let proposal_id = SupervisorProposalId::new();
+
+        let get_ws = ClientRequest::Supervisor(SupervisorRequest::GetPolicy {
+            scope: workspace_scope,
+        });
+        assert_eq!(
+            get_ws.required_capability(),
+            Some(Capability::ReadSupervisorDecisions)
+        );
+        assert_eq!(get_ws.required_session_role(), None);
+        assert!(!get_ws.is_retryable_mutation());
+
+        let set_ws = ClientRequest::Supervisor(SupervisorRequest::SetPolicy {
+            scope: workspace_scope,
+            expected_version: 0,
+            policy: SupervisorPolicy::default(),
+        });
+        assert_eq!(
+            set_ws.required_capability(),
+            Some(Capability::ConfigureSupervisor)
+        );
+        assert_eq!(set_ws.required_session_role(), None);
+        assert!(set_ws.is_retryable_mutation());
+
+        let get_proj = ClientRequest::Supervisor(SupervisorRequest::GetPolicy {
+            scope: project_scope,
+        });
+        assert_eq!(
+            get_proj.required_session_role(),
+            Some(SessionRole::Observer)
+        );
+        assert_eq!(
+            get_proj.access_target(),
+            Some(AccessTarget::Project(project_id))
+        );
+
+        let set_proj = ClientRequest::Supervisor(SupervisorRequest::SetPolicy {
+            scope: project_scope,
+            expected_version: 1,
+            policy: SupervisorPolicy::default(),
+        });
+        assert_eq!(set_proj.required_session_role(), Some(SessionRole::Owner));
+        assert_eq!(
+            set_proj.access_target(),
+            Some(AccessTarget::Project(project_id))
+        );
+
+        let list = ClientRequest::Supervisor(SupervisorRequest::ListDecisions {
+            scope: Some(workspace_scope),
+            since: Some(Timestamp::from_unix_millis(1234)),
+            limit: Some(50),
+        });
+        assert_eq!(
+            list.required_capability(),
+            Some(Capability::ReadSupervisorDecisions)
+        );
+        assert!(!list.is_retryable_mutation());
+
+        let resolve = ClientRequest::Supervisor(SupervisorRequest::ResolveProposal {
+            proposal_id,
+            accept: true,
+        });
+        assert_eq!(
+            resolve.required_capability(),
+            Some(Capability::ConfigureSupervisor)
+        );
+        assert!(resolve.is_retryable_mutation());
+
+        for request in [get_ws, set_ws, get_proj, set_proj, list, resolve] {
+            let envelope = RequestEnvelope::new(request.clone());
+            let encoded = encode_request(&envelope).unwrap();
+            let decoded = decode_request(&encoded).unwrap();
+            assert_eq!(decoded.request, request);
+        }
     }
 }
 

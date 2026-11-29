@@ -5,7 +5,8 @@
 
 use crate::{
     AccessRequestDecision, AccessRequestId, AgentSessionId, CheckpointId, InteractionId,
-    ParticipantIdentity, RunAttemptId, RunId, SessionRole, Timestamp, ToolCallId,
+    ParticipantIdentity, RunAttemptId, RunId, SessionRole, SupervisorBotIdentity, Timestamp,
+    ToolCallId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +25,9 @@ pub enum Author {
     /// An operator connection that is not bound to a person (for example the
     /// local desktop client or a scope-only token).
     Operator,
+    /// The built-in supervisor bot acting through the protocol under its own
+    /// restricted principal identity.
+    SupervisorBot { bot: SupervisorBotIdentity },
 }
 
 /// Whom a history entry is addressed to.

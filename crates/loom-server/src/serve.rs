@@ -19,8 +19,9 @@ use loom_core::{ErrorCode, LoomError};
 use loom_persistence::SchemaStatus;
 
 use crate::{
-    AuthTokenStore, AuthorizationScope, GitHubSignInConfig, InProcessBackend, RemoteServer,
-    RemoteServerConfig, RunningRemoteServer,
+    AuthTokenStore, AuthorizationScope, DEFAULT_SUPERVISOR_DRIVER_INTERVAL, GitHubSignInConfig,
+    InProcessBackend, RemoteServer, RemoteServerConfig, RunningRemoteServer,
+    SupervisorDriverHandle, run_supervisor_driver,
 };
 
 /// Ensures the state database at `path` can be opened by this build. An
@@ -171,6 +172,7 @@ pub fn open_backend_named_with(
 pub struct ServingBackend {
     remote: RunningRemoteServer,
     backend: Arc<InProcessBackend>,
+    supervisor_driver: SupervisorDriverHandle,
 }
 
 impl ServingBackend {
@@ -198,6 +200,7 @@ impl ServingBackend {
 
     /// Stops accepting connections and shuts the backend down.
     pub async fn stop(self) -> Result<(), LoomError> {
+        self.supervisor_driver.stop().await;
         self.remote.stop().await?;
         self.backend.shutdown()
     }
@@ -228,7 +231,13 @@ pub async fn start_remote_server(
     let remote = RemoteServer::new(backend.clone(), auth, config)
         .bind()
         .await?;
-    let server = ServingBackend { remote, backend };
+    let supervisor_driver =
+        run_supervisor_driver(backend.clone(), DEFAULT_SUPERVISOR_DRIVER_INTERVAL);
+    let server = ServingBackend {
+        remote,
+        backend,
+        supervisor_driver,
+    };
     log::info!(
         "Loom remote backend '{}' listening at {}",
         server.backend.node_name(),

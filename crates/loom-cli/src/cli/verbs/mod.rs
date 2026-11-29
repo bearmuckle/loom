@@ -28,6 +28,7 @@ mod providers;
 mod query;
 mod run;
 mod supervise;
+mod supervisor;
 
 use std::io::Write;
 
@@ -300,6 +301,22 @@ pub(crate) fn used_capabilities(verb: &Verb) -> CapabilitySet {
             capabilities.extend([
                 Capability::ReadWorkerNodeStatus,
                 Capability::ConfigureArchiveRetention,
+            ]);
+        }
+        Verb::SupervisorPolicyGet { .. } | Verb::SupervisorDecisions { .. } => {
+            capabilities.push(Capability::ReadSupervisorDecisions);
+        }
+        Verb::SupervisorPolicySet(_) => {
+            capabilities.extend([
+                Capability::ReadSupervisorDecisions,
+                Capability::ConfigureSupervisor,
+            ]);
+        }
+        Verb::SupervisorResolve { .. } => {
+            capabilities.extend([
+                Capability::ReadSupervisorDecisions,
+                Capability::ConfigureSupervisor,
+                Capability::ControlAgentSession,
             ]);
         }
         // `cache prune` asks the worker which sessions its workspaces hold, so
@@ -783,6 +800,22 @@ pub(crate) async fn run<C: Client>(
         }
         Verb::RetentionGet => operator::retention_get(client, invocation, out).await,
         Verb::RetentionSet(args) => operator::retention_set(client, invocation, args, out).await,
+        Verb::SupervisorPolicyGet { scope } => {
+            supervisor::policy_get(client, invocation, *scope, out).await
+        }
+        Verb::SupervisorPolicySet(args) => {
+            supervisor::policy_set(client, invocation, args, out).await
+        }
+        Verb::SupervisorDecisions {
+            scope,
+            since,
+            limit,
+        } => supervisor::decisions(client, invocation, *scope, *since, *limit, out).await,
+        Verb::SupervisorResolve {
+            proposal_id,
+            accept,
+            request_id,
+        } => supervisor::resolve(client, invocation, *proposal_id, *accept, *request_id, out).await,
         Verb::CachePrune(args) => cache::prune(client, invocation, args, out).await,
         Verb::ProvidersList => providers::list(client, invocation, out).await,
         Verb::ProvidersSetKey(args) => providers::set_key(client, invocation, args, out).await,

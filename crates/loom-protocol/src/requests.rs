@@ -702,6 +702,51 @@ pub enum ClientRequest {
     Project(ProjectRequest),
     Access(AccessRequest),
     Collaboration(CollaborationRequest),
+    Supervisor(SupervisorRequest),
+}
+
+/// Built-in supervisor policy configuration, decision log queries, and proposal
+/// resolution.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum SupervisorRequest {
+    /// Reads the stored supervisor policy for `scope`, or the dormant default
+    /// (`version: 0, stored: false`) when none is saved yet.
+    GetPolicy { scope: SupervisorScope },
+
+    /// Creates or updates the supervisor policy for `scope` with optimistic
+    /// concurrency (`expected_version: 0` creates a new policy; any stale
+    /// version fails with `ErrorCode::Conflict`).
+    SetPolicy {
+        scope: SupervisorScope,
+        expected_version: u64,
+        policy: SupervisorPolicy,
+    },
+
+    /// Lists journaled supervisor decisions and projected proposals, optionally
+    /// filtered by scope and timestamp (`since`) for the overview on return.
+    ListDecisions {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<SupervisorScope>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<Timestamp>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
+
+    /// Accepts or rejects an open supervisor proposal. Only a human user or
+    /// operator may resolve proposals; the supervisor bot is denied.
+    ResolveProposal {
+        proposal_id: SupervisorProposalId,
+        accept: bool,
+    },
+
+    /// Records a typed supervisor decision in the workspace event journal.
+    /// Idempotent on `decision.id` so replays and restarts never duplicate
+    /// entries.
+    RecordDecision {
+        decision: Box<SupervisorDecisionRecord>,
+    },
 }
 
 /// Multi-user messages and run actions with server-side attribution.

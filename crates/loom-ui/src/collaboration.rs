@@ -840,6 +840,7 @@ pub(crate) fn author_label(author: &Author) -> String {
             format!("{} · {}", participant.display_name, role_label(*role))
         }
         Author::Operator => "Operator".to_owned(),
+        Author::SupervisorBot { bot } => format!("{} · Bot", bot.display_name),
     }
 }
 

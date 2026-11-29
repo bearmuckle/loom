@@ -1675,6 +1675,7 @@ fn render_event(envelope: &loom_protocol::ServerEventEnvelope) {
                     format!("{} · {}", participant.display_name, role.as_str())
                 }
                 loom_core::Author::Operator => "operator".to_owned(),
+                loom_core::Author::SupervisorBot { bot } => bot.display_name.clone(),
             };
             let recipient = match entry.recipient {
                 loom_core::Recipient::Agent => "agent",

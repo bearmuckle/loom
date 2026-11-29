@@ -16,5 +16,6 @@ mod misc;
 mod project;
 mod runs;
 mod schema;
+mod supervisor;
 mod support;
 mod writer;

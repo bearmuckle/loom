@@ -187,6 +187,7 @@ impl LoomView {
                 self.refresh_context(cx);
             }
             InspectorTab::People => self.refresh_people(cx),
+            InspectorTab::Supervisor => self.refresh_supervisor_decisions(cx),
         }
         cx.notify();
     }
