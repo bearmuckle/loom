@@ -298,24 +298,17 @@ pub fn rule_based_simplest_answer(prompt: &str) -> String {
 }
 
 fn extract_prompt_options(prompt: &str) -> Vec<String> {
+    const PREFIXES: &[&str] = &[
+        "1.", "2.", "3.", "4.", "5.", "6.", "1)", "2)", "3)", "4)", "5)", "6)", "A.", "B.", "C.",
+        "D.", "E.", "F.", "A)", "B)", "C)", "D)", "E)", "F)", "a.", "b.", "c.", "d.", "e.", "f.",
+        "a)", "b)", "c)", "d)", "e)", "f)",
+    ];
     let mut options = Vec::new();
     for line in prompt.lines() {
         let trimmed = line.trim();
-        let rest = trimmed
-            .strip_prefix("1.")
-            .or_else(|| trimmed.strip_prefix("2."))
-            .or_else(|| trimmed.strip_prefix("3."))
-            .or_else(|| trimmed.strip_prefix("4."))
-            .or_else(|| trimmed.strip_prefix("1)"))
-            .or_else(|| trimmed.strip_prefix("2)"))
-            .or_else(|| trimmed.strip_prefix("3)"))
-            .or_else(|| trimmed.strip_prefix("4)"))
-            .or_else(|| trimmed.strip_prefix("A)"))
-            .or_else(|| trimmed.strip_prefix("B)"))
-            .or_else(|| trimmed.strip_prefix("C)"))
-            .or_else(|| trimmed.strip_prefix("a)"))
-            .or_else(|| trimmed.strip_prefix("b)"))
-            .or_else(|| trimmed.strip_prefix("c)"));
+        let rest = PREFIXES
+            .iter()
+            .find_map(|prefix| trimmed.strip_prefix(prefix));
         if let Some(rest) = rest {
             let text = rest.trim();
             if !text.is_empty() {

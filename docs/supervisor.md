@@ -52,21 +52,21 @@ When a policy is saved with `SupervisorPolicy::default()`:
 | Behaviour | Default | Notes |
 |---|---|---|
 | `afk.enabled` | `false` | Off by default. |
-| `afk.read_only_auto_approve` | `true` | Only active when `afk.enabled = true`. Uses an explicit tool allowlist plus `loom_core::ReadOnlyCommandPolicy` (`ls`, `cat`, `git status`/`log`/`diff`, `rg`, etc.). Fails closed on everything else; never guesses read-only from arbitrary shell text. |
+| `afk.read_only_auto_approve` | `true` | Only active when `afk.enabled = true`. Uses an explicit tool allowlist plus `loom_core::ReadOnlyCommandPolicy` (`ls`, `cat`, `git status`/`log`/`diff`, `rg`, etc.), validating `cwd` as a scoped relative path and failing closed on unknown `run_command` fields, `claude_code_permission`, and any arbitrary shell text. |
 | `afk.question_strategy` | `escalate` | `escalate` leaves questions for the user; `simplest` answers using deterministic built-in rules only (no model calls in slice 1). |
 | `afk.deny_after_secs` | `300` | Rejects non-read-only approvals after this delay with `afk.carry_on_message`. |
 | `hung_watch.enabled` | `true` | Advisory only. Emits one `HungToolCall` notice per tool call past `hung_watch.threshold_secs` (default `300` s). |
-| `usage_guard.enabled` | `true` | Advisory only. Emits one `UsageWarning` notice per threshold crossing per provider window at `usage_guard.warn_at_pct` (default `80`%). |
+| `usage_guard.enabled` | `true` | Advisory only. Evaluated for both workspace-level policies and active project-scoped policies (respecting project overrides of `warn_at_pct`, default `80`%). Emits one `UsageWarning` notice per threshold crossing per provider window. |
 
-## Protocol
+## Protocol & Authorization
 
 - Capabilities: `ConfigureSupervisor`, `ReadSupervisorDecisions`.
 - Requests (`ClientRequest::Supervisor`):
-  - `GetPolicy { scope }`
-  - `SetPolicy { scope, expected_version, policy }` (`Conflict` on stale version)
-  - `ListDecisions { scope, since, limit }`
-  - `ResolveProposal { proposal_id, accept }`
-  - `RecordDecision { decision }` (bot/operator only, idempotent on `decision.id` and `dedupe_key`)
+  - `GetPolicy { scope }`: operator (or supervisor bot) for `Workspace` scope; `SessionRole::Owner` (or supervisor bot) for `Project` scope.
+  - `SetPolicy { scope, expected_version, policy }`: `Conflict` on stale version; operator only for `Workspace` scope, `SessionRole::Owner` for `Project` scope; denied for `Principal::SupervisorBot` and session-scoped tokens on workspace scope.
+  - `ListDecisions { scope, since, limit }`: filtered by `readable_sessions()` and token scope; `Project` scope requires at least `SessionRole::Observer`.
+  - `ResolveProposal { proposal_id, accept }`: requires operator authority or `SessionRole::Owner` on the target session/project for all proposal kinds and both accept/reject; denied for observers, session-scoped non-operator tokens, and `Principal::SupervisorBot`.
+  - `RecordDecision { decision }`: bot/operator only, idempotent on `decision.id` and `dedupe_key`.
 
 ## CLI and UI
 
@@ -76,8 +76,8 @@ When a policy is saved with `SupervisorPolicy::default()`:
   - `loom-cli supervisor decisions [--workspace <id> | --project <id>] [--since <unix-ms>] [--limit <n>] [--json]`
   - `loom-cli supervisor resolve <proposal-id> (--accept | --reject) [--json]`
 - **UI (`loom-ui`, native & web)**:
-  - **Settings → Supervisor**: workspace/project scope selector, toggles and thresholds per behaviour, optimistic-concurrency save.
-  - **Inspector → Supervisor**: overview-on-return counters, open proposals with Accept/Reject buttons, and journaled decision log.
+  - **Settings -> Supervisor**: workspace/project scope selector, toggles and thresholds per behaviour, optimistic-concurrency save.
+  - **Inspector -> Supervisor**: overview-on-return counters (queried with `since = last_viewed_at` on return, with a `Show all` option), live refresh on `WorkspaceEvent::{SupervisorDecision, SupervisorProposalResolved}` and session/workspace switches, open proposals with Accept/Reject buttons, and journaled decision log.
 
 ## Out of Scope in Slice 1 (Later Slices)
 

@@ -15,7 +15,8 @@ use super::support::*;
 use super::*;
 
 use loom_core::{
-    Author, ErrorCode, ParticipantId, PolicyDecision, Principal, RunControlAction, Timestamp,
+    Author, ErrorCode, ParticipantId, ParticipantIdentity, PolicyDecision, Principal, ProjectId,
+    RunControlAction, SessionRole, Timestamp,
 };
 use loom_model::{UsageLimitWindow, UsageLimits};
 use loom_protocol::{
@@ -546,7 +547,8 @@ fn server_restart_during_pending_approval_gives_exactly_one_approval() {
     let endpoint = ScriptedOpenAiEndpoint::start();
     let model_id = ModelId::new("scripted/supervisor-restart");
 
-    let (ws_id, session_id, run_id, tool_call_id, expected_revision) = {
+    // Phase 1: reach AwaitingApproval, then shut down BEFORE any approval runs.
+    let (ws_id, session_id, run_id, tool_call_id) = {
         let providers = scripted_project_provider_registry(&endpoint.endpoint, model_id.clone());
         let backend =
             InProcessBackend::with_provider_registry_persistent(providers, &db_path).unwrap();
@@ -603,44 +605,64 @@ fn server_restart_during_pending_approval_gives_exactly_one_approval() {
             state == AgentRunState::AwaitingApproval
         });
         let tool_call_id = snapshot.pending_approval.unwrap().id;
+
+        // Shut down while the run is still AwaitingApproval.
+        backend.shutdown().unwrap();
+        (ws_id, session_id, run.id, tool_call_id)
+    };
+
+    // Phase 2: reopen from disk while still AwaitingApproval; a fresh driver
+    // approves the pending tool call exactly once.
+    let expected_revision = {
+        let providers = scripted_project_provider_registry(&endpoint.endpoint, model_id.clone());
+        let restarted =
+            InProcessBackend::with_provider_registry_persistent(providers, &db_path).unwrap();
+        let conn = restarted.connect();
+        negotiate(&conn);
+
+        let snapshot = wait_for_run_state(&conn, run_id, |state| {
+            state == AgentRunState::AwaitingApproval
+        });
+        assert_eq!(
+            snapshot.pending_approval.as_ref().map(|c| c.id),
+            Some(tool_call_id)
+        );
+
         let ServerResponse::Collaboration(CollaborationResponse::RunRevision { revision, .. }) =
             req(
                 &conn,
-                ClientRequest::Collaboration(CollaborationRequest::GetRunRevision {
-                    run_id: run.id,
-                }),
+                ClientRequest::Collaboration(CollaborationRequest::GetRunRevision { run_id }),
             )
             .unwrap()
         else {
             panic!("expected RunRevision");
         };
 
-        // Driver approves once before restart.
-        let mut driver = SupervisorDriver::new(&backend);
+        let mut driver = SupervisorDriver::new(&restarted);
         assert_eq!(driver.step_once(Timestamp::now()), 1);
+        // Immediate second tick sends no duplicate approval.
+        assert_eq!(driver.step_once(Timestamp::now()), 0);
 
-        // Complete the second turn so state persists cleanly.
         let turn2 = endpoint
             .requests
             .recv_timeout(Duration::from_secs(5))
             .unwrap();
         endpoint.respond_with_text(turn2, "Done.");
-        wait_for_run_state(&conn, run.id, |state| state == AgentRunState::Completed);
+        wait_for_run_state(&conn, run_id, |state| state == AgentRunState::Completed);
 
-        backend.shutdown().unwrap();
-        (ws_id, session_id, run.id, tool_call_id, revision)
+        restarted.shutdown().unwrap();
+        revision
     };
 
-    // Restart backend from disk.
+    // Phase 3: reopen a second time and verify durable idempotency + zero duplicates.
     let providers = scripted_project_provider_registry(&endpoint.endpoint, model_id);
-    let restarted =
+    let reopened =
         InProcessBackend::with_provider_registry_persistent(providers, &db_path).unwrap();
-    let conn = restarted.connect();
+    let conn = reopened.connect();
     negotiate(&conn);
     let scope = SupervisorScope::Workspace(ws_id);
 
-    // Replaying the exact derived request id hits the durable idempotency cache.
-    let bot = restarted.connect_supervisor_bot();
+    let bot = reopened.connect_supervisor_bot();
     negotiate(&bot);
     let derived_id = derive_request_id(1, run_id, Some(tool_call_id), "approve");
     let replay = bot.request(RequestEnvelope {
@@ -654,11 +676,9 @@ fn server_restart_during_pending_approval_gives_exactly_one_approval() {
     });
     assert!(replay.replayed, "expected idempotent replay across restart");
 
-    // Running a fresh driver after restart takes 0 additional actions.
-    let mut fresh_driver = SupervisorDriver::new(&restarted);
+    let mut fresh_driver = SupervisorDriver::new(&reopened);
     assert_eq!(fresh_driver.step_once(Timestamp::now()), 0);
 
-    // Exactly one approval in collaboration history and one approval decision in ListDecisions.
     let (decisions, _) = list_decisions(&conn, Some(scope), None);
     let approve_decisions: Vec<_> = decisions
         .iter()
@@ -693,7 +713,7 @@ fn server_restart_during_pending_approval_gives_exactly_one_approval() {
         .count();
     assert_eq!(approve_entries, 1);
 
-    restarted.shutdown().unwrap();
+    reopened.shutdown().unwrap();
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -755,15 +775,11 @@ fn user_approving_first_gives_bot_conflict_and_bot_sends_nothing_more() {
         state == AgentRunState::AwaitingApproval
     });
     let tool_call_id = snapshot.pending_approval.unwrap().id;
-
-    // Bot reads the revision before the user acts.
-    let bot = backend.connect_supervisor_bot();
-    negotiate(&bot);
     let ServerResponse::Collaboration(CollaborationResponse::RunRevision {
-        revision: stale_revision,
+        revision: initial_revision,
         ..
     }) = req(
-        &bot,
+        &user,
         ClientRequest::Collaboration(CollaborationRequest::GetRunRevision { run_id: run.id }),
     )
     .unwrap()
@@ -771,50 +787,91 @@ fn user_approving_first_gives_bot_conflict_and_bot_sends_nothing_more() {
         panic!("expected RunRevision");
     };
 
-    // User approves first!
-    let ServerResponse::Collaboration(CollaborationResponse::RunAction(user_outcome)) = req(
-        &user,
-        ClientRequest::Collaboration(CollaborationRequest::ControlRun {
-            run_id: run.id,
-            expected: stale_revision,
-            action: RunControlAction::Approve { tool_call_id },
-        }),
-    )
-    .unwrap() else {
-        panic!("expected RunAction");
-    };
-    assert!(matches!(*user_outcome, RunActionOutcome::Accepted { .. }));
+    // Drive through the real SupervisorDriver::step_once(), racing the user
+    // approval right after the driver has observed RunRevision + Snapshot and
+    // decided to approve, immediately before the driver sends ControlRun.
+    let mut driver = SupervisorDriver::new(&backend);
+    let race_backend = Arc::clone(&backend);
+    let user_raced = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let user_raced_hook = Arc::clone(&user_raced);
+    let run_id = run.id;
+    driver.set_before_action_hook(move || {
+        if !user_raced_hook.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let human = race_backend.connect();
+            negotiate(&human);
+            let ServerResponse::Collaboration(CollaborationResponse::RunAction(outcome)) = req(
+                &human,
+                ClientRequest::Collaboration(CollaborationRequest::ControlRun {
+                    run_id,
+                    expected: initial_revision,
+                    action: RunControlAction::Approve { tool_call_id },
+                }),
+            )
+            .unwrap() else {
+                panic!("expected RunAction");
+            };
+            assert!(matches!(*outcome, RunActionOutcome::Accepted { .. }));
+        }
+    });
 
-    // Bot now sends its approval against the stale revision -> receives Conflict.
-    let ServerResponse::Collaboration(CollaborationResponse::RunAction(bot_outcome)) = req(
-        &bot,
-        ClientRequest::Collaboration(CollaborationRequest::ControlRun {
-            run_id: run.id,
-            expected: stale_revision,
-            action: RunControlAction::Approve { tool_call_id },
-        }),
-    )
-    .unwrap() else {
-        panic!("expected RunAction");
-    };
-    assert!(matches!(*bot_outcome, RunActionOutcome::Conflict { .. }));
+    // The driver runs against its pre-snapshot revision, hits Conflict,
+    // records SupervisorDecisionOutcome::Conflict, and marks the call handled.
+    let recorded = driver.step_once(Timestamp::now());
+    assert!(user_raced.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(recorded, 1);
 
-    // Finish the run; stepping the driver sends no further approvals.
+    // Stepping again while the run is still executing (before turn 2 finishes)
+    // must send zero further approvals or decisions.
     let turn2 = endpoint
         .requests
         .recv_timeout(Duration::from_secs(5))
         .unwrap();
+    assert_eq!(driver.step_once(Timestamp::now()), 0);
     endpoint.respond_with_text(turn2, "Done.");
     wait_for_run_state(&user, run.id, |state| state == AgentRunState::Completed);
-
-    let mut driver = SupervisorDriver::new(&backend);
     assert_eq!(driver.step_once(Timestamp::now()), 0);
+
     let (decisions, _) = list_decisions(&user, Some(scope), None);
+    assert_eq!(decisions.len(), 1);
+    assert!(matches!(
+        decisions[0].action,
+        SupervisorAction::Approve {
+            tool_call_id: id, ..
+        } if id == tool_call_id
+    ));
+    assert_eq!(decisions[0].outcome, SupervisorDecisionOutcome::Conflict);
+
+    // Collaboration history contains only the human's approval, never the bot's.
+    let ServerResponse::Collaboration(CollaborationResponse::SessionCollaboration {
+        entries, ..
+    }) = req(
+        &user,
+        ClientRequest::Collaboration(CollaborationRequest::ListSessionCollaboration {
+            session_id,
+            after_sequence: None,
+            limit: 50,
+        }),
+    )
+    .unwrap()
+    else {
+        panic!("expected SessionCollaboration");
+    };
+    let approve_entries: Vec<_> = entries
+        .iter()
+        .filter(|(_, e)| {
+            matches!(
+                e.kind,
+                loom_core::CollaborationEntryKind::RunControl {
+                    action: RunControlAction::Approve { .. }
+                }
+            )
+        })
+        .collect();
+    assert_eq!(approve_entries.len(), 1);
     assert!(
-        decisions
-            .iter()
-            .all(|d| !matches!(d.action, SupervisorAction::Approve { .. })),
-        "bot must not record an applied approval after user approved first"
+        !matches!(approve_entries[0].1.author, Author::SupervisorBot { .. }),
+        "expected only human approval, got {:?}",
+        approve_entries[0].1.author
     );
 }
 
@@ -1110,4 +1167,459 @@ fn proposal_resolution_archives_only_after_explicit_user_acceptance() {
     )
     .unwrap_err();
     assert_eq!(second_err.code, ErrorCode::Conflict);
+}
+
+#[test]
+fn non_operator_persons_and_session_scoped_tokens_cannot_escalate_supervisor_requests() {
+    let backend = InProcessBackend::new();
+    let operator = backend.connect();
+    negotiate(&operator);
+    let (ws_id, session_a) = create_workspace_and_session(&operator, "auth-a");
+    let ServerResponse::Session(SessionResponse::AgentSessionCreated(session_b_rec)) = req(
+        &operator,
+        ClientRequest::Workspace(WorkspaceRequest::CreateAgentSessionInWorkspace {
+            workspace_id: ws_id,
+            name: "auth-b-session".to_owned(),
+        }),
+    )
+    .unwrap() else {
+        panic!("expected AgentSessionCreated");
+    };
+    let session_b = session_b_rec.id;
+    let project_a = ProjectId::from_uuid(*session_a.as_uuid());
+    let project_b = ProjectId::from_uuid(*session_b.as_uuid());
+    let ws_scope = SupervisorScope::Workspace(ws_id);
+    let proj_a_scope = SupervisorScope::Project(project_a);
+    let proj_b_scope = SupervisorScope::Project(project_b);
+
+    // Seed decisions: a ProposeModel on session_a, a ProposeArchive on session_b,
+    // and a workspace-wide UsageWarning (no session/project).
+    let bot = backend.connect_supervisor_bot();
+    negotiate(&bot);
+    let dec_a_id = derive_decision_id(proj_a_scope, 1, "propose-model:a");
+    let prop_a_id = derive_proposal_id(dec_a_id);
+    let dec_b_id = derive_decision_id(proj_b_scope, 1, "propose-archive:b");
+    let prop_b_id = derive_proposal_id(dec_b_id);
+    let dec_ws_id = derive_decision_id(ws_scope, 1, "usage:ws");
+
+    for decision in [
+        SupervisorDecisionRecord {
+            id: dec_a_id,
+            scope: proj_a_scope,
+            workspace_id: ws_id,
+            project_id: Some(project_a),
+            session_id: Some(session_a),
+            run_id: None,
+            tool_call_id: None,
+            policy_version: 1,
+            action: SupervisorAction::ProposeModel {
+                session_id: session_a,
+                kind: "routine".to_owned(),
+                model_id: "fast".to_owned(),
+                reason: "routine task".to_owned(),
+            },
+            outcome: SupervisorDecisionOutcome::Recorded,
+            dedupe_key: None,
+            created_at: Timestamp::from_unix_millis(1_000),
+        },
+        SupervisorDecisionRecord {
+            id: dec_b_id,
+            scope: proj_b_scope,
+            workspace_id: ws_id,
+            project_id: Some(project_b),
+            session_id: Some(session_b),
+            run_id: None,
+            tool_call_id: None,
+            policy_version: 1,
+            action: SupervisorAction::ProposeArchive {
+                session_id: session_b,
+                reason: "done".to_owned(),
+            },
+            outcome: SupervisorDecisionOutcome::Recorded,
+            dedupe_key: None,
+            created_at: Timestamp::from_unix_millis(2_000),
+        },
+        SupervisorDecisionRecord {
+            id: dec_ws_id,
+            scope: ws_scope,
+            workspace_id: ws_id,
+            project_id: None,
+            session_id: None,
+            run_id: None,
+            tool_call_id: None,
+            policy_version: 1,
+            action: SupervisorAction::Notify {
+                kind: SupervisorNoticeKind::UsageWarning,
+                text: "Workspace usage 85%".to_owned(),
+                dedupe_key: "usage:ws:85".to_owned(),
+            },
+            outcome: SupervisorDecisionOutcome::Recorded,
+            dedupe_key: Some("usage:ws:85".to_owned()),
+            created_at: Timestamp::from_unix_millis(3_000),
+        },
+    ] {
+        req(
+            &bot,
+            ClientRequest::Supervisor(SupervisorRequest::RecordDecision {
+                decision: Box::new(decision),
+            }),
+        )
+        .unwrap();
+    }
+
+    let tokens = AuthTokenStore::new();
+    let connect_person = |name: &str| {
+        let identity = ParticipantIdentity {
+            id: ParticipantId::new(),
+            display_name: name.to_owned(),
+        };
+        let issued = tokens
+            .issue_for_participant(AuthorizationScope::all(), identity.clone())
+            .unwrap();
+        let conn = backend.connect_authenticated(tokens.authenticate(&issued.token).unwrap());
+        negotiate(&conn);
+        (identity, conn)
+    };
+
+    let (_ungranted_id, ungranted) = connect_person("ungranted");
+    let (observer_id, observer) = connect_person("observer");
+    let (owner_id, owner) = connect_person("owner");
+
+    // Grant roles on session_a only (neither observer nor owner has any grant on session_b).
+    req(
+        &operator,
+        ClientRequest::Access(AccessRequest::GrantSessionAccess {
+            session_id: session_a,
+            participant_id: owner_id.id,
+        }),
+    )
+    .unwrap();
+    req(
+        &operator,
+        ClientRequest::Access(AccessRequest::SetSessionRole {
+            session_id: session_a,
+            participant_id: owner_id.id,
+            role: SessionRole::Owner,
+        }),
+    )
+    .unwrap();
+    req(
+        &operator,
+        ClientRequest::Access(AccessRequest::GrantSessionAccess {
+            session_id: session_a,
+            participant_id: observer_id.id,
+        }),
+    )
+    .unwrap();
+    req(
+        &operator,
+        ClientRequest::Access(AccessRequest::SetSessionRole {
+            session_id: session_a,
+            participant_id: observer_id.id,
+            role: SessionRole::Observer,
+        }),
+    )
+    .unwrap();
+
+    // Session-scoped token restricted to session_a (with all capabilities).
+    let scoped_issued = tokens
+        .issue(AuthorizationScope {
+            sessions: Some([session_a].into_iter().collect()),
+            ..AuthorizationScope::all()
+        })
+        .unwrap();
+    let scoped_token =
+        backend.connect_authenticated(tokens.authenticate(&scoped_issued.token).unwrap());
+    negotiate(&scoped_token);
+
+    // 1. None of ungranted / observer / owner / session-scoped token may GetPolicy or SetPolicy
+    //    on Workspace scope.
+    for conn in [&ungranted, &observer, &owner, &scoped_token] {
+        let get_err = req(
+            conn,
+            ClientRequest::Supervisor(SupervisorRequest::GetPolicy { scope: ws_scope }),
+        )
+        .unwrap_err();
+        assert_eq!(get_err.code, ErrorCode::AuthorizationDenied);
+
+        let set_err = req(
+            conn,
+            ClientRequest::Supervisor(SupervisorRequest::SetPolicy {
+                scope: ws_scope,
+                expected_version: 0,
+                policy: SupervisorPolicy::default(),
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(set_err.code, ErrorCode::AuthorizationDenied);
+    }
+
+    // 2. Project scope policy requires Owner: Observer & ungranted cannot read or write;
+    //    Owner of project_a can read and write project_a, but not project_b.
+    assert_eq!(
+        req(
+            &observer,
+            ClientRequest::Supervisor(SupervisorRequest::GetPolicy {
+                scope: proj_a_scope
+            }),
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::AuthorizationDenied
+    );
+    assert_eq!(
+        req(
+            &observer,
+            ClientRequest::Supervisor(SupervisorRequest::SetPolicy {
+                scope: proj_a_scope,
+                expected_version: 0,
+                policy: SupervisorPolicy::default(),
+            }),
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::AuthorizationDenied
+    );
+    assert!(
+        req(
+            &ungranted,
+            ClientRequest::Supervisor(SupervisorRequest::GetPolicy {
+                scope: proj_a_scope
+            }),
+        )
+        .is_err()
+    );
+    req(
+        &owner,
+        ClientRequest::Supervisor(SupervisorRequest::SetPolicy {
+            scope: proj_a_scope,
+            expected_version: 0,
+            policy: SupervisorPolicy::default(),
+        }),
+    )
+    .unwrap();
+    req(
+        &owner,
+        ClientRequest::Supervisor(SupervisorRequest::GetPolicy {
+            scope: proj_a_scope,
+        }),
+    )
+    .unwrap();
+    assert!(
+        req(
+            &owner,
+            ClientRequest::Supervisor(SupervisorRequest::SetPolicy {
+                scope: proj_b_scope,
+                expected_version: 0,
+                policy: SupervisorPolicy::default(),
+            }),
+        )
+        .is_err()
+    );
+
+    // 3. ListDecisions must filter out unreadable sessions and workspace-wide notices.
+    let (ungranted_decisions, ungranted_proposals) = list_decisions(&ungranted, None, None);
+    assert!(ungranted_decisions.is_empty());
+    assert!(ungranted_proposals.is_empty());
+    let (ungranted_ws_decisions, _) = list_decisions(&ungranted, Some(ws_scope), None);
+    assert!(ungranted_ws_decisions.is_empty());
+    assert!(
+        req(
+            &ungranted,
+            ClientRequest::Supervisor(SupervisorRequest::ListDecisions {
+                scope: Some(proj_a_scope),
+                since: None,
+                limit: None,
+            }),
+        )
+        .is_err()
+    );
+
+    // Observer sees ONLY session_a, never session_b or workspace-wide usage warning.
+    let (observer_decisions, observer_proposals) = list_decisions(&observer, None, None);
+    assert_eq!(observer_decisions.len(), 1);
+    assert_eq!(observer_decisions[0].id, dec_a_id);
+    assert_eq!(observer_proposals.len(), 1);
+    assert_eq!(observer_proposals[0].id, prop_a_id);
+    assert!(
+        req(
+            &observer,
+            ClientRequest::Supervisor(SupervisorRequest::ListDecisions {
+                scope: Some(proj_b_scope),
+                since: None,
+                limit: None,
+            }),
+        )
+        .is_err()
+    );
+
+    // Session-scoped token sees ONLY session_a, never session_b or workspace-wide notice.
+    let (scoped_decisions, scoped_proposals) = list_decisions(&scoped_token, None, None);
+    assert_eq!(scoped_decisions.len(), 1);
+    assert_eq!(scoped_decisions[0].id, dec_a_id);
+    assert_eq!(scoped_proposals.len(), 1);
+    assert_eq!(scoped_proposals[0].id, prop_a_id);
+
+    // 4. ResolveProposal requires Owner (for all proposal kinds and both accept/reject).
+    for accept in [true, false] {
+        assert_eq!(
+            req(
+                &observer,
+                ClientRequest::Supervisor(SupervisorRequest::ResolveProposal {
+                    proposal_id: prop_a_id,
+                    accept,
+                }),
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::AuthorizationDenied
+        );
+        assert!(
+            req(
+                &ungranted,
+                ClientRequest::Supervisor(SupervisorRequest::ResolveProposal {
+                    proposal_id: prop_a_id,
+                    accept,
+                }),
+            )
+            .is_err()
+        );
+        assert_eq!(
+            req(
+                &scoped_token,
+                ClientRequest::Supervisor(SupervisorRequest::ResolveProposal {
+                    proposal_id: prop_a_id,
+                    accept,
+                }),
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::AuthorizationDenied
+        );
+    }
+    // Owner of session_a cannot resolve proposal on session_b, but CAN reject proposal on session_a.
+    assert!(
+        req(
+            &owner,
+            ClientRequest::Supervisor(SupervisorRequest::ResolveProposal {
+                proposal_id: prop_b_id,
+                accept: false,
+            }),
+        )
+        .is_err()
+    );
+    let ServerResponse::Supervisor(SupervisorResponse::ProposalResolved { proposal }) = req(
+        &owner,
+        ClientRequest::Supervisor(SupervisorRequest::ResolveProposal {
+            proposal_id: prop_a_id,
+            accept: false,
+        }),
+    )
+    .unwrap() else {
+        panic!("expected ProposalResolved");
+    };
+    assert_eq!(proposal.status, SupervisorProposalStatus::Rejected);
+}
+
+#[test]
+fn project_scoped_usage_guard_fires_for_active_project_and_lists_under_project_scope() {
+    let endpoint = ScriptedOpenAiEndpoint::start();
+    let model_id = ModelId::new("scripted/supervisor-proj-usage");
+    let providers = scripted_project_provider_registry(&endpoint.endpoint, model_id.clone());
+    let backend = InProcessBackend::with_provider_registry(providers);
+    let conn = backend.connect();
+    negotiate(&conn);
+    let (ws_id, session_id) = create_workspace_and_session(&conn, "proj-usage");
+    let project_id = ProjectId::from_uuid(*session_id.as_uuid());
+    let ws_scope = SupervisorScope::Workspace(ws_id);
+    let proj_scope = SupervisorScope::Project(project_id);
+
+    // Workspace policy has a high threshold (95%), while the project overrides
+    // warn_at_pct to 70%.
+    let mut ws_policy = SupervisorPolicy::default();
+    ws_policy.afk.enabled = false;
+    ws_policy.usage_guard.enabled = true;
+    ws_policy.usage_guard.warn_at_pct = 95;
+    req(
+        &conn,
+        ClientRequest::Supervisor(SupervisorRequest::SetPolicy {
+            scope: ws_scope,
+            expected_version: 0,
+            policy: ws_policy,
+        }),
+    )
+    .unwrap();
+
+    let mut proj_policy = SupervisorPolicy::default();
+    proj_policy.afk.enabled = false;
+    proj_policy.usage_guard.enabled = true;
+    proj_policy.usage_guard.warn_at_pct = 70;
+    req(
+        &conn,
+        ClientRequest::Supervisor(SupervisorRequest::SetPolicy {
+            scope: proj_scope,
+            expected_version: 0,
+            policy: proj_policy,
+        }),
+    )
+    .unwrap();
+
+    // Start an active run in the project.
+    let ServerResponse::Run(RunResponse::AgentRunStarted(run)) = req(
+        &conn,
+        ClientRequest::Run(RunRequest::StartSessionAgentRun {
+            session_id,
+            task: "check project usage".to_owned(),
+            model: model_id,
+            system_instructions: None,
+            repository_instructions: None,
+        }),
+    )
+    .unwrap() else {
+        panic!("expected AgentRunStarted");
+    };
+    let turn1 = endpoint
+        .requests
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+
+    // Record provider usage at 78% — above project threshold (70%), below workspace threshold (95%).
+    let provider_id = ProviderId::new("scripted-project");
+    backend
+        .providers
+        .record_usage_limits(
+            provider_id,
+            UsageLimits {
+                status: "allowed_warning".to_owned(),
+                windows: vec![UsageLimitWindow {
+                    name: "five_hour".to_owned(),
+                    used_percent: Some(78),
+                    resets_at: Some(2_100_000_000),
+                    status: Some("allowed_warning".to_owned()),
+                }],
+                using_overage: false,
+                reported_at: Some(2_000_000_000),
+            },
+        )
+        .unwrap();
+
+    let mut driver = SupervisorDriver::new(&backend);
+    assert_eq!(driver.step_once(Timestamp::now()), 1);
+    // Repeated step does not duplicate the warning.
+    assert_eq!(driver.step_once(Timestamp::now()), 0);
+
+    let (proj_decisions, _) = list_decisions(&conn, Some(proj_scope), None);
+    assert_eq!(proj_decisions.len(), 1);
+    assert_eq!(proj_decisions[0].scope, proj_scope);
+    assert_eq!(proj_decisions[0].project_id, Some(project_id));
+    assert!(matches!(
+        proj_decisions[0].action,
+        SupervisorAction::Notify {
+            kind: SupervisorNoticeKind::UsageWarning,
+            ..
+        }
+    ));
+
+    endpoint.respond_with_text(turn1, "done");
+    wait_for_run_state(&conn, run.id, |state| state == AgentRunState::Completed);
 }

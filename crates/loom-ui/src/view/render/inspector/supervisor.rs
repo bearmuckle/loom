@@ -17,6 +17,12 @@ impl LoomView {
         let open_proposals = self.supervisor.open_proposals();
         let connected = self.is_connected();
 
+        let overview_heading = if self.supervisor.overview_since.is_some() {
+            "OVERVIEW ON RETURN (SINCE LAST VIEW)"
+        } else {
+            "OVERVIEW ON RETURN"
+        };
+
         let header_actions = div()
             .w_full()
             .flex()
@@ -27,13 +33,25 @@ impl LoomView {
                 div()
                     .text_size(card_title_font())
                     .text_color(rgb(0x94a3b8))
-                    .child("OVERVIEW ON RETURN"),
+                    .child(overview_heading),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_1()
+                    .when(self.supervisor.overview_since.is_some(), |el| {
+                        el.child(
+                            Button::new("supervisor-show-all-decisions")
+                                .label("Show all")
+                                .ghost()
+                                .small()
+                                .disabled(!connected || self.supervisor.loading_decisions)
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.refresh_supervisor_decisions_all(cx);
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("supervisor-open-settings")
                             .label("Settings")
@@ -54,7 +72,7 @@ impl LoomView {
                             .small()
                             .disabled(!connected || self.supervisor.loading_decisions)
                             .on_click(cx.listener(|view, _, _, cx| {
-                                view.refresh_supervisor_decisions(cx);
+                                view.refresh_supervisor_decisions_live(cx);
                             })),
                     ),
             );

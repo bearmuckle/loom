@@ -1367,4 +1367,14 @@ loom-cli jev triage --session <session-id> --apply --threshold 0.95
 # Direct a delegated child's active run, and key the repeat of the direction.
 loom-cli project send <child-session-id> --text "prefer the smaller diff" \
   --request-id 0199f0f4-0000-7000-8000-000000000004
+
+# Configure the built-in supervisor, inspect its decision log, and resolve a proposal.
+loom-cli supervisor policy get --workspace <workspace-id>
+loom-cli supervisor policy set --workspace <workspace-id> --expected-version 0 \
+  --afk true --question-strategy simplest --deny-after 120 --usage-warn-pct 80
+loom-cli supervisor decisions --workspace <workspace-id> --json
+loom-cli supervisor resolve <proposal-id> --accept
 ```
+
+See [`docs/supervisor.md`](supervisor.md) for the full supervisor policy schema,
+safety invariants, and protocol reference.

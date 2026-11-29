@@ -72,6 +72,8 @@ pub struct SupervisorDriver {
     handled_approvals: BTreeSet<(RunId, ToolCallId)>,
     handled_questions: BTreeSet<(RunId, u64)>,
     recorded_dedupe_keys: BTreeSet<String>,
+    #[cfg(test)]
+    before_action_hook: Option<Box<dyn FnMut() + Send>>,
 }
 
 impl SupervisorDriver {
@@ -88,7 +90,14 @@ impl SupervisorDriver {
             handled_approvals: BTreeSet::new(),
             handled_questions: BTreeSet::new(),
             recorded_dedupe_keys: BTreeSet::new(),
+            #[cfg(test)]
+            before_action_hook: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_before_action_hook(&mut self, hook: impl FnMut() + Send + 'static) {
+        self.before_action_hook = Some(Box::new(hook));
     }
 
     /// Total protocol requests this driver has sent through its connection.
@@ -130,6 +139,7 @@ impl SupervisorDriver {
             if let Some((ws_version, ref policy)) = ws_policy {
                 actions_taken += self.evaluate_usage_guard(
                     workspace.id,
+                    None,
                     ws_scope,
                     ws_version,
                     policy,
@@ -152,6 +162,7 @@ impl SupervisorDriver {
 
             let mut project_policies: BTreeMap<ProjectId, Option<(u64, SupervisorPolicy)>> =
                 BTreeMap::new();
+            let mut evaluated_usage_projects: BTreeSet<ProjectId> = BTreeSet::new();
 
             for session in sessions {
                 if !matches!(
@@ -173,6 +184,20 @@ impl SupervisorDriver {
                         .clone()
                 });
 
+                if let (Some(pid), Some((version, proj_policy))) = (project_id, &project_policy)
+                    && evaluated_usage_projects.insert(pid)
+                {
+                    actions_taken += self.evaluate_usage_guard(
+                        workspace.id,
+                        Some(pid),
+                        SupervisorScope::Project(pid),
+                        *version,
+                        proj_policy,
+                        &providers,
+                        now,
+                    );
+                }
+
                 let Some((effective_scope, policy_version, policy)) =
                     (match (project_id, project_policy) {
                         (Some(pid), Some((version, policy))) => {
@@ -189,9 +214,21 @@ impl SupervisorDriver {
                 let Some(run_id) = self.active_run_id(session.id) else {
                     continue;
                 };
+                // Read RunRevision BEFORE fetching the snapshot we decide on,
+                // and verify the snapshot matches that revision. If a human
+                // acted in between, we skip the torn read instead of approving
+                // or answering against a newer revision.
+                let Some(expected_revision) = self.fetch_run_revision(run_id) else {
+                    continue;
+                };
                 let Some(snapshot) = self.fetch_run_snapshot(run_id) else {
                     continue;
                 };
+                if snapshot.run.attempt_id != expected_revision.attempt_id
+                    || snapshot.run.control_revision != expected_revision.control_revision
+                {
+                    continue;
+                }
 
                 actions_taken += self.evaluate_run(
                     workspace.id,
@@ -200,6 +237,7 @@ impl SupervisorDriver {
                     effective_scope,
                     policy_version,
                     &policy,
+                    expected_revision,
                     &snapshot,
                     now,
                 );
@@ -304,9 +342,11 @@ impl SupervisorDriver {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn evaluate_usage_guard(
         &mut self,
         workspace_id: WorkspaceId,
+        project_id: Option<ProjectId>,
         scope: SupervisorScope,
         policy_version: u64,
         policy: &SupervisorPolicy,
@@ -334,14 +374,20 @@ impl SupervisorDriver {
                     resets_at_unix_secs: window.resets_at,
                 };
                 for action in decide(policy, &obs, now) {
-                    if let Some(dedupe_key) = action.dedupe_key().map(str::to_owned) {
+                    if let Some(raw_dedupe_key) = action.dedupe_key().map(str::to_owned) {
+                        let dedupe_key = match scope {
+                            SupervisorScope::Workspace(_) => raw_dedupe_key,
+                            SupervisorScope::Project(pid) => {
+                                format!("project:{pid}:{raw_dedupe_key}")
+                            }
+                        };
                         if self.recorded_dedupe_keys.contains(&dedupe_key) {
                             continue;
                         }
                         if self.record_notice_decision(
                             scope,
                             workspace_id,
-                            None,
+                            project_id,
                             None,
                             None,
                             None,
@@ -369,6 +415,7 @@ impl SupervisorDriver {
         scope: SupervisorScope,
         policy_version: u64,
         policy: &SupervisorPolicy,
+        expected_revision: RunRevision,
         snapshot: &AgentRunSnapshotProjection,
         now: Timestamp,
     ) -> usize {
@@ -402,6 +449,7 @@ impl SupervisorDriver {
                     scope,
                     policy_version,
                     run_id,
+                    expected_revision,
                     call.id,
                     action,
                     now,
@@ -441,6 +489,7 @@ impl SupervisorDriver {
                         scope,
                         policy_version,
                         run_id,
+                        expected_revision,
                         control_rev,
                         action,
                         now,
@@ -502,13 +551,15 @@ impl SupervisorDriver {
         scope: SupervisorScope,
         policy_version: u64,
         run_id: RunId,
+        expected_revision: RunRevision,
         tool_call_id: ToolCallId,
         action: SupervisorAction,
         now: Timestamp,
     ) -> bool {
-        let Some(revision) = self.fetch_run_revision(run_id) else {
-            return false;
-        };
+        #[cfg(test)]
+        if let Some(hook) = self.before_action_hook.as_mut() {
+            hook();
+        }
         let control_action = match &action {
             SupervisorAction::Approve { tool_call_id, .. } => RunControlAction::Approve {
                 tool_call_id: *tool_call_id,
@@ -529,7 +580,7 @@ impl SupervisorDriver {
             request_id,
             ClientRequest::Collaboration(CollaborationRequest::ControlRun {
                 run_id,
-                expected: revision,
+                expected: expected_revision,
                 action: control_action,
             }),
         );
@@ -560,6 +611,7 @@ impl SupervisorDriver {
         scope: SupervisorScope,
         policy_version: u64,
         run_id: RunId,
+        expected_revision: RunRevision,
         control_rev: u64,
         action: SupervisorAction,
         now: Timestamp,
@@ -567,16 +619,17 @@ impl SupervisorDriver {
         let SupervisorAction::Answer { ref text, .. } = action else {
             return false;
         };
-        let Some(revision) = self.fetch_run_revision(run_id) else {
-            return false;
-        };
+        #[cfg(test)]
+        if let Some(hook) = self.before_action_hook.as_mut() {
+            hook();
+        }
         let action_tag = format!("answer:{control_rev}");
         let request_id = derive_request_id(policy_version, run_id, None, &action_tag);
         let response = self.send_with_id(
             request_id,
             ClientRequest::Collaboration(CollaborationRequest::AnswerAgentQuestion {
                 run_id,
-                expected: revision,
+                expected: expected_revision,
                 text: text.clone(),
             }),
         );
@@ -702,7 +755,10 @@ impl SupervisorDriver {
             dedupe_key: Some(dedupe_key.clone()),
             created_at: now,
         };
-        let synthetic_run = run_id.unwrap_or_else(|| RunId::from_uuid(*workspace_id.as_uuid()));
+        let synthetic_run = run_id.unwrap_or_else(|| match scope {
+            SupervisorScope::Workspace(ws_id) => RunId::from_uuid(*ws_id.as_uuid()),
+            SupervisorScope::Project(pid) => RunId::from_uuid(*pid.as_uuid()),
+        });
         let request_id =
             derive_request_id(policy_version, synthetic_run, tool_call_id, &dedupe_key);
         let response = self.send_with_id(

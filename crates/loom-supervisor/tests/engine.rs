@@ -308,6 +308,10 @@ fn read_only_classifier_allows_only_allowlisted_tools_and_safe_commands() {
         "search_text",
         "glob",
         "read_child_file",
+        "review_project_child",
+        "list_project_children",
+        "wait_for_project_children",
+        "list_project_message_recipients",
     ] {
         assert!(is_read_only_tool_call(tool, &json!({}), &[]));
     }
@@ -317,7 +321,7 @@ fn read_only_classifier_allows_only_allowlisted_tools_and_safe_commands() {
         &extra
     ));
 
-    // Safe allowlisted shell commands.
+    // Safe allowlisted shell commands, including scoped relative cwd and timeout_ms.
     for (cmd, args) in [
         ("ls", json!(["-la"])),
         ("cat", json!(["Cargo.toml"])),
@@ -331,11 +335,19 @@ fn read_only_classifier_allows_only_allowlisted_tools_and_safe_commands() {
             "expected {cmd} {args} to be read-only"
         );
     }
+    assert!(is_read_only_tool_call(
+        "run_command",
+        &json!({"command": "ls", "args": ["-la"], "cwd": "crates/loom-core", "timeout_ms": 5000}),
+        &[],
+    ));
 
-    // Fail-closed cases: write tools, unknown tools, arbitrary commands, shell structure, escapes.
+    // Fail-closed cases: write tools, unknown tools, arbitrary commands, shell structure,
+    // escaping cwd, invalid cwd/timeout_ms, unknown run_command keys, and claude_code_permission.
     for (tool, args) in [
         ("apply_patch", json!({"patch": ""})),
         ("unknown_tool", json!({})),
+        ("claude_code_permission", json!({"tool": "Read"})),
+        ("claude_code_permission", json!({"tool": "Bash"})),
         (
             "run_command",
             json!({"command": "sh", "args": ["-c", "ls"]}),
@@ -351,6 +363,42 @@ fn read_only_classifier_allows_only_allowlisted_tools_and_safe_commands() {
         (
             "run_command",
             json!({"command": "cat", "args": ["../secret"]}),
+        ),
+        (
+            "run_command",
+            json!({"command": "cat", "args": ["passwd"], "cwd": "/etc"}),
+        ),
+        (
+            "run_command",
+            json!({"command": "ls", "args": [], "cwd": "../outside"}),
+        ),
+        (
+            "run_command",
+            json!({"command": "ls", "args": [], "cwd": "sub/../../outside"}),
+        ),
+        (
+            "run_command",
+            json!({"command": "ls", "args": [], "cwd": "C:\\Windows"}),
+        ),
+        (
+            "run_command",
+            json!({"command": "ls", "args": [], "cwd": "\\\\server\\share"}),
+        ),
+        (
+            "run_command",
+            json!({"command": "ls", "args": [], "cwd": 123}),
+        ),
+        (
+            "run_command",
+            json!({"command": "ls", "args": [], "cwd": ""}),
+        ),
+        (
+            "run_command",
+            json!({"command": "ls", "args": [], "timeout_ms": "5000"}),
+        ),
+        (
+            "run_command",
+            json!({"command": "ls", "args": [], "env": {"LD_PRELOAD": "/tmp/x.so"}}),
         ),
         ("run_command", json!({"command": "git", "args": ["push"]})),
         (
@@ -373,6 +421,47 @@ fn read_only_classifier_allows_only_allowlisted_tools_and_safe_commands() {
             "expected {tool} {args} to fail closed"
         );
     }
+
+    // Mutating / destructive / permission-bridge tools cannot be allowlisted via extra_read_only_tools.
+    for forbidden in [
+        "claude_code_permission",
+        "github_mark_pull_request_ready_for_review",
+        "github_convert_pull_request_to_draft",
+        "github_add_labels",
+        "github_remove_labels",
+        "delegate_project_task",
+        "delegate_project_code_task",
+        "control_project_child",
+        "integrate_project_child",
+    ] {
+        let extra_with_forbidden = vec![forbidden.to_owned()];
+        assert!(
+            !is_read_only_tool_call(forbidden, &json!({}), &extra_with_forbidden),
+            "expected forbidden tool {forbidden} to fail closed even if listed in extra_read_only_tools"
+        );
+        let mut bad_policy = SupervisorPolicy::default();
+        bad_policy.afk.extra_read_only_tools = extra_with_forbidden;
+        assert!(
+            bad_policy.validate().is_err(),
+            "expected policy validation to reject forbidden tool {forbidden}"
+        );
+    }
+
+    // ask_user supports up to 6 options (1..=6 and A..=F).
+    let six_opt_prompt =
+        "Pick one:\n1. Rewrite\n2. Migrate\n3. Split\n4. Defer\n5. Keep minimal default\n6. Abort";
+    let answer = rule_based_simplest_answer(six_opt_prompt);
+    assert!(
+        answer.contains("Keep minimal default"),
+        "expected option 5 to match, got: {answer}"
+    );
+    let lettered_six =
+        "Choose:\nA) Full rewrite\nB) Cache\nC) Batch\nD) Shard\nE) Proxy\nF) Simplest fallback";
+    let lettered_answer = rule_based_simplest_answer(lettered_six);
+    assert!(
+        lettered_answer.contains("Simplest fallback"),
+        "expected option F to match, got: {lettered_answer}"
+    );
 }
 
 #[test]

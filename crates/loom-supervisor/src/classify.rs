@@ -25,12 +25,17 @@ pub const BUILTIN_READ_ONLY_TOOLS: &[&str] = &[
     "claim_goal_reached",
     "decide",
     "read_child_file",
+    "review_project_child",
+    "list_project_children",
+    "wait_for_project_children",
+    "list_project_message_recipients",
 ];
 
 /// Tool names that must never be blanket-allowlisted as read-only via policy
 /// configuration because their effect depends on their arguments or mutates state.
 const FORBIDDEN_BLANKET_READ_ONLY_TOOLS: &[&str] = &[
     "run_command",
+    "claude_code_permission",
     "apply_patch",
     "write_file",
     "edit_file",
@@ -43,9 +48,26 @@ const FORBIDDEN_BLANKET_READ_ONLY_TOOLS: &[&str] = &[
     "github_push_branch",
     "github_create_pull_request",
     "github_update_pull_request",
+    "github_mark_pull_request_ready_for_review",
+    "github_convert_pull_request_to_draft",
     "github_create_issue",
     "github_update_issue",
     "github_comment",
+    "github_add_labels",
+    "github_remove_labels",
+    "delegate_project_task",
+    "delegate_project_code_task",
+    "control_project_child",
+    "integrate_project_child",
+];
+
+/// Keys accepted on a `run_command` tool call (`RunCommandArguments` in `loom-tools`).
+const KNOWN_RUN_COMMAND_KEYS: &[&str] = &["command", "args", "cwd", "timeout_ms"];
+
+/// Shell structure characters refused in `cwd` (matching `loom_core::policy`).
+const SHELL_STRUCTURE: &[char] = &[
+    '|', '&', ';', '<', '>', '`', '$', '(', ')', '{', '}', '*', '?', '[', ']', '\\', '"', '\'',
+    '#', '!', '\n', '\r', '\0',
 ];
 
 /// Returns `true` if `tool_name` is forbidden from appearing in
@@ -83,14 +105,28 @@ pub fn is_read_only_tool_call(
 /// Evaluates a `run_command` tool call strictly through
 /// [`ReadOnlyCommandPolicy::enabled()`].
 ///
-/// Matches the exact argument shape of `loom-tools` (`{"command": "...", "args": [...]}`):
-/// a missing or non-string `command`, non-array `args`, or non-string element
-/// fails closed.
+/// Matches the exact argument shape of `loom-tools`
+/// (`{"command": "...", "args": [...], "cwd"?: "...", "timeout_ms"?: u64}`):
+/// a non-object payload, any unknown key, a missing or non-string `command`,
+/// non-array `args`, non-string element, non-string or escaping `cwd`, or
+/// invalid `timeout_ms` fails closed.
 fn is_read_only_run_command(arguments: &Value) -> bool {
-    let Some(command) = arguments.get("command").and_then(Value::as_str) else {
+    let Some(object) = arguments.as_object() else {
         return false;
     };
-    let args = match arguments.get("args") {
+    if object
+        .keys()
+        .any(|key| !KNOWN_RUN_COMMAND_KEYS.contains(&key.as_str()))
+    {
+        return false;
+    }
+    let Some(command) = object.get("command").and_then(Value::as_str) else {
+        return false;
+    };
+    if command.trim().is_empty() {
+        return false;
+    }
+    let args = match object.get("args") {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Array(items)) => {
             let mut parsed = Vec::with_capacity(items.len());
@@ -104,5 +140,38 @@ fn is_read_only_run_command(arguments: &Value) -> bool {
         }
         Some(_) => return false,
     };
+    match object.get("cwd") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(cwd)) => {
+            if !is_scoped_relative_path(cwd) {
+                return false;
+            }
+        }
+        Some(_) => return false,
+    }
+    match object.get("timeout_ms") {
+        None | Some(Value::Null) => {}
+        Some(Value::Number(value)) if value.as_u64().is_some() => {}
+        Some(_) => return false,
+    }
     ReadOnlyCommandPolicy::enabled().classify(command, &args) == ActionKind::Read
+}
+
+/// Whether `path` stays strictly inside the session tree (relative path, no
+/// leading `/` or `\`, no Windows drive or UNC prefix, no `..` segment, and no
+/// shell structure or NUL characters).
+fn is_scoped_relative_path(path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    if path.chars().any(|ch| SHELL_STRUCTURE.contains(&ch)) {
+        return false;
+    }
+    if path.starts_with('/') || path.starts_with('\\') {
+        return false;
+    }
+    if path.len() >= 2 && path.as_bytes()[1] == b':' {
+        return false;
+    }
+    !path.split(['/', '\\']).any(|segment| segment == "..")
 }

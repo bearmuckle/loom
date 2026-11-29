@@ -1,8 +1,9 @@
 //! Controller actions for the Supervisor settings section and inspector panel.
 
-use loom_core::{ProjectId, SupervisorProposalId, Timestamp};
+use loom_core::{EventSequence, ProjectId, SupervisorProposalId, Timestamp, WorkspaceId};
 use loom_protocol::{
-    ClientRequest, ServerResponse, SupervisorRequest, SupervisorResponse, SupervisorScope,
+    ActivityDetail, ClientRequest, EventsRequest, EventsResponse, ServerResponse,
+    SupervisorRequest, SupervisorResponse, SupervisorScope, WorkspaceEvent, WorkspaceFeedEvent,
 };
 
 use crate::state::SupervisorScopeChoice;
@@ -135,30 +136,86 @@ impl LoomView {
     }
 
     /// Queries the workspace event journal for supervisor decisions and
-    /// proposals (the on-return overview).
+    /// proposals since the user last viewed the tab (the on-return overview),
+    /// then advances `last_viewed_at`.
     pub(crate) fn refresh_supervisor_decisions(&mut self, cx: &mut Context<Self>) {
+        self.refresh_supervisor_decisions_on_return(cx);
+    }
+
+    /// Queries the on-return overview using `since = last_viewed_at` (when
+    /// viewing the same workspace) and advances `last_viewed_at` on receipt.
+    pub(crate) fn refresh_supervisor_decisions_on_return(&mut self, cx: &mut Context<Self>) {
+        let workspace_id = self.active_session.workspace_id;
+        let since = if self.supervisor.decisions_workspace_id == Some(workspace_id) {
+            self.supervisor.last_viewed_at
+        } else {
+            None
+        };
+        self.fetch_supervisor_decisions(workspace_id, since, true, cx);
+    }
+
+    /// Refreshes the currently displayed overview window without advancing the
+    /// `since` cutoff (used for live updates and the manual Refresh button).
+    pub(crate) fn refresh_supervisor_decisions_live(&mut self, cx: &mut Context<Self>) {
+        let workspace_id = self.active_session.workspace_id;
+        let since = if self.supervisor.decisions_workspace_id == Some(workspace_id) {
+            self.supervisor.overview_since
+        } else {
+            None
+        };
+        self.fetch_supervisor_decisions(workspace_id, since, false, cx);
+    }
+
+    /// Clears the `since` cutoff and loads all recorded decisions for the
+    /// active workspace.
+    pub(crate) fn refresh_supervisor_decisions_all(&mut self, cx: &mut Context<Self>) {
+        let workspace_id = self.active_session.workspace_id;
+        self.fetch_supervisor_decisions(workspace_id, None, true, cx);
+    }
+
+    fn fetch_supervisor_decisions(
+        &mut self,
+        workspace_id: WorkspaceId,
+        since: Option<Timestamp>,
+        advance_last_viewed: bool,
+        cx: &mut Context<Self>,
+    ) {
         if !self.is_connected() {
             return;
         }
-        let scope = SupervisorScope::Workspace(self.active_session.workspace_id);
+        let scope = SupervisorScope::Workspace(workspace_id);
         self.supervisor.loading_decisions = true;
         self.supervisor.error = None;
-        self.supervisor.last_viewed_at = Some(Timestamp::now());
         self.dispatch(
             cx,
             ClientRequest::Supervisor(SupervisorRequest::ListDecisions {
                 scope: Some(scope),
-                since: None,
+                since,
                 limit: Some(100),
             }),
-            |view, response, _| {
+            move |view, response, _| {
                 view.supervisor.loading_decisions = false;
+                if view.active_session.workspace_id != workspace_id {
+                    return;
+                }
                 match response.result {
                     Ok(ServerResponse::Supervisor(SupervisorResponse::Decisions {
                         decisions,
                         proposals,
                     })) => {
-                        view.supervisor.apply_decisions(decisions, proposals);
+                        if advance_last_viewed || view.supervisor.last_viewed_at.is_none() {
+                            view.supervisor.apply_decisions_for(
+                                workspace_id,
+                                since,
+                                decisions,
+                                proposals,
+                                Timestamp::now(),
+                            );
+                        } else {
+                            view.supervisor.decisions_workspace_id = Some(workspace_id);
+                            view.supervisor.overview_since = since;
+                            view.supervisor.apply_decisions(decisions, proposals);
+                        }
                     }
                     Err(error) => {
                         view.supervisor.error = Some(error.message.clone());
@@ -172,6 +229,86 @@ impl LoomView {
             },
         );
         cx.notify();
+    }
+
+    /// Applies one live [`WorkspaceEvent`] to the Supervisor projection and
+    /// refreshes the Supervisor inspector panel when it is open.
+    pub(crate) fn handle_supervisor_workspace_event(
+        &mut self,
+        event: &WorkspaceEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let changed = self.supervisor.apply_workspace_event(event);
+        if changed {
+            if self.review.open
+                && self.review.tab == InspectorTab::Supervisor
+                && !self.supervisor.loading_decisions
+            {
+                self.refresh_supervisor_decisions_live(cx);
+            }
+            cx.notify();
+        }
+        changed
+    }
+
+    /// Pulls newly journaled workspace events after `after_sequence` when the
+    /// Supervisor inspector is open so live `SupervisorDecision` and
+    /// `SupervisorProposalResolved` events update the panel immediately.
+    pub(crate) fn poll_supervisor_workspace_events(
+        &mut self,
+        workspace_id: WorkspaceId,
+        after_sequence: Option<EventSequence>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_connected() {
+            return;
+        }
+        self.dispatch(
+            cx,
+            ClientRequest::Events(EventsRequest::GetSessionEvents {
+                activity_detail: ActivityDetail::Replies,
+                session_id: None,
+                workspace_id: Some(workspace_id),
+                after_sequence,
+                stream_epoch: None,
+            }),
+            move |view, response, cx| {
+                if view.active_session.workspace_id != workspace_id {
+                    return;
+                }
+                match response.result {
+                    Ok(ServerResponse::Events(EventsResponse::WorkspaceEvents {
+                        events, ..
+                    })) => {
+                        for entry in events {
+                            if let WorkspaceFeedEvent::Workspace(envelope) = entry {
+                                view.handle_supervisor_workspace_event(&envelope.event, cx);
+                            }
+                        }
+                    }
+                    Ok(ServerResponse::Events(EventsResponse::WorkspaceEventsSnapshot {
+                        ..
+                    })) => {
+                        if view.review.open
+                            && view.review.tab == InspectorTab::Supervisor
+                            && !view.supervisor.loading_decisions
+                        {
+                            view.refresh_supervisor_decisions_live(cx);
+                        }
+                    }
+                    Err(_) | Ok(_) => {
+                        // Non-operator connections without cross-workspace event
+                        // stream access still refresh cleanly via ListDecisions.
+                        if view.review.open
+                            && view.review.tab == InspectorTab::Supervisor
+                            && !view.supervisor.loading_decisions
+                        {
+                            view.refresh_supervisor_decisions_live(cx);
+                        }
+                    }
+                }
+            },
+        );
     }
 
     /// Accepts or rejects an open supervisor proposal from the Decisions panel.
@@ -204,7 +341,7 @@ impl LoomView {
                         } else {
                             "Rejected supervisor proposal".to_owned()
                         });
-                        view.refresh_supervisor_decisions(cx);
+                        view.refresh_supervisor_decisions_live(cx);
                     }
                     Err(error) => {
                         view.supervisor.error = Some(error.message.clone());

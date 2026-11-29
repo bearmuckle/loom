@@ -952,3 +952,38 @@ whether or not it has a run of its own: another person's run arrives there and
 nowhere else. That follow poll may be slower than the poll of a run this
 client started, because nothing is streaming yet, but it keeps running while a
 shared session is open.
+
+## Built-in supervisor (slice 1)
+
+The built-in supervisor connects as a restricted in-process protocol client
+with principal `Principal::SupervisorBot` (`Author::SupervisorBot`) and two
+additive capabilities:
+
+- `Capability::ConfigureSupervisor`: governs `SupervisorRequest::SetPolicy`
+  and `SupervisorRequest::ResolveProposal`.
+- `Capability::ReadSupervisorDecisions`: governs `SupervisorRequest::GetPolicy`,
+  `SupervisorRequest::ListDecisions`, and `SupervisorRequest::RecordDecision`.
+
+Requests under `ClientRequest::Supervisor`:
+
+- `GetPolicy { scope }`: reads the stored (or dormant default) policy for
+  `SupervisorScope::Workspace` (operator or supervisor bot only) or
+  `SupervisorScope::Project` (`SessionRole::Owner`, operator, or supervisor bot).
+- `SetPolicy { scope, expected_version, policy }`: persists a policy with
+  optimistic concurrency (`Conflict` on stale version). Requires operator
+  authority on `Workspace` scope and `SessionRole::Owner` on `Project` scope;
+  unconditionally denied for `Principal::SupervisorBot`.
+- `ListDecisions { scope, since, limit }`: queries journaled
+  `WorkspaceEvent::SupervisorDecision` and
+  `WorkspaceEvent::SupervisorProposalResolved` records, filtered by
+  `readable_sessions()` and token scope (project scope requires at least
+  `SessionRole::Observer`).
+- `ResolveProposal { proposal_id, accept }`: accepts or rejects a pending
+  proposal. Requires operator authority or `SessionRole::Owner` on the target
+  session/project for all proposal kinds and both accept/reject; denied for
+  observers, session-scoped non-operator tokens, and `Principal::SupervisorBot`.
+- `RecordDecision { decision }`: bot/operator-only journal append, idempotent on
+  `decision.id` and `dedupe_key`.
+
+See [`docs/supervisor.md`](supervisor.md) for policy defaults, classifier rules,
+and driver invariants.

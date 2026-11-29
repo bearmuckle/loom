@@ -547,6 +547,8 @@ impl LoomView {
             cx.notify();
             return;
         }
+        let previous_workspace_id = self.active_session.workspace_id;
+        let supervisor_tab_open = self.review.open && self.review.tab == InspectorTab::Supervisor;
         self.dismiss_surfaces();
         self.status_banner = None;
         self.review.open = false;
@@ -558,6 +560,13 @@ impl LoomView {
                 .any(|agent| agent.session_id == session.id)
         });
         self.activate_session(session.clone());
+        if session.workspace_id != previous_workspace_id {
+            self.supervisor.reset_for_workspace_switch();
+        }
+        if supervisor_tab_open {
+            self.review.open = true;
+            self.refresh_supervisor_decisions_on_return(cx);
+        }
         self.project_snapshot = project_context;
         if let Some(node_id) = self.session_node_ids.get(&session.id).cloned()
             && self.model_catalog_node_id.as_deref() != Some(node_id.as_str())

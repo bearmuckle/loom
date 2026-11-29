@@ -178,7 +178,18 @@ impl LoomView {
                         // The head of the feed carries the cursor past the
                         // events this subscription filtered out; a page that
                         // named a continuation advances to that instead.
+                        let previous_cursor = view.workspace_feed_after_sequence;
                         view.advance_workspace_feed_cursor(latest_sequence, next_page);
+                        if view.review.open
+                            && view.review.tab == InspectorTab::Supervisor
+                            && previous_cursor.is_some_and(|prev| latest_sequence > prev)
+                        {
+                            view.poll_supervisor_workspace_events(
+                                workspace_id,
+                                previous_cursor,
+                                cx,
+                            );
+                        }
                         if reload {
                             // A restored session carries no snapshot in its
                             // event, so the list is read again.

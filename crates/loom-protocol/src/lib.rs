@@ -56,6 +56,7 @@ pub use loom_supervisor::{
     StoredSupervisorPolicy, SupervisorDecisionOutcome, SupervisorDecisionRecord,
     SupervisorNoticeKind, SupervisorOverview, SupervisorPolicy, SupervisorProposalRecord,
     SupervisorProposalResolution, SupervisorProposalStatus, SupervisorScope, UsageGuardPolicy,
+    derive_proposal_id as derive_supervisor_proposal_id,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -827,13 +828,19 @@ impl ClientRequest {
             // Choosing the models a project's children run on changes what the
             // project spends, so it needs the role that may change the project.
             Self::Project(ProjectRequest::SetProjectChildModels { .. }) => Some(Owner),
-            Self::Supervisor(SupervisorRequest::GetPolicy {
-                scope: SupervisorScope::Project(_),
-            }) => Some(Observer),
-            Self::Supervisor(SupervisorRequest::SetPolicy {
-                scope: SupervisorScope::Project(_),
+            Self::Supervisor(
+                SupervisorRequest::GetPolicy {
+                    scope: SupervisorScope::Project(_),
+                }
+                | SupervisorRequest::SetPolicy {
+                    scope: SupervisorScope::Project(_),
+                    ..
+                },
+            ) => Some(Owner),
+            Self::Supervisor(SupervisorRequest::ListDecisions {
+                scope: Some(SupervisorScope::Project(_)),
                 ..
-            }) => Some(Owner),
+            }) => Some(Observer),
             Self::Supervisor(
                 SupervisorRequest::GetPolicy {
                     scope: SupervisorScope::Workspace(_),
@@ -842,7 +849,10 @@ impl ClientRequest {
                     scope: SupervisorScope::Workspace(_),
                     ..
                 }
-                | SupervisorRequest::ListDecisions { .. }
+                | SupervisorRequest::ListDecisions {
+                    scope: None | Some(SupervisorScope::Workspace(_)),
+                    ..
+                }
                 | SupervisorRequest::ResolveProposal { .. }
                 | SupervisorRequest::RecordDecision { .. },
             ) => None,
@@ -992,6 +1002,10 @@ impl ClientRequest {
                 }
                 | SupervisorRequest::SetPolicy {
                     scope: SupervisorScope::Project(project_id),
+                    ..
+                }
+                | SupervisorRequest::ListDecisions {
+                    scope: Some(SupervisorScope::Project(project_id)),
                     ..
                 },
             ) => Some(Project(*project_id)),
@@ -1166,10 +1180,7 @@ mod source_transfer_request_tests {
         let get_proj = ClientRequest::Supervisor(SupervisorRequest::GetPolicy {
             scope: project_scope,
         });
-        assert_eq!(
-            get_proj.required_session_role(),
-            Some(SessionRole::Observer)
-        );
+        assert_eq!(get_proj.required_session_role(), Some(SessionRole::Owner));
         assert_eq!(
             get_proj.access_target(),
             Some(AccessTarget::Project(project_id))
@@ -1183,6 +1194,20 @@ mod source_transfer_request_tests {
         assert_eq!(set_proj.required_session_role(), Some(SessionRole::Owner));
         assert_eq!(
             set_proj.access_target(),
+            Some(AccessTarget::Project(project_id))
+        );
+
+        let list_proj = ClientRequest::Supervisor(SupervisorRequest::ListDecisions {
+            scope: Some(project_scope),
+            since: None,
+            limit: Some(10),
+        });
+        assert_eq!(
+            list_proj.required_session_role(),
+            Some(SessionRole::Observer)
+        );
+        assert_eq!(
+            list_proj.access_target(),
             Some(AccessTarget::Project(project_id))
         );
 

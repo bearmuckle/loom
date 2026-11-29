@@ -11,14 +11,14 @@ use gpui_kit::component::diff::{DiffFile, DiffState};
 use gpui_kit::{AppContext, Entity};
 use loom_core::{
     AgentSessionId, AgentSessionSnapshot, AgentSessionState, EventSequence, PolicyEvaluation,
-    SupervisorProposalId, Timestamp, ToolCallId, UsageSnapshot,
+    SupervisorProposalId, Timestamp, ToolCallId, UsageSnapshot, WorkspaceId,
 };
 use loom_model::{ProviderSummary, ProviderUsageSummary, UsageLimits};
 use loom_protocol::{
     ActivityDetail, AgentPlanProgress, AgentRunState, GitDiff, GitRepositoryStatus,
     QuestionStrategy, SessionFilesystemChange, SessionFilesystemFile, SupervisorDecisionRecord,
     SupervisorOverview, SupervisorPolicy, SupervisorProposalRecord, SupervisorProposalStatus,
-    SupervisorScope,
+    SupervisorScope, WorkspaceEvent, derive_supervisor_proposal_id,
 };
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +72,7 @@ pub(crate) struct SupervisorState {
     pub(crate) version: u64,
     pub(crate) stored: bool,
     pub(crate) policy: SupervisorPolicy,
+    pub(crate) decisions_workspace_id: Option<WorkspaceId>,
     pub(crate) decisions: Vec<SupervisorDecisionRecord>,
     pub(crate) proposals: Vec<SupervisorProposalRecord>,
     pub(crate) loading_policy: bool,
@@ -79,6 +80,7 @@ pub(crate) struct SupervisorState {
     pub(crate) loading_decisions: bool,
     pub(crate) resolving_proposal: Option<SupervisorProposalId>,
     pub(crate) error: Option<String>,
+    pub(crate) overview_since: Option<Timestamp>,
     pub(crate) last_viewed_at: Option<Timestamp>,
 }
 
@@ -108,6 +110,88 @@ impl SupervisorState {
         self.proposals = proposals;
         self.loading_decisions = false;
         self.error = None;
+    }
+
+    pub(crate) fn apply_decisions_for(
+        &mut self,
+        workspace_id: WorkspaceId,
+        since: Option<Timestamp>,
+        decisions: Vec<SupervisorDecisionRecord>,
+        proposals: Vec<SupervisorProposalRecord>,
+        viewed_at: Timestamp,
+    ) {
+        self.decisions_workspace_id = Some(workspace_id);
+        self.overview_since = since;
+        self.apply_decisions(decisions, proposals);
+        self.last_viewed_at = Some(viewed_at);
+    }
+
+    pub(crate) fn reset_for_workspace_switch(&mut self) {
+        self.decisions_workspace_id = None;
+        self.decisions.clear();
+        self.proposals.clear();
+        self.overview_since = None;
+        self.last_viewed_at = None;
+        self.error = None;
+    }
+
+    pub(crate) fn apply_workspace_event(&mut self, event: &WorkspaceEvent) -> bool {
+        match event {
+            WorkspaceEvent::SupervisorDecision { decision } => {
+                if self
+                    .decisions_workspace_id
+                    .is_some_and(|workspace_id| workspace_id != decision.workspace_id)
+                {
+                    return false;
+                }
+                if let Some(existing) = self
+                    .decisions
+                    .iter_mut()
+                    .find(|entry| entry.id == decision.id)
+                {
+                    *existing = (**decision).clone();
+                } else {
+                    self.decisions.push((**decision).clone());
+                }
+                if decision.action.is_proposal() {
+                    let proposal_id = derive_supervisor_proposal_id(decision.id);
+                    if !self
+                        .proposals
+                        .iter()
+                        .any(|proposal| proposal.id == proposal_id)
+                    {
+                        self.proposals.push(SupervisorProposalRecord {
+                            id: proposal_id,
+                            decision_id: decision.id,
+                            scope: decision.scope,
+                            workspace_id: decision.workspace_id,
+                            session_id: decision.session_id,
+                            action: decision.action.clone(),
+                            status: SupervisorProposalStatus::Pending,
+                            created_at: decision.created_at,
+                            resolved_at: None,
+                        });
+                    }
+                }
+                true
+            }
+            WorkspaceEvent::SupervisorProposalResolved { resolution } => {
+                if let Some(existing) = self
+                    .proposals
+                    .iter_mut()
+                    .find(|proposal| proposal.id == resolution.proposal_id)
+                {
+                    existing.status = if resolution.accepted {
+                        SupervisorProposalStatus::Accepted
+                    } else {
+                        SupervisorProposalStatus::Rejected
+                    };
+                    existing.resolved_at = Some(resolution.resolved_at);
+                }
+                true
+            }
+            WorkspaceEvent::Renamed { .. } | WorkspaceEvent::ConfigChanged { .. } => false,
+        }
     }
 
     pub(crate) fn apply_proposal_resolved(&mut self, updated: SupervisorProposalRecord) {
@@ -1284,6 +1368,69 @@ mod tests {
         state.apply_proposal_resolved(accepted);
         assert!(state.open_proposals().is_empty());
         assert_eq!(state.overview().open_proposals_count, 0);
+
+        // Overview on return tracks workspace, since filter, and last_viewed_at.
+        state.apply_decisions_for(
+            ws_id,
+            Some(Timestamp::from_unix_millis(500)),
+            Vec::new(),
+            Vec::new(),
+            Timestamp::from_unix_millis(3000),
+        );
+        assert_eq!(state.decisions_workspace_id, Some(ws_id));
+        assert_eq!(state.overview_since, Some(Timestamp::from_unix_millis(500)));
+        assert_eq!(
+            state.last_viewed_at,
+            Some(Timestamp::from_unix_millis(3000))
+        );
+
+        // Live WorkspaceEvent::SupervisorDecision + SupervisorProposalResolved update state.
+        let live_decision_id = loom_core::SupervisorDecisionId::new();
+        let live_proposal_id = derive_supervisor_proposal_id(live_decision_id);
+        let live_decision = SupervisorDecisionRecord {
+            id: live_decision_id,
+            scope,
+            workspace_id: ws_id,
+            project_id: None,
+            session_id: Some(session_id),
+            run_id: None,
+            tool_call_id: None,
+            policy_version: 2,
+            action: loom_protocol::SupervisorAction::ProposeArchive {
+                session_id,
+                reason: "live".to_owned(),
+            },
+            outcome: loom_protocol::SupervisorDecisionOutcome::Recorded,
+            dedupe_key: None,
+            created_at: Timestamp::from_unix_millis(4000),
+        };
+        assert!(
+            state.apply_workspace_event(&WorkspaceEvent::SupervisorDecision {
+                decision: Box::new(live_decision),
+            })
+        );
+        assert_eq!(state.decisions.len(), 1);
+        assert_eq!(state.open_proposals().len(), 1);
+        assert_eq!(state.open_proposals()[0].id, live_proposal_id);
+
+        assert!(
+            state.apply_workspace_event(&WorkspaceEvent::SupervisorProposalResolved {
+                resolution: loom_protocol::SupervisorProposalResolution {
+                    proposal_id: live_proposal_id,
+                    accepted: false,
+                    resolved_at: Timestamp::from_unix_millis(5000),
+                },
+            })
+        );
+        assert!(state.open_proposals().is_empty());
+
+        // Switching workspaces clears stale decisions and last_viewed_at.
+        state.reset_for_workspace_switch();
+        assert!(state.decisions.is_empty());
+        assert!(state.proposals.is_empty());
+        assert_eq!(state.last_viewed_at, None);
+        assert_eq!(state.overview_since, None);
+        assert_eq!(state.decisions_workspace_id, None);
     }
 
     #[test]

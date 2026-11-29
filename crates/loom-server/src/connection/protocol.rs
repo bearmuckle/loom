@@ -1119,8 +1119,17 @@ impl InProcessConnection {
             | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::SetPolicy {
                 scope: loom_protocol::SupervisorScope::Workspace(requested_workspace),
                 ..
-            })
-            | ClientRequest::Supervisor(loom_protocol::SupervisorRequest::ListDecisions {
+            }) => {
+                if auth.scope().sessions.is_some() || !self.retains_operator_authority() {
+                    return Err(LoomError::new(
+                        ErrorCode::AuthorizationDenied,
+                        "workspace supervisor policy requires operator authority",
+                        false,
+                    ));
+                }
+                workspace_id = Some(*requested_workspace);
+            }
+            ClientRequest::Supervisor(loom_protocol::SupervisorRequest::ListDecisions {
                 scope: Some(loom_protocol::SupervisorScope::Workspace(requested_workspace)),
                 ..
             }) => workspace_id = Some(*requested_workspace),
@@ -1144,7 +1153,16 @@ impl InProcessConnection {
             }) => {}
             ClientRequest::Supervisor(loom_protocol::SupervisorRequest::RecordDecision {
                 decision,
-            }) => workspace_id = Some(decision.workspace_id),
+            }) => {
+                if !self.retains_operator_authority() {
+                    return Err(LoomError::new(
+                        ErrorCode::AuthorizationDenied,
+                        "only the supervisor bot or an operator may record supervisor decisions",
+                        false,
+                    ));
+                }
+                workspace_id = Some(decision.workspace_id);
+            }
         }
 
         if let ClientRequest::Repository(RepositoryRequest::AttachSessionRepository {
@@ -1270,7 +1288,13 @@ impl InProcessConnection {
                 false,
             ));
         }
-        if request.required_session_role() == Some(loom_core::SessionRole::Owner) {
+        let is_bot_policy_read = matches!(
+            request,
+            ClientRequest::Supervisor(loom_protocol::SupervisorRequest::GetPolicy { .. })
+        );
+        if !is_bot_policy_read
+            && request.required_session_role() == Some(loom_core::SessionRole::Owner)
+        {
             return Err(LoomError::new(
                 ErrorCode::AuthorizationDenied,
                 "supervisor bot is not permitted to perform owner requests",

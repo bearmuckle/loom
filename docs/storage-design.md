@@ -199,6 +199,24 @@ Synthetic warm same-process restore measured 6.03 ms p50 for 10,000 sessions/run
 
 A run-checkpoint benchmark seeded 10,000 transcript rows and 10,000 activity rows. Five one-message/one-activity delta updates measured 1.69 ms p50 and 1.85 ms p95; full replacement checkpoints measured 1.135 s p50 and 1.153 s p95. This measures run checkpoint work; filesystem delta writes have behavioral tests but no separate timing benchmark.
 
+## Supervisor policies (schema v24)
+
+Schema version 24 (migrated in place from v23) adds a single table for the
+built-in supervisor:
+
+- `supervisor_policies(scope_kind, scope_id, version, policy_json, updated_at)`
+  with primary key `(scope_kind, scope_id)` where `scope_kind` is `workspace`
+  or `project`.
+- Writes use optimistic concurrency (`expected_version`): saving against a
+  stale version returns `ErrorCode::Conflict` without modifying the row.
+- Supervisor decisions (`WorkspaceEvent::SupervisorDecision`) and proposal
+  resolutions (`WorkspaceEvent::SupervisorProposalResolved`) are appended to
+  the existing workspace event journal (`workspace_feed_events`) rather than a
+  separate table.
+
+See [`docs/supervisor.md`](supervisor.md) for policy versioning and driver
+idempotency details.
+
 ## Suggested future improvements (non-goals)
 
 These items are outside the implemented design:

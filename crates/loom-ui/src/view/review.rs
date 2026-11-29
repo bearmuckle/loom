@@ -164,6 +164,9 @@ impl LoomView {
             self.refresh_review(cx);
             self.refresh_usage(cx);
             self.refresh_context(cx);
+            if tab == InspectorTab::Supervisor {
+                self.refresh_supervisor_decisions_on_return(cx);
+            }
         }
         cx.notify();
     }
