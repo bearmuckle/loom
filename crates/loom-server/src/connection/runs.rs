@@ -499,7 +499,7 @@ impl InProcessConnection {
                 .values()
                 .filter(|handle| handle.session_id == session.id)
                 .any(|handle| {
-                    handle.is_running()
+                    crate::acp_host::acp_turn_active(handle)
                         || matches!(
                             handle.state().run.state,
                             AgentRunState::Planning

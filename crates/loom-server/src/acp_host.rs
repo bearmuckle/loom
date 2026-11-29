@@ -52,6 +52,10 @@ const CANCEL_GRACE: Duration = Duration::from_secs(2);
 const DEFAULT_PERMISSION_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const DEFAULT_TURN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const MAX_RECAP_MESSAGES: usize = 12;
+/// How long a finished turn waits for one more line from the harness. Its
+/// stderr is read on its own thread, so a line written just before the prompt
+/// result can arrive just after it.
+const TRAILING_EVENT_WAIT: Duration = Duration::from_millis(50);
 const MAX_RECAP_BYTES: usize = 8 * 1024;
 
 /// Worker-side configuration for ACP harness execution.
@@ -252,43 +256,54 @@ fn profile_dir_for_harness(
         .join(account)
 }
 
+/// A labelled recap of the most recent prior messages, followed by `current_prompt`.
+///
+/// The byte budget is filled from the newest message backwards, so when it runs
+/// out the oldest messages are the ones left out (the oldest kept one may be cut
+/// short), and the newest context always reaches the harness.
 fn build_acp_recap_prompt(prior_messages: &[ModelMessage], current_prompt: &str) -> String {
-    let relevant: Vec<&ModelMessage> = prior_messages
+    let relevant: Vec<(&str, &str)> = prior_messages
         .iter()
-        .filter(|msg| {
-            matches!(msg.role, MessageRole::User | MessageRole::Assistant)
-                && !msg.content.trim().is_empty()
+        .filter_map(|msg| {
+            let role = match msg.role {
+                MessageRole::User => "User",
+                MessageRole::Assistant => "Assistant",
+                _ => return None,
+            };
+            let content = msg.content.trim();
+            (!content.is_empty()).then_some((role, content))
         })
         .collect();
     if relevant.is_empty() {
         return current_prompt.to_owned();
     }
+    let header = "[Loom local transcript recap — the ACP harness does not advertise \
+                  loadSession/resume, so this is a labelled local recap rather than native \
+                  harness replay]\n";
+    let mut remaining = MAX_RECAP_BYTES.saturating_sub(header.len());
+    let mut entries = Vec::new();
     let start = relevant.len().saturating_sub(MAX_RECAP_MESSAGES);
-    let mut recap = String::from(
-        "[Loom local transcript recap — the ACP harness does not advertise loadSession/resume, \
-         so this is a labelled local recap rather than native harness replay]\n",
-    );
-    for msg in &relevant[start..] {
-        let role = match msg.role {
-            MessageRole::User => "User",
-            MessageRole::Assistant => "Assistant",
-            _ => continue,
-        };
-        let snippet = msg.content.trim();
-        let entry = format!("- {role}: {snippet}\n");
-        if recap.len() + entry.len() > MAX_RECAP_BYTES {
-            let remaining = MAX_RECAP_BYTES.saturating_sub(recap.len());
-            if remaining > 32 {
-                let mut end = remaining.saturating_sub(4);
-                while end > 0 && !entry.is_char_boundary(end) {
-                    end -= 1;
-                }
-                recap.push_str(&entry[..end]);
-                recap.push_str("...\n");
-            }
-            break;
+    for (role, content) in relevant[start..].iter().rev() {
+        let entry = format!("- {role}: {content}\n");
+        if entry.len() <= remaining {
+            remaining -= entry.len();
+            entries.push(entry);
+            continue;
         }
-        recap.push_str(&entry);
+        // The oldest entry that still fits in part is cut at a character
+        // boundary; anything older is left out.
+        if remaining > 32 {
+            let mut end = remaining.saturating_sub(4);
+            while end > 0 && !entry.is_char_boundary(end) {
+                end -= 1;
+            }
+            entries.push(format!("{}...\n", &entry[..end]));
+        }
+        break;
+    }
+    let mut recap = String::from(header);
+    for entry in entries.iter().rev() {
+        recap.push_str(entry);
     }
     recap.push_str("[End of local transcript recap]\n\n");
     recap.push_str(current_prompt);
@@ -380,6 +395,18 @@ impl InProcessBackend {
                 .is_some()
         })
     }
+}
+
+/// Whether an ACP run is still taking a turn. The worker thread clears its
+/// running flag only after it has persisted the finished turn, so a run that
+/// already reached a terminal state is not active even while that flag is set:
+/// a client that starts the next turn on `RunCompleted` must not be refused.
+pub(crate) fn acp_turn_active(handle: &RunHandle) -> bool {
+    handle.is_running()
+        && !matches!(
+            handle.state().run.state,
+            AgentRunState::Completed | AgentRunState::Failed | AgentRunState::Cancelled
+        )
 }
 
 fn next_timeline_ordinal(state: &AgentRuntimeState) -> u64 {
@@ -827,7 +854,7 @@ impl InProcessConnection {
                 delegated_or_scheduled,
             },
         )?;
-        if handle.is_running() {
+        if acp_turn_active(handle) {
             return Err(LoomError::invalid_state(
                 "ACP run is currently processing a turn",
             ));
@@ -1332,6 +1359,7 @@ impl InProcessBackend {
                             if let Some(usage) = &result.usage {
                                 self.apply_acp_usage(handle, usage);
                             }
+                            self.drain_trailing_acp_events(handle, live);
                             if result.stop_reason == "cancelled"
                                 || handle.control.is_interrupt_requested()
                             {
@@ -1364,6 +1392,32 @@ impl InProcessBackend {
                         | AcpEvent::Other { .. } => {}
                     }
                 }
+            }
+        }
+    }
+
+    /// Records the harness's late stderr lines with the turn that produced them,
+    /// and drops any other event that arrives after the prompt result, so
+    /// neither leaks into the next turn.
+    fn drain_trailing_acp_events(
+        self: &Arc<Self>,
+        handle: &Arc<RunHandle>,
+        live: &mut LiveAcpSession,
+    ) {
+        loop {
+            match live.client.next_event(TRAILING_EVENT_WAIT) {
+                AcpNext::Event(event) => match *event {
+                    AcpEvent::StderrLine(line) => self.record_acp_notice_activity(
+                        handle,
+                        "acp_stderr",
+                        redact_acp_text(&line),
+                        AgentActivityStatus::Completed,
+                    ),
+                    _ => log::debug!(
+                        "[loom-server] dropping an ACP event that arrived after the turn finished"
+                    ),
+                },
+                AcpNext::Idle | AcpNext::Exited { .. } => return,
             }
         }
     }
@@ -2344,4 +2398,74 @@ fn map_acp_plan(entries: &[AcpPlanEntry]) -> AgentPlan {
         })
         .collect();
     AgentPlan { steps, title: None }
+}
+
+#[cfg(test)]
+mod recap_tests {
+    use super::*;
+
+    fn message(role: MessageRole, content: &str) -> ModelMessage {
+        ModelMessage::new(role, content)
+    }
+
+    #[test]
+    fn an_empty_history_sends_the_prompt_unchanged() {
+        assert_eq!(build_acp_recap_prompt(&[], "next"), "next");
+    }
+
+    #[test]
+    fn the_recap_keeps_order_and_ends_with_the_prompt() {
+        let prior = [
+            message(MessageRole::User, "first question"),
+            message(MessageRole::Assistant, "first answer"),
+            message(MessageRole::Tool, "tool output is left out"),
+        ];
+        let recap = build_acp_recap_prompt(&prior, "next");
+        let question = recap.find("- User: first question").unwrap();
+        let answer = recap.find("- Assistant: first answer").unwrap();
+        assert!(question < answer, "{recap}");
+        assert!(!recap.contains("tool output"), "{recap}");
+        assert!(
+            recap.ends_with("[End of local transcript recap]\n\nnext"),
+            "{recap}"
+        );
+    }
+
+    #[test]
+    fn an_over_budget_recap_drops_the_oldest_messages_not_the_newest() {
+        let big = "x".repeat(MAX_RECAP_BYTES / 2);
+        let prior = [
+            message(MessageRole::User, &format!("oldest {big}")),
+            message(MessageRole::Assistant, &format!("middle {big}")),
+            message(MessageRole::User, "newest question"),
+        ];
+        let recap = build_acp_recap_prompt(&prior, "next");
+        assert!(recap.contains("- User: newest question"), "{recap}");
+        assert!(
+            recap.contains(&format!("- Assistant: middle {big}")),
+            "{recap}"
+        );
+        // Only the oldest message is cut short to fit the budget.
+        assert!(!recap.contains(&format!("oldest {big}")), "{recap}");
+        assert!(recap.contains("- User: oldest x"), "{recap}");
+        // The recap stays within its budget plus the closing label and prompt.
+        assert!(
+            recap.len() <= MAX_RECAP_BYTES + "[End of local transcript recap]\n\nnext".len(),
+            "{}",
+            recap.len()
+        );
+    }
+
+    #[test]
+    fn only_the_most_recent_messages_are_recapped() {
+        let prior = (0..MAX_RECAP_MESSAGES + 3)
+            .map(|index| message(MessageRole::User, &format!("message {index:02}")))
+            .collect::<Vec<_>>();
+        let recap = build_acp_recap_prompt(&prior, "next");
+        assert!(!recap.contains("message 00"), "{recap}");
+        assert!(
+            recap.contains(&format!("message {:02}", MAX_RECAP_MESSAGES + 2)),
+            "{recap}"
+        );
+    }
 }
