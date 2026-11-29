@@ -180,8 +180,7 @@ impl LoomView {
                         // named a continuation advances to that instead.
                         let previous_cursor = view.workspace_feed_after_sequence;
                         view.advance_workspace_feed_cursor(latest_sequence, next_page);
-                        if view.review.open
-                            && view.review.tab == InspectorTab::Supervisor
+                        if view.supervisor_surface_visible()
                             && previous_cursor.is_some_and(|prev| latest_sequence > prev)
                         {
                             view.poll_supervisor_workspace_events(

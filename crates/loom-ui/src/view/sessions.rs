@@ -566,6 +566,9 @@ impl LoomView {
         if supervisor_tab_open {
             self.review.open = true;
             self.refresh_supervisor_decisions_on_return(cx);
+        } else if self.bot_mode {
+            self.refresh_supervisor_policy(cx);
+            self.refresh_supervisor_decisions_on_return(cx);
         }
         self.project_snapshot = project_context;
         if let Some(node_id) = self.session_node_ids.get(&session.id).cloned()

@@ -27,6 +27,9 @@ pub(crate) struct UiPreferences {
     pub(crate) show_issue_references: bool,
     /// Whether the session header links to the session's related pull request.
     pub(crate) show_pull_request_references: bool,
+    /// Whether the main UI opens in supervisor bot mode instead of the
+    /// session-centric layout.
+    pub(crate) bot_mode: bool,
 }
 
 impl Default for UiPreferences {
@@ -39,6 +42,7 @@ impl Default for UiPreferences {
             // Both kinds show by default; switching both off is "off".
             show_issue_references: true,
             show_pull_request_references: true,
+            bot_mode: false,
         }
     }
 }
@@ -275,6 +279,7 @@ mod tests {
         let defaults = UiPreferences::default();
         assert!(defaults.show_issue_references);
         assert!(defaults.show_pull_request_references);
+        assert!(!defaults.bot_mode);
     }
 
     #[test]
@@ -287,6 +292,7 @@ mod tests {
             font_scale_percent: 120,
             show_issue_references: false,
             show_pull_request_references: true,
+            bot_mode: true,
         };
 
         UiPreferences::save_to(&path, preferences).unwrap();
@@ -295,6 +301,7 @@ mod tests {
         assert!(serialized.contains("\"output_detail\": \"high\""));
         assert!(serialized.contains("\"theme_choice\": \"dark\""));
         assert!(serialized.contains("\"show_issue_references\": false"));
+        assert!(serialized.contains("\"bot_mode\": true"));
         assert_eq!(UiPreferences::load_from(&path).unwrap(), preferences);
         assert!(!path.with_extension("json.tmp").exists());
         remove_parent(&path);

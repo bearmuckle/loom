@@ -1,6 +1,7 @@
 use super::*;
 
 mod archive;
+mod bot_mode;
 mod composer;
 mod dialogs;
 mod inspector;

@@ -1018,6 +1018,326 @@ impl LoomView {
         }
     }
 
+    /// Renders the mode switcher at the top of the sidebar that moves between
+    /// the session-centric layout and supervisor bot mode.
+    pub(crate) fn render_bot_mode_toggle(
+        &self,
+        layout: ResponsiveLayout,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let active = self.bot_mode;
+        Button::new("bot-mode-toggle")
+            .w_full()
+            .icon(Icon::new(AssetIconName::BotMessageSquare))
+            .label(if active { "Bot mode · On" } else { "Bot mode" })
+            .accessibility_label("Bot mode")
+            .tooltip(if active {
+                "Switch to session view"
+            } else {
+                "Switch to bot mode"
+            })
+            .when(active, Button::primary)
+            .when(!active, Button::ghost)
+            .when(layout.phone, |button| button.h(layout.control_size()))
+            .when(!layout.phone, |button| button.small())
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.toggle_bot_mode(cx);
+            }))
+            .into_any_element()
+    }
+
+    /// Renders the bot-mode sidebar: the supervisor bot is the primary item,
+    /// while sessions sit folded one level down behind a disclosure.
+    fn render_bot_sidebar(
+        &self,
+        view: &Entity<Self>,
+        layout: ResponsiveLayout,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let open_proposals = self.supervisor.open_proposals().len();
+        let scope_label = match self.supervisor.scope_choice {
+            SupervisorScopeChoice::Workspace => "Workspace",
+            SupervisorScopeChoice::Project => "Project",
+        };
+        let active_policy = self.supervisor.stored
+            && (self.supervisor.policy.afk.enabled
+                || self.supervisor.policy.hung_watch.enabled
+                || self.supervisor.policy.usage_guard.enabled);
+        let status_label = if active_policy {
+            "Active"
+        } else if self.supervisor.stored {
+            "Saved (paused)"
+        } else {
+            "Dormant"
+        };
+        let dot_color = if active_policy {
+            rgb(0x34d399)
+        } else {
+            rgb(0x64748b)
+        };
+        let sessions_expanded = self.bot_mode_sessions_expanded;
+        let session_count = self.sessions.len();
+
+        let primary_bot_item = BaseButton::new("bot-sidebar-supervisor")
+            .accessibility_label("Supervisor bot")
+            .w_full()
+            .px_2p5()
+            .py_2()
+            .rounded_md()
+            .bg(rgb(0x202b3b))
+            .border_1()
+            .border_color(rgb(0x3b5d85))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(0x293b56)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.focus_bot_mode_main(cx);
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .w(px(8.))
+                                            .h(px(8.))
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .bg(dot_color),
+                                    )
+                                    .child(
+                                        Icon::new(AssetIconName::BotMessageSquare)
+                                            .size_4()
+                                            .text_color(rgb(0x93c5fd)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .truncate()
+                                            .text_size(layout.project_row_font_size())
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(0xf3f4f6))
+                                            .child("Supervisor bot"),
+                                    ),
+                            )
+                            .when(open_proposals > 0, |row| {
+                                row.child(
+                                    div()
+                                        .id("bot-sidebar-open-proposals")
+                                        .test_support()
+                                        .role(Role::Label)
+                                        .aria_value(format!("{open_proposals} open"))
+                                        .aria_label(format!("{open_proposals} open proposals"))
+                                        .flex_shrink_0()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_full()
+                                        .bg(rgb(0x493b1a))
+                                        .text_xs()
+                                        .text_color(rgb(0xfbbf24))
+                                        .child(format!("{open_proposals} open")),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .pl(px(16.))
+                            .truncate()
+                            .text_xs()
+                            .text_color(rgb(0x94a3b8))
+                            .child(format!("{scope_label}  ·  {status_label}")),
+                    ),
+            );
+
+        let sessions_disclosure = BaseButton::new("bot-sidebar-sessions-toggle")
+            .accessibility_label("Sessions")
+            .w_full()
+            .px_2()
+            .py_1p5()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(0x1b1d24)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toggle_bot_mode_sessions_expanded(cx);
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Icon::new(if sessions_expanded {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .size_3p5()
+                                .text_color(rgb(0x8f98a6)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(0xcbd5e1))
+                                    .child("Sessions"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_full()
+                            .bg(rgb(0x20242c))
+                            .text_xs()
+                            .text_color(rgb(0x8f98a6))
+                            .child(session_count.to_string()),
+                    ),
+            );
+
+        div()
+            .id("bot-sidebar")
+            .test_support()
+            .role(Role::Region)
+            .aria_label("Supervisor sidebar")
+            .flex_1()
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .min_w(px(0.))
+                            .gap_1()
+                            .child(
+                                div()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(rgb(0x8f98a6))
+                                    .child("Supervisor"),
+                            )
+                            .child(self.render_new_session_button(view, layout, cx)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_1()
+                            .child(self.render_archived_sessions_button(layout, cx))
+                            .child(self.render_settings_button(view, layout)),
+                    ),
+            )
+            .child(primary_bot_item)
+            .child(
+                div()
+                    .w_full()
+                    .pt_1()
+                    .border_t_1()
+                    .border_color(rgb(0x242833))
+                    .child(sessions_disclosure),
+            )
+            .when(sessions_expanded, |sidebar| {
+                let mut list = div()
+                    .id("bot-sidebar-sessions-list")
+                    .test_support()
+                    .role(Role::Region)
+                    .aria_label("Folded sessions")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .pl_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1();
+                if self.sessions.is_empty() {
+                    list = list.child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .text_xs()
+                            .text_color(rgb(0x64748b))
+                            .child("No sessions yet"),
+                    );
+                } else {
+                    for (idx, session) in self.sessions.iter().enumerate() {
+                        let session_clone = session.clone();
+                        let pill = session_status_pill(session.state, None);
+                        list = list.child(
+                            BaseButton::new(("bot-sidebar-session-row", idx))
+                                .accessibility_label(session.name.clone())
+                                .w_full()
+                                .px_2()
+                                .py_1p5()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .hover(|style| style.bg(rgb(0x1b1d24)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_session_from_bot_mode(session_clone.clone(), cx);
+                                }))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(rgb(0xe5e7eb))
+                                                .child(session.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_xs()
+                                                .text_color(rgb(pill.foreground))
+                                                .child(pill.label),
+                                        ),
+                                ),
+                        );
+                    }
+                }
+                sidebar.child(list)
+            })
+            .into_any_element()
+    }
+
     pub(crate) fn render_session_sidebar(
         &mut self,
         view: &Entity<Self>,
@@ -1033,80 +1353,83 @@ impl LoomView {
             .flex_col()
             .gap_2()
             .bg(rgb(0x17191f))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .when(layout.phone, |element| {
-                        element.child(
-                            Button::new("close-session-drawer")
-                                .icon(Icon::new(IconName::ChevronLeft))
-                                .ghost()
-                                .large()
-                                .h(layout.control_size())
-                                .w(layout.control_size())
-                                .accessibility_label("Back")
-                                .tooltip("Back")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.session_drawer_open = false;
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
+            .when(layout.phone, |sidebar| {
+                sidebar.child(
+                    div().flex().items_center().justify_between().child(
+                        Button::new("close-session-drawer")
+                            .icon(Icon::new(IconName::ChevronLeft))
+                            .ghost()
+                            .large()
+                            .h(layout.control_size())
+                            .w(layout.control_size())
+                            .accessibility_label("Back")
+                            .tooltip("Back")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.session_drawer_open = false;
+                                cx.notify();
+                            })),
+                    ),
+                )
+            })
+            .child(self.render_bot_mode_toggle(layout, cx))
+            .when(self.bot_mode, |sidebar| {
+                sidebar.child(self.render_bot_sidebar(view, layout, cx))
+            })
+            .when(!self.bot_mode, |sidebar| {
+                sidebar
                     .child(
-                        // Pair creation directly with the Projects heading so
-                        // New stays spatially apart from Archived sessions and
-                        // Settings on the trailing edge.
                         div()
                             .flex()
                             .items_center()
-                            .min_w(px(0.))
-                            .gap_1()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                // Pair creation directly with the Projects heading so
+                                // New stays spatially apart from Archived sessions and
+                                // Settings on the trailing edge.
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .min_w(px(0.))
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .min_w(px(0.))
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(rgb(0x8f98a6))
+                                            .child("Projects"),
+                                    )
+                                    .child(self.render_new_session_button(view, layout, cx)),
+                            )
                             .child(
                                 div()
-                                    .min_w(px(0.))
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(rgb(0x8f98a6))
-                                    .child("Projects"),
-                            )
-                            .child(self.render_new_session_button(view, layout, cx)),
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(self.render_archived_sessions_button(layout, cx))
+                                    .child(self.render_settings_button(view, layout)),
+                            ),
                     )
+                    .when_some(self.session_filter_input.as_ref(), |element, input| {
+                        let field = KitInput::new(input).id("session-filter");
+                        // The phone drawer opts into the medium field so the filter
+                        // reads at the same scale as the list rows; desktop keeps the
+                        // compact field used across the rest of the sidebar.
+                        let field = if layout.phone { field } else { field.small() };
+                        element.child(focusable_input(input, field))
+                    })
                     .child(
                         div()
-                            .flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap_1()
-                            .child(self.render_archived_sessions_button(layout, cx))
-                            .child(self.render_settings_button(view, layout)),
-                    ),
-            )
-            .when_some(self.session_filter_input.as_ref(), |element, input| {
-                let field = KitInput::new(input).id("session-filter");
-                // The phone drawer opts into the medium field so the filter
-                // reads at the same scale as the list rows; desktop keeps the
-                // compact field used across the rest of the sidebar.
-                let field = if layout.phone { field } else { field.small() };
-                element.child(focusable_input(input, field))
+                            .flex_1()
+                            .min_h(px(0.))
+                            .id("session-list")
+                            .test_support()
+                            .role(Role::Region)
+                            .aria_label("Projects")
+                            .child(self.render_session_list()),
+                    )
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .id("session-list")
-                    .test_support()
-                    .role(Role::Region)
-                    .aria_label("Projects")
-                    .child(self.render_session_list()),
-            )
     }
 }

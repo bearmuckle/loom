@@ -1383,6 +1383,7 @@ impl LoomView {
             font_scale_percent: self.font_scale_percent,
             show_issue_references: self.show_issue_references,
             show_pull_request_references: self.show_pull_request_references,
+            bot_mode: self.bot_mode,
         }
         .save();
     }

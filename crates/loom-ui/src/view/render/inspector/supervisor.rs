@@ -2,8 +2,10 @@
 //! (with Accept/Reject controls), and journaled decision log.
 
 use loom_protocol::{
-    SupervisorAction, SupervisorDecisionOutcome, SupervisorDecisionRecord, SupervisorProposalRecord,
+    SupervisorDecisionOutcome, SupervisorDecisionRecord, SupervisorProposalRecord,
 };
+
+use crate::view::supervisor::supervisor_action_summary;
 
 use super::*;
 
@@ -307,17 +309,4 @@ fn render_decision_row(idx: usize, decision: &SupervisorDecisionRecord) -> impl 
                 .text_color(rgb(0xe2e8f0))
                 .child(supervisor_action_summary(&decision.action)),
         )
-}
-
-fn supervisor_action_summary(action: &SupervisorAction) -> String {
-    match action {
-        SupervisorAction::Approve { reason, .. }
-        | SupervisorAction::Reject { reason, .. }
-        | SupervisorAction::Answer { reason, .. }
-        | SupervisorAction::Direct { reason, .. }
-        | SupervisorAction::ProposeArchive { reason, .. }
-        | SupervisorAction::ProposeModel { reason, .. }
-        | SupervisorAction::ProposeReview { reason, .. } => reason.clone(),
-        SupervisorAction::Notify { text, .. } => text.clone(),
-    }
 }

@@ -817,6 +817,14 @@ pub(crate) struct LoomView {
     pub(crate) run_state: Option<AgentRunState>,
     pub(crate) review: ReviewState,
     pub(crate) supervisor: SupervisorState,
+    /// Whether the main UI is in supervisor bot mode rather than the
+    /// session-centric layout. Persisted locally in [`UiPreferences`].
+    pub(crate) bot_mode: bool,
+    /// Whether the folded sessions disclosure inside the bot-mode sidebar is
+    /// expanded. Starts collapsed so sessions stay out of the primary surface.
+    pub(crate) bot_mode_sessions_expanded: bool,
+    /// Scroll state for the main bot-mode supervisor view.
+    bot_mode_scroll_handle: ScrollHandle,
     session_repositories: Vec<SessionRepository>,
     session_directories: Vec<SessionDirectory>,
     selected_repository_id: Option<RepositoryId>,
@@ -2334,6 +2342,9 @@ impl LoomView {
             run_state: None,
             review: ReviewState::default(),
             supervisor: SupervisorState::default(),
+            bot_mode: false,
+            bot_mode_sessions_expanded: false,
+            bot_mode_scroll_handle: ScrollHandle::new(),
             session_repositories: Vec::new(),
             session_directories: Vec::new(),
             selected_repository_id: None,

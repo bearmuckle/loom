@@ -11,7 +11,11 @@ impl Render for LoomView {
         window.set_rem_size(px(
             BASE_FONT_SIZE * self.font_scale_percent as f32 / DEFAULT_FONT_SCALE_PERCENT as f32
         ));
-        window.set_window_title(&format!("Loom - {}", self.active_session.name));
+        if self.bot_mode {
+            window.set_window_title("Loom - Supervisor");
+        } else {
+            window.set_window_title(&format!("Loom - {}", self.active_session.name));
+        }
         #[cfg(not(target_family = "wasm"))]
         if self.setup.is_some() {
             window.set_window_title("Loom - Set up a worker");
@@ -374,12 +378,13 @@ impl Render for LoomView {
         // snapshots once per frame; the list itself only rebuilds when they
         // change.
         self.sync_project_list(layout, window, cx);
-        let review_panel_visible = review_panel_is_visible(
-            layout,
-            self.review.open,
-            self.sessions.len(),
-            self.covering_surface(),
-        );
+        let review_panel_visible = !self.bot_mode
+            && review_panel_is_visible(
+                layout,
+                self.review.open,
+                self.sessions.len(),
+                self.covering_surface(),
+            );
         let panel_layout = h_resizable("loom-sessionfs-panels")
             .with_handle_appearance(Rc::new(|handle, _, _| {
                 let active = handle.is_active();
@@ -437,6 +442,11 @@ impl Render for LoomView {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
+                    .when(self.bot_mode, |panel| {
+                        panel.child(self.render_bot_mode_main(layout, window, cx))
+                    })
+                    .when(!self.bot_mode, |panel| {
+                        panel
                     .child(
                 div()
                     .w_full()
@@ -1001,6 +1011,7 @@ impl Render for LoomView {
                         ),
                 )
             })
+            })
             // The covering surface is a single value, so this one child is the
             // only place a surface paints: which one it is does not depend on
             // the order children are added in.
@@ -1139,7 +1150,8 @@ impl Render for LoomView {
                         )
                     })
                     .when(
-                        layout.phone
+                        !self.bot_mode
+                            && layout.phone
                             && self.review.open
                             && !self.sessions.is_empty()
                             && !self

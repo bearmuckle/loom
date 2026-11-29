@@ -1,8 +1,11 @@
-//! Controller actions for the Supervisor settings section and inspector panel.
+//! Controller actions for the Supervisor settings section, inspector panel,
+//! and bot-mode surface.
 
-use loom_core::{EventSequence, ProjectId, SupervisorProposalId, Timestamp, WorkspaceId};
+use loom_core::{
+    AgentSessionSnapshot, EventSequence, ProjectId, SupervisorProposalId, Timestamp, WorkspaceId,
+};
 use loom_protocol::{
-    ActivityDetail, ClientRequest, EventsRequest, EventsResponse, ServerResponse,
+    ActivityDetail, ClientRequest, EventsRequest, EventsResponse, ServerResponse, SupervisorAction,
     SupervisorRequest, SupervisorResponse, SupervisorScope, WorkspaceEvent, WorkspaceFeedEvent,
 };
 
@@ -10,7 +13,83 @@ use crate::state::SupervisorScopeChoice;
 
 use super::*;
 
+/// Human-readable summary text for a [`SupervisorAction`], shared between the
+/// bot-mode main view and the inspector Supervisor tab.
+pub(crate) fn supervisor_action_summary(action: &SupervisorAction) -> String {
+    match action {
+        SupervisorAction::Approve { reason, .. }
+        | SupervisorAction::Reject { reason, .. }
+        | SupervisorAction::Answer { reason, .. }
+        | SupervisorAction::Direct { reason, .. }
+        | SupervisorAction::ProposeArchive { reason, .. }
+        | SupervisorAction::ProposeModel { reason, .. }
+        | SupervisorAction::ProposeReview { reason, .. } => reason.clone(),
+        SupervisorAction::Notify { text, .. } => text.clone(),
+    }
+}
+
 impl LoomView {
+    /// Whether any supervisor view (the bot-mode main surface or the inspector
+    /// Supervisor tab) is currently visible and should receive live updates.
+    pub(crate) fn supervisor_surface_visible(&self) -> bool {
+        self.bot_mode || (self.review.open && self.review.tab == InspectorTab::Supervisor)
+    }
+
+    /// Switches between the session-centric layout and bot mode.
+    pub(crate) fn toggle_bot_mode(&mut self, cx: &mut Context<Self>) {
+        self.set_bot_mode(!self.bot_mode, cx);
+    }
+
+    /// Sets bot mode on or off, persisting the preference and loading the
+    /// supervisor policy and on-return overview when entering bot mode.
+    pub(crate) fn set_bot_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.bot_mode == enabled {
+            return;
+        }
+        self.bot_mode = enabled;
+        self.persist_ui_preferences();
+        if enabled {
+            self.dismiss_surfaces();
+            self.session_drawer_open = false;
+            if self.review.open && self.review.tab == InspectorTab::Supervisor {
+                self.review.open = false;
+            }
+            self.refresh_supervisor_policy(cx);
+            self.refresh_supervisor_decisions_on_return(cx);
+        }
+        cx.notify();
+    }
+
+    /// Expands or collapses the folded sessions disclosure inside the bot-mode
+    /// sidebar.
+    pub(crate) fn toggle_bot_mode_sessions_expanded(&mut self, cx: &mut Context<Self>) {
+        self.bot_mode_sessions_expanded = !self.bot_mode_sessions_expanded;
+        cx.notify();
+    }
+
+    /// Focuses the primary bot-mode supervisor view from the bot-mode sidebar,
+    /// dismissing any covering surface or mobile drawer.
+    pub(crate) fn focus_bot_mode_main(&mut self, cx: &mut Context<Self>) {
+        let had_surface = self.covering_surface().is_some();
+        self.dismiss_surfaces();
+        self.session_drawer_open = false;
+        if had_surface {
+            self.refresh_supervisor_decisions_on_return(cx);
+        }
+        cx.notify();
+    }
+
+    /// Drills into a session from the folded sessions list in the bot-mode
+    /// sidebar, returning to the session-centric view for that session.
+    pub(crate) fn open_session_from_bot_mode(
+        &mut self,
+        session: AgentSessionSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        self.bot_mode = false;
+        self.persist_ui_preferences();
+        self.navigate_to_session(session, cx);
+    }
     /// Resolves the [`SupervisorScope`] currently targeted by the Supervisor
     /// settings section.
     pub(crate) fn active_supervisor_scope(&self) -> SupervisorScope {
@@ -232,7 +311,7 @@ impl LoomView {
     }
 
     /// Applies one live [`WorkspaceEvent`] to the Supervisor projection and
-    /// refreshes the Supervisor inspector panel when it is open.
+    /// refreshes the active Supervisor surface when it is visible.
     pub(crate) fn handle_supervisor_workspace_event(
         &mut self,
         event: &WorkspaceEvent,
@@ -240,10 +319,7 @@ impl LoomView {
     ) -> bool {
         let changed = self.supervisor.apply_workspace_event(event);
         if changed {
-            if self.review.open
-                && self.review.tab == InspectorTab::Supervisor
-                && !self.supervisor.loading_decisions
-            {
+            if self.supervisor_surface_visible() && !self.supervisor.loading_decisions {
                 self.refresh_supervisor_decisions_live(cx);
             }
             cx.notify();
@@ -251,9 +327,9 @@ impl LoomView {
         changed
     }
 
-    /// Pulls newly journaled workspace events after `after_sequence` when the
-    /// Supervisor inspector is open so live `SupervisorDecision` and
-    /// `SupervisorProposalResolved` events update the panel immediately.
+    /// Pulls newly journaled workspace events after `after_sequence` when a
+    /// Supervisor surface is visible so live `SupervisorDecision` and
+    /// `SupervisorProposalResolved` events update immediately.
     pub(crate) fn poll_supervisor_workspace_events(
         &mut self,
         workspace_id: WorkspaceId,
@@ -289,20 +365,14 @@ impl LoomView {
                     Ok(ServerResponse::Events(EventsResponse::WorkspaceEventsSnapshot {
                         ..
                     })) => {
-                        if view.review.open
-                            && view.review.tab == InspectorTab::Supervisor
-                            && !view.supervisor.loading_decisions
-                        {
+                        if view.supervisor_surface_visible() && !view.supervisor.loading_decisions {
                             view.refresh_supervisor_decisions_live(cx);
                         }
                     }
                     Err(_) | Ok(_) => {
                         // Non-operator connections without cross-workspace event
                         // stream access still refresh cleanly via ListDecisions.
-                        if view.review.open
-                            && view.review.tab == InspectorTab::Supervisor
-                            && !view.supervisor.loading_decisions
-                        {
+                        if view.supervisor_surface_visible() && !view.supervisor.loading_decisions {
                             view.refresh_supervisor_decisions_live(cx);
                         }
                     }
