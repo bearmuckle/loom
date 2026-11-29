@@ -2,12 +2,13 @@
 //!
 //! It is a client of the existing versioned WebSocket protocol (through the
 //! `loom-cli` library surface), not a second backend. The MCP surface exposes
-//! one tool per first-slice verb, session logs as resources, and either
-//! streamable HTTP or stdio transport.
+//! one tool per verb, session logs as resources, server-to-client notifications
+//! for a followed session, and either streamable HTTP or stdio transport.
 
 pub mod config;
 pub mod http;
 pub mod jsonrpc;
+pub mod notify;
 pub mod resources;
 pub mod runner;
 pub mod stdio;

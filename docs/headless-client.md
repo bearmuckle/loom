@@ -13,6 +13,10 @@ cargo run -p loom-cli --bin loom-cli -- doctor
 The examples below use the installed binary name. In a checkout, replace
 `loom-cli` with `cargo run -p loom-cli --bin loom-cli --`.
 
+An MCP host can reach the same verbs through [`docs/mcp-server.md`](mcp-server.md),
+which exposes one tool per verb over streamable HTTP or stdio and sends MCP
+notifications when a followed session blocks or reaches a terminal state.
+
 ## Connecting
 
 - `--connect <url>` (or `LOOM_URL`) names the worker WebSocket endpoint. When

@@ -1,10 +1,16 @@
-//! Streamable HTTP transport: a stateless `POST /mcp` endpoint that answers
-//! with `application/json`, bearer-auth middleware, and a TLS listener that
-//! mirrors the worker's `--tls-cert` / `--tls-key` shape. There are no
-//! server-initiated notifications, so responses are single-shot JSON and
-//! callers poll `status` / the event resources as `loom-cli` documents.
+//! Streamable HTTP transport: a `POST /mcp` JSON-RPC endpoint, the
+//! server-to-client SSE stream of `GET /mcp`, bearer-auth middleware, and a TLS
+//! listener that mirrors the worker's `--tls-cert` / `--tls-key` shape.
+//!
+//! `POST /mcp` answers one JSON-RPC message or batch with `application/json`, so
+//! a caller that only polls `status` and the event resources needs nothing else.
+//! `initialize` assigns an `Mcp-Session-Id`, and `GET /mcp` with that header and
+//! `Accept: text/event-stream` is the server-to-client stream that carries the
+//! notifications of every session that MCP session follows. `DELETE /mcp` drops
+//! the session, its stream, and its watchers.
 
 use std::{
+    convert::Infallible,
     future::Future,
     io,
     net::SocketAddr,
@@ -16,8 +22,9 @@ use std::{
 
 use axum::{
     Router,
+    body::{Body, Bytes},
     extract::{Request, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -25,22 +32,36 @@ use axum::{
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
 
 use crate::config::{
-    AppState, Config, HttpLimits, allowed_hosts, normalize_host, server_tls_config, validate_bind,
+    AppState, Config, allowed_hosts, normalize_host, server_tls_config, validate_bind,
 };
-use crate::jsonrpc;
+use crate::jsonrpc::{self, ClientContext};
+use crate::notify::Hub;
 
 /// How long one TLS handshake may take in a per-connection task.
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The header that names one MCP session on this transport.
+pub const SESSION_HEADER: &str = "mcp-session-id";
+
+/// The longest accepted `Mcp-Session-Id` value.
+const MAX_SESSION_ID_LEN: usize = 128;
+
+/// How long an idle server-to-client stream waits before it writes a keep-alive
+/// comment, so a proxy between the client and this server does not close it.
+const STREAM_KEEP_ALIVE: Duration = Duration::from_secs(15);
 
 /// The router an HTTP listener serves. Only `/mcp` requires the bearer token;
 /// `/health` stays open for operators and overlays.
 pub fn app(state: Arc<AppState>) -> Router {
     Router::new()
-        .route("/mcp", post(handle_mcp))
+        .route(
+            "/mcp",
+            post(handle_mcp).get(handle_stream).delete(handle_delete),
+        )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_bearer,
@@ -301,6 +322,9 @@ impl axum::serve::Listener for TlsListener {
 pub struct RunningServer {
     pub local_addr: SocketAddr,
     pub task: tokio::task::JoinHandle<()>,
+    /// The MCP sessions this server follows sessions for, exposed so a test can
+    /// drive the server-to-client stream.
+    pub hub: Arc<Hub>,
     shutdown: watch::Sender<bool>,
 }
 
@@ -328,10 +352,8 @@ pub async fn serve(config: Config) -> Result<RunningServer, String> {
         )
     })?;
     let local_addr = listener.local_addr().map_err(|error| error.to_string())?;
-    let state = Arc::new(AppState {
-        config: config.clone(),
-        limits: HttpLimits::default(),
-    });
+    let state = Arc::new(AppState::new(config.clone()));
+    let hub = Arc::clone(&state.hub);
     let router = app(state);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let task = tokio::spawn(async move {
@@ -363,6 +385,7 @@ pub async fn serve(config: Config) -> Result<RunningServer, String> {
     Ok(RunningServer {
         local_addr,
         task,
+        hub,
         shutdown: shutdown_tx,
     })
 }
@@ -397,6 +420,10 @@ async fn handle_mcp(
             }),
         );
     }
+    let session = match session_id(&headers) {
+        Ok(session) => session,
+        Err(_) => return bad_session_id(),
+    };
     let value: Value = match serde_json::from_str(&body) {
         Ok(value) => value,
         Err(_) => {
@@ -450,11 +477,15 @@ async fn handle_mcp(
         }
     };
     let request_timeout = state.limits.request_timeout;
+    let client = ClientContext {
+        session_id: session.clone(),
+    };
+    let initializing = messages.iter().any(is_initialize);
     let process = async move {
         let _permit = permit;
-        process_messages(&state, &messages, is_batch).await
+        process_messages(&state, &client, &messages, is_batch).await
     };
-    match tokio::time::timeout(request_timeout, process).await {
+    let mut response = match tokio::time::timeout(request_timeout, process).await {
         Ok(response) => response,
         Err(_) => json_response(
             StatusCode::GATEWAY_TIMEOUT,
@@ -464,13 +495,157 @@ async fn handle_mcp(
                 "error": { "code": -32000, "message": "request timed out" },
             }),
         ),
+    };
+    // `initialize` is where this transport assigns the session id the client
+    // keeps: it names the server-to-client stream the client opens next, and no
+    // other request invents one.
+    if session.is_none()
+        && initializing
+        && let Ok(value) = HeaderValue::from_str(&loom_core::RequestId::new().to_string())
+    {
+        response.headers_mut().insert(SESSION_HEADER, value);
+    }
+    response
+}
+
+/// `GET /mcp`: the server-to-client stream. Notifications for every session this
+/// MCP session follows are written here as SSE `message` events; keep-alive
+/// comments hold the stream open while nothing happens.
+async fn handle_stream(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !accepts_event_stream(&headers) {
+        return json_response(
+            StatusCode::NOT_ACCEPTABLE,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": {
+                    "code": -32600,
+                    "message": "GET /mcp is the server-to-client stream: send \
+                                Accept: text/event-stream and an Mcp-Session-Id",
+                },
+            }),
+        );
+    }
+    let session = match session_id(&headers) {
+        Ok(Some(session)) => session,
+        Ok(None) => return session_required(),
+        Err(_) => return bad_session_id(),
+    };
+    let (tx, rx) = mpsc::unbounded_channel::<Value>();
+    // The sink handle travels inside the stream, so a client that disconnects
+    // drops the body, detaches the stream, and stops receiving notifications.
+    let sink = state.hub.connect(&session, tx);
+    let stream = futures_util::stream::unfold((sink, rx), |(sink, mut rx)| async move {
+        match tokio::time::timeout(STREAM_KEEP_ALIVE, rx.recv()).await {
+            Ok(Some(notification)) => {
+                let payload = format!("event: message\ndata: {notification}\n\n");
+                Some((Ok::<Bytes, Infallible>(Bytes::from(payload)), (sink, rx)))
+            }
+            Ok(None) => None,
+            Err(_) => Some((
+                Ok::<Bytes, Infallible>(Bytes::from_static(b": keep-alive\n\n")),
+                (sink, rx),
+            )),
+        }
+    });
+    let mut response = Response::new(Body::from_stream(stream));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
+}
+
+/// `DELETE /mcp`: ends one MCP session, so its stream detaches and every watcher
+/// it started stops instead of polling a worker nobody reads.
+async fn handle_delete(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    match session_id(&headers) {
+        Ok(Some(session)) => {
+            state.hub.drop_client(&session);
+            log::debug!("MCP session '{session}' ended");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(None) => session_required(),
+        Err(_) => bad_session_id(),
     }
 }
 
-async fn process_messages(state: &AppState, messages: &[Value], is_batch: bool) -> Response {
+fn is_initialize(message: &Value) -> bool {
+    message.get("method").and_then(Value::as_str) == Some("initialize")
+}
+
+/// The `Mcp-Session-Id` the caller presented, when it presented one. `Err` means
+/// the header is present but is not a session id.
+fn session_id(headers: &HeaderMap) -> Result<Option<String>, &'static str> {
+    let Some(value) = headers.get(SESSION_HEADER) else {
+        return Ok(None);
+    };
+    let Ok(value) = value.to_str() else {
+        return Err("invalid Mcp-Session-Id header");
+    };
+    let value = value.trim();
+    if value.is_empty()
+        || value.len() > MAX_SESSION_ID_LEN
+        || !value.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+    {
+        return Err("invalid Mcp-Session-Id header");
+    }
+    Ok(Some(value.to_owned()))
+}
+
+fn bad_session_id() -> Response {
+    json_response(
+        StatusCode::BAD_REQUEST,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": Value::Null,
+            "error": { "code": -32600, "message": "invalid Mcp-Session-Id header" },
+        }),
+    )
+}
+
+fn session_required() -> Response {
+    json_response(
+        StatusCode::BAD_REQUEST,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": Value::Null,
+            "error": {
+                "code": -32600,
+                "message": "this request needs the Mcp-Session-Id that initialize assigned",
+            },
+        }),
+    )
+}
+
+/// Whether the caller accepted `text/event-stream`, as the specification requires
+/// of a client that opens the server-to-client stream.
+fn accepts_event_stream(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|media| media.split(';').next().unwrap_or_default().trim())
+        .any(|media| {
+            media.eq_ignore_ascii_case("text/event-stream")
+                || media.eq_ignore_ascii_case("text/*")
+                || media == "*/*"
+        })
+}
+
+async fn process_messages(
+    state: &AppState,
+    client: &ClientContext,
+    messages: &[Value],
+    is_batch: bool,
+) -> Response {
     let mut responses = Vec::new();
     for message in messages {
-        if let Some(response) = jsonrpc::handle_message(state, message).await {
+        if let Some(response) = jsonrpc::handle_message_with(state, client, message).await {
             responses.push(response);
         }
     }

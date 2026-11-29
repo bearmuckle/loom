@@ -7,11 +7,20 @@ use crate::config::AppState;
 use crate::jsonrpc::RpcError;
 use crate::runner;
 
+/// The bound the `wait` tool puts on one call, in seconds.
+///
+/// The streamable HTTP transport bounds one JSON-RPC request (30 seconds by
+/// default), so a longer wait would be reported as a transport timeout instead
+/// of a run state. A caller that wants to wait longer repeats the call, or
+/// follows the session with `resources/subscribe` and reads the notifications.
+pub const MAX_WAIT_TIMEOUT_SECS: u64 = 25;
+
 /// Tool names that mutate the worker. They are hidden unless the operator
 /// opted in with `--allow-mutating-tools`, and each carries a
 /// `destructiveHint` so an MCP host can still require per-call approval.
 pub const MUTATING_TOOLS: &[&str] = &[
     "run",
+    "project_create_sub_project",
     "send",
     "approve",
     "deny",
@@ -22,7 +31,13 @@ pub const MUTATING_TOOLS: &[&str] = &[
 const ALL_TOOLS: &[&str] = &[
     "ls",
     "status",
+    "doctor",
+    "wait",
+    "result",
+    "project_tree",
+    "project_worktrees",
     "run",
+    "project_create_sub_project",
     "send",
     "approve",
     "deny",
@@ -114,6 +129,102 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
+            name: "doctor",
+            description: "Negotiated protocol, capability intersection, participant, and worker \
+                          node, so a caller can check the connection before it acts \
+                          (loom-cli doctor).",
+            mutating: false,
+            schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: "wait",
+            description: "Wait until the session's run blocks on an approval or a question, or \
+                          reaches a terminal state, without waiting for a person's decision \
+                          (loom-cli wait). A blocked run is exit_code 3 with data.blocked true \
+                          and the exact approve_command; a terminal one is exit_code 0 with \
+                          data.terminal true; a run that is still working is exit_code 4. One \
+                          call is bounded to 25 seconds because a single MCP request is \
+                          bounded, so repeat the call or follow the session with \
+                          resources/subscribe instead.",
+            mutating: false,
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "session": { "type": "string", "description": "Session id or unique prefix." },
+                    "until": {
+                        "type": "string",
+                        "enum": ["blocked", "terminal"],
+                        "default": "blocked",
+                        "description": "Report a block at once (blocked) or a terminal state, reporting a block at once as well (terminal)."
+                    },
+                    "timeout": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_WAIT_TIMEOUT_SECS,
+                        "description": "Seconds to wait before reporting that nothing happened; at most 25, because one MCP request is bounded. Defaults to 25."
+                    }
+                },
+                "required": ["session"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: "result",
+            description: "Report each attached repository's branch, head, diffstat, and changed \
+                          paths, plus the session's task evidence; prints no secrets \
+                          (loom-cli result).",
+            mutating: false,
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "session": { "type": "string", "description": "Session id or unique prefix." },
+                    "task": { "type": "string", "description": "Task id whose evidence is reported." }
+                },
+                "required": ["session"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: "project_tree",
+            description: "Report the project the session belongs to as an indented pre-order \
+                          tree of its agents, delegated tasks, worktrees, and pending \
+                          decisions (loom-cli project tree).",
+            mutating: false,
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "session": {
+                        "type": "string",
+                        "description": "Id of any project member: a project root's id is also its project id, and a child's id resolves to its project."
+                    }
+                },
+                "required": ["session"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: "project_worktrees",
+            description: "List the checkouts the project's snapshot records, with each task, \
+                          relative path, base and result revision, and conflict paths \
+                          (loom-cli project worktrees).",
+            mutating: false,
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "session": {
+                        "type": "string",
+                        "description": "Id of any project member: a project root's id is also its project id, and a child's id resolves to its project."
+                    }
+                },
+                "required": ["session"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
             name: "run",
             description: "Start one agent run in a workspace without waiting for it \
                           (loom-cli run).",
@@ -140,6 +251,35 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                     }
                 },
                 "required": ["workspace", "task"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: "project_create_sub_project",
+            description: "Create a sub project of a project root, or reuse the one that already \
+                          has the resolved name, and start one agent run in it; a new sub project \
+                          inherits the project's folders and repositories (loom-cli run \
+                          --project). This is the only sub-project creation `loom-cli` offers, so \
+                          creating one always starts a run.",
+            mutating: true,
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "workspace": { "type": "string", "description": "Workspace id the project is in." },
+                    "project": {
+                        "type": "string",
+                        "description": "Project root session id; an id that names an agent of a project is refused."
+                    },
+                    "task": { "type": "string", "description": "Task text of the run; inline only, never a server file path." },
+                    "name": {
+                        "type": "string",
+                        "description": "Sub project name to reuse or create; derived from the task when omitted."
+                    },
+                    "model": { "type": "string", "description": "Model id, or derive from the worker." },
+                    "new": { "type": "boolean", "description": "Always create a new sub project." },
+                    "request_id": { "type": "string", "description": "Idempotency key of the run start." }
+                },
+                "required": ["workspace", "project", "task"],
                 "additionalProperties": false
             }),
         },
@@ -394,10 +534,17 @@ fn parse_request_id(value: &str) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
+fn parse_task_id(value: &str) -> Result<String, String> {
+    value
+        .parse::<loom_core::TaskId>()
+        .map_err(|_| format!("'{value}' is not a valid task id"))?;
+    Ok(value.to_owned())
+}
+
 /// A session input may be a full id or a unique prefix of one, matching the
 /// `loom-cli` surface. A leading `-` is rejected here so it can never be read
 /// as a flag once the value reaches the command-line parser.
-fn parse_session(value: &str) -> Result<String, String> {
+pub(crate) fn parse_session(value: &str) -> Result<String, String> {
     if value.starts_with('-') {
         return Err(format!("'{value}' is not a valid session id"));
     }
@@ -451,6 +598,53 @@ pub fn tool_argv(name: &str, arguments: &Value) -> Result<Vec<String>, String> {
             if optional_bool(arguments, "tree")?.unwrap_or(false) {
                 argv.push("--tree".to_owned());
             }
+        }
+        "doctor" => {
+            let _ = arguments_object(arguments, &[])?;
+            argv.push("doctor".to_owned());
+        }
+        "wait" => {
+            let arguments = arguments_object(arguments, &["session", "until", "timeout"])?;
+            let session = parse_session(&required_string(arguments, "session")?)?;
+            argv.extend(["wait".to_owned(), "--session".to_owned(), session]);
+            let until = match optional_string(arguments, "until")?.as_deref() {
+                Some("blocked") | None => "blocked",
+                Some("terminal") => "terminal",
+                Some(other) => {
+                    return Err(format!(
+                        "'until' must be blocked or terminal, got '{other}'"
+                    ));
+                }
+            };
+            argv.extend(["--until".to_owned(), until.to_owned()]);
+            let timeout =
+                optional_positive_u64(arguments, "timeout")?.unwrap_or(MAX_WAIT_TIMEOUT_SECS);
+            if timeout > MAX_WAIT_TIMEOUT_SECS {
+                return Err(format!(
+                    "'timeout' is at most {MAX_WAIT_TIMEOUT_SECS} seconds per call because one MCP \
+                     request is bounded; call wait again, or follow the session with \
+                     resources/subscribe and read the notifications"
+                ));
+            }
+            argv.extend(["--timeout".to_owned(), timeout.to_string()]);
+        }
+        "result" => {
+            let arguments = arguments_object(arguments, &["session", "task"])?;
+            let session = parse_session(&required_string(arguments, "session")?)?;
+            argv.extend(["result".to_owned(), "--session".to_owned(), session]);
+            if let Some(task) = optional_string(arguments, "task")? {
+                argv.extend(["--task".to_owned(), parse_task_id(&task)?]);
+            }
+        }
+        "project_tree" => {
+            let arguments = arguments_object(arguments, &["session"])?;
+            let session = parse_session(&required_string(arguments, "session")?)?;
+            argv.extend(["project".to_owned(), "tree".to_owned(), session]);
+        }
+        "project_worktrees" => {
+            let arguments = arguments_object(arguments, &["session"])?;
+            let session = parse_session(&required_string(arguments, "session")?)?;
+            argv.extend(["project".to_owned(), "worktrees".to_owned(), session]);
         }
         "run" => {
             let arguments = arguments_object(
@@ -522,6 +716,47 @@ pub fn tool_argv(name: &str, arguments: &Value) -> Result<Vec<String>, String> {
                 for entry in entries {
                     argv.extend(["--child-model-for".to_owned(), entry]);
                 }
+            }
+        }
+        "project_create_sub_project" => {
+            let arguments = arguments_object(
+                arguments,
+                &[
+                    "workspace",
+                    "project",
+                    "task",
+                    "name",
+                    "model",
+                    "new",
+                    "request_id",
+                ],
+            )?;
+            let workspace = parse_workspace_id(&required_string(arguments, "workspace")?)?;
+            let project = parse_session(&required_string(arguments, "project")?)?;
+            let task = required_string(arguments, "task")?;
+            argv.extend([
+                "run".to_owned(),
+                "--workspace".to_owned(),
+                workspace,
+                "--project".to_owned(),
+                project,
+                "--task".to_owned(),
+                task,
+            ]);
+            if let Some(name) = optional_string(arguments, "name")? {
+                if name.trim().is_empty() {
+                    return Err("argument 'name' must not be empty".to_owned());
+                }
+                argv.extend(["--name".to_owned(), name]);
+            }
+            if let Some(model) = optional_string(arguments, "model")? {
+                argv.extend(["--model".to_owned(), model]);
+            }
+            if optional_bool(arguments, "new")?.unwrap_or(false) {
+                argv.push("--new".to_owned());
+            }
+            if let Some(request_id) = optional_string(arguments, "request_id")? {
+                argv.extend(["--request-id".to_owned(), parse_request_id(&request_id)?]);
             }
         }
         "send" => {
@@ -713,12 +948,14 @@ pub async fn call_tool(state: &AppState, params: &Value) -> Result<Value, RpcErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::HttpLimits;
     use loom_cli::cli::{Failure, Outcome};
 
     const WORKSPACE: &str = "11111111-1111-4111-8111-111111111111";
     const RUN: &str = "22222222-2222-4222-8222-222222222222";
     const TOOL_CALL: &str = "33333333-3333-4333-8333-333333333333";
     const SESSION: &str = "55555555-5555-4555-8555-555555555555";
+    const TASK: &str = "66666666-6666-4666-8666-666666666666";
     const SESSION_PREFIX: &str = "08bb3935";
 
     fn config(read_only: bool, allow_mutating: bool) -> crate::config::Config {
@@ -847,6 +1084,95 @@ mod tests {
             tool_argv("copilot_login_status", &json!({ "login_id": "login-42" })).unwrap(),
             vec!["providers", "login-status", "--login-id", "login-42"]
         );
+        assert_eq!(tool_argv("doctor", &json!({})).unwrap(), vec!["doctor"]);
+        assert_eq!(
+            tool_argv("wait", &json!({ "session": SESSION_PREFIX })).unwrap(),
+            vec![
+                "wait",
+                "--session",
+                SESSION_PREFIX,
+                "--until",
+                "blocked",
+                "--timeout",
+                "25"
+            ]
+        );
+        assert_eq!(
+            tool_argv(
+                "wait",
+                &json!({ "session": SESSION, "until": "terminal", "timeout": 5 })
+            )
+            .unwrap(),
+            vec![
+                "wait",
+                "--session",
+                SESSION,
+                "--until",
+                "terminal",
+                "--timeout",
+                "5"
+            ]
+        );
+        assert_eq!(
+            tool_argv("result", &json!({ "session": SESSION })).unwrap(),
+            vec!["result", "--session", SESSION]
+        );
+        assert_eq!(
+            tool_argv("result", &json!({ "session": SESSION, "task": TASK })).unwrap(),
+            vec!["result", "--session", SESSION, "--task", TASK]
+        );
+        assert_eq!(
+            tool_argv("project_tree", &json!({ "session": SESSION })).unwrap(),
+            vec!["project", "tree", SESSION]
+        );
+        assert_eq!(
+            tool_argv("project_worktrees", &json!({ "session": SESSION })).unwrap(),
+            vec!["project", "worktrees", SESSION]
+        );
+        assert_eq!(
+            tool_argv(
+                "project_create_sub_project",
+                &json!({ "workspace": WORKSPACE, "project": SESSION, "task": "hi" })
+            )
+            .unwrap(),
+            vec![
+                "run",
+                "--workspace",
+                WORKSPACE,
+                "--project",
+                SESSION,
+                "--task",
+                "hi"
+            ]
+        );
+        assert_eq!(
+            tool_argv(
+                "project_create_sub_project",
+                &json!({
+                    "workspace": WORKSPACE,
+                    "project": SESSION,
+                    "task": "hi",
+                    "name": "sub",
+                    "model": "deterministic/demo",
+                    "new": true,
+                })
+            )
+            .unwrap(),
+            vec![
+                "run",
+                "--workspace",
+                WORKSPACE,
+                "--project",
+                SESSION,
+                "--task",
+                "hi",
+                "--name",
+                "sub",
+                "--model",
+                "deterministic/demo",
+                "--new"
+            ]
+        );
     }
 
     #[test]
@@ -864,6 +1190,18 @@ mod tests {
         assert!(tool_argv("approve", &json!({ "run": RUN })).is_err());
         assert!(tool_argv("archive", &json!({})).is_err());
         assert!(tool_argv("copilot_login_status", &json!({})).is_err());
+        assert!(tool_argv("wait", &json!({})).is_err());
+        assert!(tool_argv("result", &json!({})).is_err());
+        assert!(tool_argv("project_tree", &json!({})).is_err());
+        assert!(tool_argv("project_worktrees", &json!({})).is_err());
+        assert!(
+            tool_argv(
+                "project_create_sub_project",
+                &json!({ "workspace": WORKSPACE, "task": "hi" })
+            )
+            .is_err()
+        );
+        assert!(tool_argv("project_create_sub_project", &json!({ "project": SESSION })).is_err());
         assert!(
             tool_argv(
                 "status",
@@ -917,6 +1255,26 @@ mod tests {
         assert!(tool_argv("copilot_login_start", &json!({ "access_token": "x" })).is_err());
         assert!(tool_argv("copilot_login_status", &json!({ "login_id": "-h" })).is_err());
         assert!(tool_argv("copilot_login_status", &json!({ "login_id": "   " })).is_err());
+        assert!(tool_argv("doctor", &json!({ "session": SESSION })).is_err());
+        assert!(tool_argv("wait", &json!({ "session": "-h" })).is_err());
+        assert!(tool_argv("wait", &json!({ "session": SESSION, "until": "idle" })).is_err());
+        assert!(tool_argv("wait", &json!({ "session": SESSION, "timeout": 0 })).is_err());
+        assert!(
+            tool_argv(
+                "wait",
+                &json!({ "session": SESSION, "timeout": MAX_WAIT_TIMEOUT_SECS + 1 })
+            )
+            .is_err()
+        );
+        assert!(tool_argv("result", &json!({ "session": SESSION, "task": "-h" })).is_err());
+        assert!(tool_argv("project_tree", &json!({ "session": SESSION, "task": TASK })).is_err());
+        assert!(
+            tool_argv(
+                "project_create_sub_project",
+                &json!({ "workspace": WORKSPACE, "project": SESSION, "task": "hi", "repo": "x" })
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -933,11 +1291,29 @@ mod tests {
                 "{name} must stay read-only"
             );
         }
-        for name in ["ls", "status", "models_list", "providers_list"] {
+        for name in [
+            "ls",
+            "status",
+            "models_list",
+            "providers_list",
+            "doctor",
+            "wait",
+            "result",
+            "project_tree",
+            "project_worktrees",
+        ] {
             assert!(!is_mutating(name), "{name}");
             assert!(tool_allowed(name, &hidden), "{name} must stay readable");
             assert!(tool_allowed(name, &read_only), "{name} must stay readable");
         }
+    }
+
+    #[test]
+    fn the_wait_tool_is_bounded_below_one_mcp_request() {
+        assert!(
+            (MAX_WAIT_TIMEOUT_SECS as u128)
+                < HttpLimits::default().request_timeout.as_secs() as u128
+        );
     }
 
     #[test]
