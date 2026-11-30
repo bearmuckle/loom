@@ -4,8 +4,9 @@ use std::{
     collections::BTreeMap,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use loom_core::{LoomError, Result, SupervisorPresetId, Timestamp};
@@ -42,6 +43,7 @@ pub(crate) struct SupervisorService {
     has_policies: Arc<AtomicBool>,
     has_model_preferences: Arc<AtomicBool>,
     policy_changed: Arc<Notify>,
+    model_timeout_ms: AtomicU64,
 }
 
 impl Default for SupervisorService {
@@ -63,7 +65,20 @@ impl SupervisorService {
             has_policies: Arc::new(AtomicBool::new(false)),
             has_model_preferences: Arc::new(AtomicBool::new(false)),
             policy_changed: Arc::new(Notify::new()),
+            model_timeout_ms: AtomicU64::new(
+                crate::supervisor_model::DEFAULT_SUPERVISOR_MODEL_TIMEOUT.as_millis() as u64,
+            ),
         }
+    }
+
+    pub(crate) fn model_timeout(&self) -> Duration {
+        Duration::from_millis(self.model_timeout_ms.load(Ordering::Relaxed))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_model_timeout(&self, timeout: Duration) {
+        let millis = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+        self.model_timeout_ms.store(millis, Ordering::Relaxed);
     }
 
     pub(crate) fn load_from_persistence(&self, persistence: &dyn Persistence) -> Result<()> {

@@ -3652,3 +3652,466 @@ fn removed_preset_model_preference_stays_visible_with_reset_in_bot_mode_and_sett
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn settings_supervisor_strategy_label_reflects_rules_only_vs_model_path(cx: &mut TestAppContext) {
+    use loom_model::{ModelId, ProviderId};
+    use loom_protocol::{
+        ModelPreference, QuestionStrategy, SUPERVISOR_MODEL_PREFERENCE_KIND,
+        SupervisorAllowlistCatalog, SupervisorPolicy, SupervisorPolicyMeta,
+    };
+
+    cx.update(gpui_kit::init);
+    let rendered = Rc::new(RefCell::new(None));
+    let rendered_for_window = rendered.clone();
+    let handle = cx.open_window(size(px(1280.), px(900.)), move |window, cx| {
+        let view = cx.new(|cx| {
+            let mut view = LoomView::new_for_test(cx.focus_handle());
+            let ws = view.active_session.workspace_id;
+            // Only the deterministic demo provider is registered -> no live model path.
+            view.models = vec![ModelId::for_provider(
+                &ProviderId::new("deterministic"),
+                &ModelId::new("demo"),
+            )];
+            let mut policy = SupervisorPolicy::default();
+            policy.afk.question_strategy = QuestionStrategy::Simplest;
+            view.supervisor.apply_policy_with_meta(
+                SupervisorScope::Workspace(ws),
+                1,
+                true,
+                policy,
+                SupervisorAllowlistCatalog::current(),
+                SupervisorPolicyMeta::default(),
+            );
+            view.show_surface(CoveringSurface::Settings(SettingsSection::Supervisor));
+            view
+        });
+        *rendered_for_window.borrow_mut() = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let view = rendered.borrow_mut().take().unwrap();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let settings = window.within("settings-dialog");
+        assert_eq!(
+            settings.find("supervisor-question-strategy").label(),
+            Some("Simplest (rules-only)")
+        );
+
+        // 1) Non-empty effective instructions -> model path with rules floor.
+        view.update(cx, |view, cx| {
+            view.supervisor.policy.instructions = "Keep changes minimal.".to_owned();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let settings = window.within("settings-dialog");
+        assert_eq!(
+            settings.find("supervisor-question-strategy").label(),
+            Some("Simplest (model, rules floor)")
+        );
+
+        // 2) Clear instructions, set supervisor model preference -> still model path.
+        view.update(cx, |view, cx| {
+            view.supervisor.policy.instructions.clear();
+            view.supervisor
+                .policy
+                .set_model_preference(
+                    SUPERVISOR_MODEL_PREFERENCE_KIND,
+                    ModelPreference {
+                        model: "openai/gpt-4o".to_owned(),
+                        thinking: None,
+                        fallbacks: Vec::new(),
+                    },
+                )
+                .unwrap();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let settings = window.within("settings-dialog");
+        assert_eq!(
+            settings.find("supervisor-question-strategy").label(),
+            Some("Simplest (model, rules floor)")
+        );
+
+        // 3) Replace with default preference -> still model path.
+        view.update(cx, |view, cx| {
+            view.supervisor.policy.model_preferences.clear();
+            view.supervisor
+                .policy
+                .set_model_preference(
+                    "default",
+                    ModelPreference {
+                        model: "openai/gpt-4o".to_owned(),
+                        thinking: None,
+                        fallbacks: Vec::new(),
+                    },
+                )
+                .unwrap();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let settings = window.within("settings-dialog");
+        assert_eq!(
+            settings.find("supervisor-question-strategy").label(),
+            Some("Simplest (model, rules floor)")
+        );
+
+        // 4) Clear preferences, add a live model to catalog -> still model path.
+        view.update(cx, |view, cx| {
+            view.supervisor.policy.model_preferences.clear();
+            view.models.push(ModelId::for_provider(
+                &ProviderId::new("openai"),
+                &ModelId::new("gpt-4o"),
+            ));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let settings = window.within("settings-dialog");
+        assert_eq!(
+            settings.find("supervisor-question-strategy").label(),
+            Some("Simplest (model, rules floor)")
+        );
+
+        // 5) Escalate remains "Escalate".
+        view.update(cx, |view, cx| {
+            view.supervisor.policy.afk.question_strategy = QuestionStrategy::Escalate;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let settings = window.within("settings-dialog");
+        assert_eq!(
+            settings.find("supervisor-question-strategy").label(),
+            Some("Escalate")
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn preset_editor_supports_model_fallbacks_and_clears_inputs_after_add(cx: &mut TestAppContext) {
+    use crate::backend_host::{BackendWorker, Job};
+    use loom_model::{ModelId, ProviderId};
+    use loom_protocol::{
+        SUPERVISOR_MODEL_PREFERENCE_KIND, SupervisorAllowlistCatalog, SupervisorPolicy,
+        SupervisorPolicyMeta, ThinkingLevel, format_preference_model_id,
+    };
+
+    fn recv_supervisor_job(requests: &std::sync::mpsc::Receiver<Job>) -> Job {
+        for _ in 0..16 {
+            let job = requests
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("expected supervisor request");
+            if matches!(job.request.request, ClientRequest::Supervisor(_)) {
+                return job;
+            }
+        }
+        panic!("did not receive a Supervisor request");
+    }
+
+    cx.update(gpui_kit::init);
+    let (backend, requests) = BackendWorker::deferred_for_test();
+    let live_models: Vec<ModelId> = (0..10)
+        .map(|i| {
+            ModelId::for_provider(
+                &ProviderId::new("openai"),
+                &ModelId::new(format!("model-{i}")),
+            )
+        })
+        .collect();
+    let preferred = live_models[0].clone();
+    let unknown_model =
+        ModelId::for_provider(&ProviderId::new("unknown"), &ModelId::new("model-x"));
+    let live_for_view = live_models.clone();
+
+    let (handle, view) = open_bot_mode_window(cx, move |view| {
+        view.backend = backend.clone();
+        view.node_backends.clear();
+        view.node_backends
+            .insert(view.default_backend_node_id.clone(), backend);
+        view.bot_mode = true;
+        view.models = live_for_view;
+        let ws = view.active_session.workspace_id;
+        view.supervisor.apply_policy_with_meta(
+            SupervisorScope::Workspace(ws),
+            1,
+            true,
+            SupervisorPolicy::default(),
+            SupervisorAllowlistCatalog::current(),
+            SupervisorPolicyMeta::default(),
+        );
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.open_new_preset_editor(cx);
+        });
+        window.render_frame(cx);
+        view.update(cx, |view, cx| {
+            view.bot_mode_scroll_handle.scroll_to_bottom();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let (name_input, tool_input, cmd_input, kind_input, model_input) =
+            view.read_with(cx, |view, _| {
+                (
+                    view.bot_mode_policy_inputs
+                        .preset_name
+                        .clone()
+                        .expect("preset name"),
+                    view.bot_mode_policy_inputs
+                        .preset_extra_tool
+                        .clone()
+                        .expect("preset extra tool"),
+                    view.bot_mode_policy_inputs
+                        .preset_extra_command
+                        .clone()
+                        .expect("preset extra command"),
+                    view.bot_mode_policy_inputs
+                        .preset_model_kind
+                        .clone()
+                        .expect("preset model kind"),
+                    view.bot_mode_policy_inputs
+                        .preset_model_id
+                        .clone()
+                        .expect("preset model id"),
+                )
+            });
+
+        name_input.update(cx, |state, cx| {
+            state.set_value("Fallback preset", window, cx);
+        });
+
+        // 1) Invalid tool fails without clearing; valid tool adds and clears input.
+        tool_input.update(cx, |state, cx| {
+            state.set_value("run_command", window, cx);
+        });
+        view.update(cx, |view, cx| {
+            view.add_preset_editor_extra_tool(SupervisorSettingsSurface::BotMode, cx);
+        });
+        window.render_frame(cx);
+        assert!(view.read(cx).supervisor.preset_error.is_some());
+        assert_eq!(tool_input.read(cx).value(), "run_command");
+
+        tool_input.update(cx, |state, cx| {
+            state.set_value("custom_reader", window, cx);
+        });
+        view.update(cx, |view, cx| {
+            view.add_preset_editor_extra_tool(SupervisorSettingsSurface::BotMode, cx);
+        });
+        window.render_frame(cx);
+        assert!(view.read(cx).supervisor.preset_error.is_none());
+        assert_eq!(tool_input.read(cx).value(), "");
+        assert_eq!(
+            view.read(cx)
+                .supervisor
+                .preset_editor
+                .as_ref()
+                .unwrap()
+                .bundle
+                .afk
+                .extra_read_only_tools,
+            vec!["custom_reader".to_owned()]
+        );
+
+        // 2) Invalid command fails without clearing; valid command adds and clears input.
+        cmd_input.update(cx, |state, cx| {
+            state.set_value("rm", window, cx);
+        });
+        view.update(cx, |view, cx| {
+            view.add_preset_editor_extra_command(SupervisorSettingsSurface::BotMode, cx);
+        });
+        window.render_frame(cx);
+        assert!(view.read(cx).supervisor.preset_error.is_some());
+        assert_eq!(cmd_input.read(cx).value(), "rm");
+
+        cmd_input.update(cx, |state, cx| {
+            state.set_value("jq", window, cx);
+        });
+        view.update(cx, |view, cx| {
+            view.add_preset_editor_extra_command(SupervisorSettingsSurface::BotMode, cx);
+        });
+        window.render_frame(cx);
+        assert!(view.read(cx).supervisor.preset_error.is_none());
+        assert_eq!(cmd_input.read(cx).value(), "");
+        assert_eq!(
+            view.read(cx)
+                .supervisor
+                .preset_editor
+                .as_ref()
+                .unwrap()
+                .bundle
+                .afk
+                .extra_read_only_commands,
+            vec!["jq".to_owned()]
+        );
+
+        // 3) Model preference fallbacks: validation, staging, removing, and clearing on add.
+        kind_input.update(cx, |state, cx| {
+            state.set_value(SUPERVISOR_MODEL_PREFERENCE_KIND, window, cx);
+        });
+        model_input.update(cx, |state, cx| {
+            state.set_value("openai/model-0", window, cx);
+        });
+        view.update(cx, |view, cx| {
+            view.cycle_preset_editor_model_thinking(SupervisorSettingsSurface::BotMode, cx);
+        });
+        assert_eq!(
+            view.read(cx).bot_mode_policy_inputs.preset_model_thinking,
+            Some(ThinkingLevel::Off)
+        );
+
+        // Unknown fallback rejected.
+        view.update(cx, |view, cx| {
+            view.bot_mode_policy_inputs.preset_model_selected_fallback =
+                Some(unknown_model.clone());
+            view.add_preset_editor_model_pref_fallback(SupervisorSettingsSurface::BotMode, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            view.read(cx)
+                .supervisor
+                .preset_error
+                .as_deref()
+                .is_some_and(|err| err.contains("live model catalog"))
+        );
+
+        // Duplicate of preferred model rejected.
+        view.update(cx, |view, cx| {
+            view.bot_mode_policy_inputs.preset_model_selected_fallback = Some(preferred.clone());
+            view.add_preset_editor_model_pref_fallback(SupervisorSettingsSurface::BotMode, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            view.read(cx)
+                .supervisor
+                .preset_error
+                .as_deref()
+                .is_some_and(|err| err.contains("duplicates the preferred model"))
+        );
+
+        // Stage 8 distinct fallbacks; each successful add clears the fallback picker selection.
+        for fb in &live_models[1..=8] {
+            view.update(cx, |view, cx| {
+                view.bot_mode_policy_inputs.preset_model_selected_fallback = Some(fb.clone());
+                view.add_preset_editor_model_pref_fallback(SupervisorSettingsSurface::BotMode, cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                view.read(cx)
+                    .bot_mode_policy_inputs
+                    .preset_model_selected_fallback
+                    .is_none(),
+                "fallback selection must clear after successful add"
+            );
+        }
+        assert_eq!(
+            view.read(cx)
+                .bot_mode_policy_inputs
+                .preset_model_fallbacks
+                .len(),
+            8
+        );
+
+        // Duplicate of already-staged fallback rejected.
+        view.update(cx, |view, cx| {
+            view.bot_mode_policy_inputs.preset_model_selected_fallback =
+                Some(live_models[1].clone());
+            view.add_preset_editor_model_pref_fallback(SupervisorSettingsSurface::BotMode, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            view.read(cx)
+                .supervisor
+                .preset_error
+                .as_deref()
+                .is_some_and(|err| err.contains("already in the fallback list"))
+        );
+
+        // 9th distinct fallback rejected by cap (both on add-fallback and on +Model).
+        view.update(cx, |view, cx| {
+            view.bot_mode_policy_inputs.preset_model_selected_fallback =
+                Some(live_models[9].clone());
+            view.add_preset_editor_model_pref_fallback(SupervisorSettingsSurface::BotMode, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            view.read(cx)
+                .supervisor
+                .preset_error
+                .as_deref()
+                .is_some_and(|err| err.contains("at most 8 fallback"))
+        );
+
+        // Clear 9th selection, remove fallback #0, then add model preference.
+        view.update(cx, |view, cx| {
+            view.bot_mode_policy_inputs.preset_model_selected_fallback = None;
+            view.remove_preset_editor_model_pref_fallback(
+                SupervisorSettingsSurface::BotMode,
+                0,
+                cx,
+            );
+            view.add_preset_editor_model_pref(SupervisorSettingsSurface::BotMode, cx);
+        });
+        window.render_frame(cx);
+        assert!(view.read(cx).supervisor.preset_error.is_none());
+
+        // All model-pref inputs & pickers cleared after successful +Model add.
+        assert_eq!(kind_input.read(cx).value(), "");
+        assert_eq!(model_input.read(cx).value(), "");
+        assert_eq!(
+            view.read(cx).bot_mode_policy_inputs.preset_model_thinking,
+            None
+        );
+        assert!(
+            view.read(cx)
+                .bot_mode_policy_inputs
+                .preset_model_fallbacks
+                .is_empty()
+        );
+        assert!(
+            view.read(cx)
+                .bot_mode_policy_inputs
+                .preset_model_selected_fallback
+                .is_none()
+        );
+
+        // Save preset and verify SavePreset carries the fallbacks.
+        view.update(cx, |view, cx| {
+            view.save_preset_editor(SupervisorSettingsSurface::BotMode, cx);
+        });
+    })
+    .unwrap();
+
+    let save_job = recv_supervisor_job(&requests);
+    match &save_job.request.request {
+        ClientRequest::Supervisor(SupervisorRequest::SavePreset { name, bundle, .. }) => {
+            assert_eq!(name, "Fallback preset");
+            assert_eq!(
+                bundle.afk.extra_read_only_tools,
+                vec!["custom_reader".to_owned()]
+            );
+            assert_eq!(bundle.afk.extra_read_only_commands, vec!["jq".to_owned()]);
+            let pref = bundle
+                .model_preferences
+                .get(SUPERVISOR_MODEL_PREFERENCE_KIND)
+                .expect("supervisor model preference must be saved");
+            assert_eq!(format_preference_model_id(&pref.model), "openai/model-0");
+            assert_eq!(pref.thinking, Some(ThinkingLevel::Off));
+            let saved_fallbacks: Vec<String> = pref
+                .fallbacks
+                .iter()
+                .map(|fb| format_preference_model_id(fb))
+                .collect();
+            assert_eq!(
+                saved_fallbacks,
+                (2..=8)
+                    .map(|i| format!("openai/model-{i}"))
+                    .collect::<Vec<_>>()
+            );
+        }
+        other => panic!("expected SavePreset, got {other:?}"),
+    }
+}

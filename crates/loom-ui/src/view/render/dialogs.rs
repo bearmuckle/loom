@@ -1623,10 +1623,7 @@ impl LoomView {
                 let connected = self.is_connected();
                 let busy = self.supervisor.policy_busy();
                 let policy = &self.supervisor.policy;
-                let strategy_label = match policy.afk.question_strategy {
-                    loom_protocol::QuestionStrategy::Escalate => "Escalate",
-                    loom_protocol::QuestionStrategy::Simplest => "Simplest (rules-only)",
-                };
+                let strategy_label = self.supervisor_question_strategy_label(policy);
                 let status_text = if self.supervisor.stored {
                     format!("Active (v{})", self.supervisor.version)
                 } else {

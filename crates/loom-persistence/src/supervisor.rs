@@ -293,41 +293,28 @@ impl FilePersistence {
             ));
         }
 
-        let mut stmt = transaction
-            .prepare("SELECT scope_kind, scope_id, policy_json FROM supervisor_policies")
+        let in_use: Option<(String, Vec<u8>)> = transaction
+            .query_row(
+                "SELECT scope_kind, scope_id
+                 FROM supervisor_policies
+                 WHERE json_extract(policy_json, '$.applied_preset_id') = ?1
+                 LIMIT 1",
+                params![id_str],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)),
+            )
+            .optional()
             .map_err(|error| {
                 persistence_error(
-                    format!("could not scan supervisor policies before preset delete: {error}"),
+                    format!("could not check supervisor policies before preset delete: {error}"),
                     true,
                 )
             })?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Vec<u8>>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(|error| {
-                persistence_error(format!("could not scan supervisor policies: {error}"), true)
-            })?;
-        for row in rows {
-            let (kind, id_bytes, policy_json) = row.map_err(|error| {
-                persistence_error(
-                    format!("could not read supervisor policy row: {error}"),
-                    true,
-                )
-            })?;
-            let doc = SupervisorPolicyDocument::from_json_str(&policy_json)?;
-            if doc.applied_preset_id == Some(id) {
-                let scope = SupervisorScope::from_parts(&kind, &id_bytes)?;
-                return Err(LoomError::conflict(format!(
-                    "supervisor preset {id} is still applied to {scope}; detach it before deleting"
-                )));
-            }
+        if let Some((kind, id_bytes)) = in_use {
+            let scope = SupervisorScope::from_parts(&kind, &id_bytes)?;
+            return Err(LoomError::conflict(format!(
+                "supervisor preset {id} is still applied to {scope}; detach it before deleting"
+            )));
         }
-        drop(stmt);
 
         transaction
             .execute(

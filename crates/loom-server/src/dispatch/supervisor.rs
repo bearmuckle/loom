@@ -19,9 +19,7 @@ use loom_supervisor::project_proposals;
 
 use crate::{
     backend::ResolvedSupervisorPolicy,
-    supervisor_model::{
-        DEFAULT_SUPERVISOR_MODEL_TIMEOUT, complete_supervisor_prompt, format_rules_only_chat_reply,
-    },
+    supervisor_model::{complete_supervisor_prompt, format_rules_only_chat_reply},
 };
 
 use super::*;
@@ -312,14 +310,14 @@ impl InProcessConnection {
                     &self.backend.providers,
                     &resolved.policy,
                     &prompt,
-                    DEFAULT_SUPERVISOR_MODEL_TIMEOUT,
+                    self.backend.supervisor.model_timeout(),
                 ) {
                     Ok(reply) => SupervisorResponse::ChatReply {
                         scope,
                         reply: reply.text,
                         model_id: Some(reply.model_id),
-                        used_fallback: false,
-                        fallback_reason: None,
+                        used_fallback: reply.used_fallback,
+                        fallback_reason: reply.fallback_reason,
                     },
                     Err(reason) => SupervisorResponse::ChatReply {
                         scope,

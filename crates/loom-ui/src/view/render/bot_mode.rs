@@ -2302,17 +2302,89 @@ impl LoomView {
             let mut editor_models = div().w_full().flex().flex_wrap().gap_1();
             for (i, (kind, pref)) in draft.bundle.model_preferences.iter().enumerate() {
                 let rm_kind = kind.clone();
+                let mut label = format!("{kind}={}", format_preference_model_id(&pref.model));
+                if let Some(level) = pref.thinking {
+                    label.push_str(&format!(" ({level})"));
+                }
+                if !pref.fallbacks.is_empty() {
+                    let fbs = pref
+                        .fallbacks
+                        .iter()
+                        .map(|fb| format_preference_model_id(fb))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    label.push_str(&format!(" [fallback: {fbs}]"));
+                }
+                label.push_str(" ×");
                 editor_models = editor_models.child(
                     Button::new(format!("{prefix}-preset-editor-model-rm-{i}"))
-                        .label(format!(
-                            "{kind}={} ×",
-                            format_preference_model_id(&pref.model)
-                        ))
+                        .label(label)
                         .ghost()
                         .xsmall()
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.remove_preset_editor_model_pref(&rm_kind, cx);
                         })),
+                );
+            }
+
+            let preset_staged_fallbacks = inputs.preset_model_fallbacks.clone();
+            let can_add_preset_fallback = !busy
+                && inputs.preset_model_selected_fallback.is_some()
+                && preset_staged_fallbacks.len() < loom_protocol::MAX_MODEL_PREFERENCE_FALLBACKS;
+            let preset_staged_fallbacks_summary = preset_staged_fallbacks
+                .iter()
+                .map(|model| format_preference_model_id(model.as_str()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut preset_staged_fallbacks_row = div()
+                .id(format!("{prefix}-preset-editor-model-fallback-list"))
+                .test_support()
+                .role(Role::Group)
+                .aria_label("Staged preset fallback models")
+                .aria_value(preset_staged_fallbacks_summary)
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1();
+            for (idx, fb_model) in preset_staged_fallbacks.iter().enumerate() {
+                let label = format_preference_model_id(fb_model.as_str());
+                preset_staged_fallbacks_row = preset_staged_fallbacks_row.child(
+                    div()
+                        .id(format!("{prefix}-preset-editor-model-fallback-item-{idx}"))
+                        .test_support()
+                        .role(Role::Group)
+                        .aria_label(format!("Preset fallback {}: {label}", idx + 1))
+                        .px_2()
+                        .py_0p5()
+                        .rounded_sm()
+                        .bg(rgb(0x1e293b))
+                        .border_1()
+                        .border_color(rgb(0x334155))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(0xcbd5e1))
+                                .child(format!("{}. {label}", idx + 1)),
+                        )
+                        .child(
+                            Button::new(format!(
+                                "{prefix}-preset-editor-model-fallback-remove-{idx}"
+                            ))
+                            .label("×")
+                            .ghost()
+                            .xsmall()
+                            .accessibility_label(format!("Remove preset fallback {label}"))
+                            .disabled(busy)
+                            .on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    view.remove_preset_editor_model_pref_fallback(surface, idx, cx);
+                                },
+                            )),
+                        ),
                 );
             }
 
@@ -2617,6 +2689,55 @@ impl LoomView {
                                 })),
                         ),
                 )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .when_some(inputs.preset_model_fallback_select.as_ref(), |el, state| {
+                            el.child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(140.))
+                                    .max_w(px(260.))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|view, _, _, cx| {
+                                            view.refresh_models_on_demand(cx);
+                                        }),
+                                    )
+                                    .child(
+                                        Select::new(state)
+                                            .id(format!(
+                                                "{prefix}-preset-editor-model-fallback-select"
+                                            ))
+                                            .w_full()
+                                            .menu_width(px(280.))
+                                            .small()
+                                            .disabled(busy)
+                                            .accessibility_label("Optional preset fallback model")
+                                            .placeholder("Add fallback…")
+                                            .search_placeholder("Search fallback"),
+                                    ),
+                            )
+                        })
+                        .child(
+                            Button::new(format!("{prefix}-preset-editor-model-fallback-add"))
+                                .label("+ Fallback")
+                                .ghost()
+                                .xsmall()
+                                .accessibility_label("Add preset fallback model")
+                                .disabled(!can_add_preset_fallback)
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.add_preset_editor_model_pref_fallback(surface, cx);
+                                })),
+                        ),
+                )
+                .when(!preset_staged_fallbacks.is_empty(), |el| {
+                    el.child(preset_staged_fallbacks_row)
+                })
         });
 
         let presets_card = div()
@@ -2762,12 +2883,15 @@ impl LoomView {
                     .flex_col()
                     .gap_1p5();
                 for (idx, entry) in self.supervisor.chat_messages.iter().enumerate() {
-                    let source_tag = if entry.used_fallback {
-                        "rules-only fallback".to_owned()
-                    } else if let Some(model) = entry.model_id.as_deref() {
-                        format!("model: {}", format_preference_model_id(model))
-                    } else {
-                        "supervisor".to_owned()
+                    let source_tag = match (entry.model_id.as_deref(), entry.used_fallback) {
+                        (Some(model), false) => {
+                            format!("model: {}", format_preference_model_id(model))
+                        }
+                        (Some(model), true) => {
+                            format!("fallback model: {}", format_preference_model_id(model))
+                        }
+                        (None, true) => "rules-only fallback".to_owned(),
+                        (None, false) => "supervisor".to_owned(),
                     };
                     rows = rows.child(
                         div()

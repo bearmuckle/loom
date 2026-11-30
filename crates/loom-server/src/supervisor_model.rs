@@ -38,6 +38,42 @@ pub(crate) const DEFAULT_SUPERVISOR_MODEL_TIMEOUT: Duration = Duration::from_sec
 pub(crate) struct SupervisorModelReply {
     pub model_id: String,
     pub text: String,
+    /// `true` when a fallback candidate answered after the primary candidate
+    /// failed or timed out.
+    pub used_fallback: bool,
+    /// Summary of earlier candidate failures when `used_fallback` is `true`.
+    pub fallback_reason: Option<String>,
+}
+
+/// Computes a per-candidate attempt timeout within `remaining_budget` so a hung
+/// or slow candidate cannot starve later untried fallbacks.
+///
+/// Whenever later untried candidates exist (`remaining_candidates > 1`),
+/// returns a share strictly smaller than `remaining_budget` (for any non-trivial
+/// budget) so at least one fallback attempt can run within the overall timeout.
+/// The last remaining candidate receives the full remaining budget.
+pub(crate) fn per_attempt_timeout(
+    remaining_budget: Duration,
+    remaining_candidates: usize,
+) -> Duration {
+    if remaining_candidates <= 1 || remaining_budget.is_zero() {
+        return remaining_budget;
+    }
+    let divisor = u32::try_from(remaining_candidates).unwrap_or(u32::MAX);
+    let share = remaining_budget / divisor;
+    if share.is_zero() {
+        remaining_budget
+    } else {
+        share
+    }
+}
+
+fn format_timeout_duration(timeout: Duration) -> String {
+    if timeout >= Duration::from_secs(1) && timeout.subsec_millis() == 0 {
+        format!("{}s", timeout.as_secs())
+    } else {
+        format!("{}ms", timeout.as_millis().max(1))
+    }
 }
 
 /// Runs a non-tool model completion for `prompt`, trying candidate models from
@@ -74,10 +110,12 @@ pub(crate) fn complete_supervisor_prompt(
         return Err("no live chat models matched supervisor preferences".to_owned());
     }
 
+    let total_candidates = candidates.len();
     let deadline = Instant::now() + timeout;
     let mut failures = Vec::new();
     for (idx, (chosen_model_id, thinking)) in candidates.into_iter().enumerate() {
-        let remaining = if idx == 0 {
+        let remaining_candidates = total_candidates - idx;
+        let remaining_budget = if idx == 0 {
             timeout
         } else {
             let Some(left) = deadline
@@ -91,14 +129,24 @@ pub(crate) fn complete_supervisor_prompt(
             };
             left
         };
+        let attempt_timeout = per_attempt_timeout(remaining_budget, remaining_candidates);
         match attempt_supervisor_model_call(
             providers,
             &chosen_model_id,
             thinking,
             prompt,
-            remaining,
+            attempt_timeout,
         ) {
-            Ok(reply) => return Ok(reply),
+            Ok((model_id, text)) => {
+                let used_fallback = idx > 0;
+                let fallback_reason = used_fallback.then(|| failures.join("; "));
+                return Ok(SupervisorModelReply {
+                    model_id,
+                    text,
+                    used_fallback,
+                    fallback_reason,
+                });
+            }
             Err(error) => failures.push(error),
         }
     }
@@ -112,7 +160,7 @@ fn attempt_supervisor_model_call(
     thinking: Option<ThinkingLevel>,
     prompt: &SupervisorPrompt,
     timeout: Duration,
-) -> std::result::Result<SupervisorModelReply, String> {
+) -> std::result::Result<(String, String), String> {
     let model_id = ModelId::new(chosen_model_id.to_owned());
     let mut provider = providers
         .provider(&model_id)
@@ -164,18 +212,15 @@ fn attempt_supervisor_model_call(
             if trimmed.is_empty() {
                 Err(format!("model {chosen_model_id} returned an empty reply"))
             } else {
-                Ok(SupervisorModelReply {
-                    model_id: chosen_model_id.to_owned(),
-                    text: trimmed.to_owned(),
-                })
+                Ok((chosen_model_id.to_owned(), trimmed.to_owned()))
             }
         }
         Ok(Err(error)) => Err(format!("model {chosen_model_id} failed: {error}")),
         Err(mpsc::RecvTimeoutError::Timeout) => {
             cancel.cancel();
             Err(format!(
-                "model {chosen_model_id} timed out after {}s",
-                timeout.as_secs()
+                "model {chosen_model_id} timed out after {}",
+                format_timeout_duration(timeout)
             ))
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => {

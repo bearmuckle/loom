@@ -651,7 +651,11 @@ impl SupervisorDriver {
                         ) {
                             Ok(reply) => {
                                 *text = reply.text;
-                                *reason = format!("AFK model answer via {}", reply.model_id);
+                                *reason = if reply.used_fallback {
+                                    format!("AFK model answer via fallback {}", reply.model_id)
+                                } else {
+                                    format!("AFK model answer via {}", reply.model_id)
+                                };
                             }
                             Err(fallback_reason) => {
                                 *reason = format!("{reason} (model fallback: {fallback_reason})");

@@ -171,6 +171,31 @@ fn supervisor_presets_seed_once_enforce_concurrency_and_block_builtin_or_applied
         .unwrap_err();
     assert_eq!(dup_err.code, ErrorCode::Conflict);
 
+    // Store unrelated local and preset-linked policies alongside the target scope.
+    let other_ws_scope = SupervisorScope::Workspace(WorkspaceId::new());
+    reopened
+        .save_supervisor_policy(
+            other_ws_scope,
+            0,
+            &SupervisorPolicy::default(),
+            Timestamp::from_unix_millis(4_800),
+        )
+        .unwrap();
+    let other_proj_scope = SupervisorScope::Project(ProjectId::new());
+    let other_preset_doc = SupervisorPolicyDocument {
+        policy: SupervisorPolicy::default(),
+        applied_preset_id: Some(ENGINEERING_LEAD_PRESET_ID),
+        overrides: SupervisorPolicyOverrides::default(),
+    };
+    reopened
+        .save_supervisor_policy_document(
+            other_proj_scope,
+            0,
+            &other_preset_doc,
+            Timestamp::from_unix_millis(4_900),
+        )
+        .unwrap();
+
     // Apply custom preset to a workspace policy and save document.
     let ws_scope = SupervisorScope::Workspace(WorkspaceId::new());
     let doc = SupervisorPolicyDocument {
@@ -190,11 +215,16 @@ fn supervisor_presets_seed_once_enforce_concurrency_and_block_builtin_or_applied
     assert_eq!(stored_policy.applied_preset_id, Some(custom_id));
     assert_eq!(stored_policy.overrides.afk.enabled, Some(true));
 
-    // Deleting a preset while applied is rejected with Conflict.
+    // Deleting a preset while applied is rejected with Conflict naming the scope.
     let in_use_err = reopened.delete_supervisor_preset(custom_id).unwrap_err();
     assert_eq!(in_use_err.code, ErrorCode::Conflict);
+    assert!(
+        in_use_err.message.contains(&ws_scope.to_string()),
+        "conflict message should name applied scope: {}",
+        in_use_err.message
+    );
 
-    // Detach and verify delete succeeds cleanly.
+    // Detach and verify delete succeeds cleanly even while other policies remain.
     let detached_doc = SupervisorPolicyDocument {
         policy: custom_bundle.clone(),
         applied_preset_id: None,

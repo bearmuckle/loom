@@ -1634,8 +1634,13 @@ fn supervisor_model_tries_configured_fallbacks_before_rules_fallback() {
     else {
         panic!("expected ChatReply");
     };
-    assert!(!used_fallback);
-    assert!(fallback_reason.is_none());
+    assert!(used_fallback);
+    assert!(
+        fallback_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("sup-primary")),
+        "fallback_reason should mention failed primary: {fallback_reason:?}"
+    );
     assert_eq!(
         model_id.as_deref().map(format_preference_model_id),
         Some("sup-fallback/fallback-model".to_owned())
@@ -1683,8 +1688,13 @@ fn supervisor_model_tries_configured_fallbacks_before_rules_fallback() {
     else {
         panic!("expected ChatReply");
     };
-    assert!(!used_fallback);
-    assert!(fallback_reason.is_none());
+    assert!(used_fallback);
+    assert!(
+        fallback_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("sup-primary") && reason.contains("sup-fallback")),
+        "fallback_reason should summarize failed earlier candidates: {fallback_reason:?}"
+    );
     assert_eq!(
         model_id.as_deref().map(format_preference_model_id),
         Some("sup-default/default-model".to_owned())
@@ -1741,4 +1751,184 @@ fn supervisor_model_tries_configured_fallbacks_before_rules_fallback() {
         "fallback_reason should summarize all failed candidates: {reason}"
     );
     assert!(reply.contains("Rules-only status for"));
+}
+
+#[test]
+fn supervisor_model_hung_primary_does_not_starve_fallback_and_all_timeouts_fall_back_to_rules() {
+    use loom_protocol::format_preference_model_id;
+
+    // 1) Pure per-attempt timeout invariants: strictly less than remaining budget
+    //    whenever later candidates exist, and full remaining budget on the last candidate.
+    let budget = Duration::from_secs(30);
+    assert!(crate::supervisor_model::per_attempt_timeout(budget, 2) < budget);
+    assert!(crate::supervisor_model::per_attempt_timeout(budget, 3) < budget);
+    assert_eq!(
+        crate::supervisor_model::per_attempt_timeout(budget, 1),
+        budget
+    );
+
+    let primary_ep = std::sync::Mutex::new(ScriptedOpenAiEndpoint::start());
+    let fallback_ep = std::sync::Mutex::new(ScriptedOpenAiEndpoint::start());
+
+    let providers = ProviderRegistry::new();
+    {
+        let p = primary_ep.lock().unwrap();
+        register_scripted_provider(
+            &providers,
+            "hung-primary",
+            &p.endpoint,
+            "primary-model",
+            "Hung Primary",
+        );
+        let f = fallback_ep.lock().unwrap();
+        register_scripted_provider(
+            &providers,
+            "fast-fallback",
+            &f.endpoint,
+            "fallback-model",
+            "Fast Fallback",
+        );
+    }
+
+    let backend = InProcessBackend::with_provider_registry(providers);
+    backend
+        .supervisor
+        .set_model_timeout(Duration::from_millis(400));
+    let conn = backend.connect();
+    negotiate(&conn);
+    let (ws_id, _) = create_workspace_and_session(&conn, "hung-primary-fallback");
+    let scope = SupervisorScope::Workspace(ws_id);
+
+    let mut policy = SupervisorPolicy {
+        instructions: "Answer concisely.".to_owned(),
+        ..Default::default()
+    };
+    policy
+        .set_model_preference(
+            SUPERVISOR_MODEL_PREFERENCE_KIND,
+            ModelPreference {
+                model: "hung-primary/primary-model".to_owned(),
+                thinking: None,
+                fallbacks: vec!["fast-fallback/fallback-model".to_owned()],
+            },
+        )
+        .unwrap();
+    sup(
+        &conn,
+        SupervisorRequest::SetPolicy {
+            scope,
+            expected_version: 0,
+            policy,
+        },
+    )
+    .unwrap();
+
+    // 2) Hung primary exceeds its per-attempt timeout -> cut off in time for working fallback.
+    let (res1, elapsed1) = std::thread::scope(|s| {
+        let primary_worker = s.spawn(|| {
+            let ep = primary_ep.lock().unwrap();
+            let req = ep.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            // Hold the connection open past the primary's per-attempt timeout (~200ms).
+            thread::sleep(Duration::from_millis(320));
+            let _ = req;
+        });
+        let fallback_worker = s.spawn(|| {
+            let ep = fallback_ep.lock().unwrap();
+            let req = ep.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(req.request["model"], "fallback-model");
+            ep.respond_with_text(req, "Fallback rescued hung primary.");
+        });
+        let start = std::time::Instant::now();
+        let res = sup(
+            &conn,
+            SupervisorRequest::Chat {
+                scope,
+                message: "Primary will hang".to_owned(),
+            },
+        )
+        .unwrap();
+        let elapsed = start.elapsed();
+        primary_worker.join().unwrap();
+        fallback_worker.join().unwrap();
+        (res, elapsed)
+    });
+    let SupervisorResponse::ChatReply {
+        reply,
+        model_id,
+        used_fallback,
+        fallback_reason,
+        ..
+    } = res1
+    else {
+        panic!("expected ChatReply");
+    };
+    assert!(used_fallback, "fallback model must set used_fallback=true");
+    assert_eq!(
+        model_id.as_deref().map(format_preference_model_id),
+        Some("fast-fallback/fallback-model".to_owned())
+    );
+    assert_eq!(reply, "Fallback rescued hung primary.");
+    assert!(
+        fallback_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("hung-primary") && reason.contains("timed out")),
+        "fallback_reason should report primary timeout: {fallback_reason:?}"
+    );
+    assert!(
+        elapsed1 < Duration::from_secs(2),
+        "fallback call should complete promptly within overall budget, took {elapsed1:?}"
+    );
+
+    // 3) All candidates hang/time out -> bounded by overall budget and falls back to rules.
+    let (res2, elapsed2) = std::thread::scope(|s| {
+        let primary_worker = s.spawn(|| {
+            let ep = primary_ep.lock().unwrap();
+            let req = ep.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            thread::sleep(Duration::from_millis(320));
+            let _ = req;
+        });
+        let fallback_worker = s.spawn(|| {
+            let ep = fallback_ep.lock().unwrap();
+            let req = ep.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            thread::sleep(Duration::from_millis(320));
+            let _ = req;
+        });
+        let start = std::time::Instant::now();
+        let res = sup(
+            &conn,
+            SupervisorRequest::Chat {
+                scope,
+                message: "All candidates will hang".to_owned(),
+            },
+        )
+        .unwrap();
+        let elapsed = start.elapsed();
+        primary_worker.join().unwrap();
+        fallback_worker.join().unwrap();
+        (res, elapsed)
+    });
+    let SupervisorResponse::ChatReply {
+        reply,
+        model_id,
+        used_fallback,
+        fallback_reason,
+        ..
+    } = res2
+    else {
+        panic!("expected ChatReply");
+    };
+    assert!(used_fallback);
+    assert!(model_id.is_none());
+    let reason = fallback_reason.expect("fallback_reason should report timeouts");
+    assert!(
+        reason.contains("hung-primary")
+            && reason.contains("fast-fallback")
+            && reason.contains("timed out"),
+        "fallback_reason should include both timed-out candidates: {reason}"
+    );
+    assert!(reply.contains("Rules-only status for"));
+    assert!(
+        elapsed2 < Duration::from_secs(2),
+        "all-timeout call must remain bounded by overall budget, took {elapsed2:?}"
+    );
 }

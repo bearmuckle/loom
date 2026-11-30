@@ -1076,40 +1076,18 @@ impl LoomView {
             cx.notify();
             return;
         };
-        if !self.models.iter().any(|live| live == &fallback_model) {
-            self.supervisor.model_pref_error = Some(format!(
-                "Fallback model '{}' is not in the worker's live model catalog.",
-                format_preference_model_id(fallback_model.as_str())
-            ));
-            cx.notify();
-            return;
-        }
         let inputs = self.supervisor_inputs(surface);
-        if inputs.model_pref_selected_model.as_ref() == Some(&fallback_model) {
-            self.supervisor.model_pref_error = Some(format!(
-                "Fallback model '{}' duplicates the preferred model.",
-                format_preference_model_id(fallback_model.as_str())
-            ));
-            cx.notify();
-            return;
-        }
-        if inputs
-            .model_pref_fallbacks
-            .iter()
-            .any(|existing| existing == &fallback_model)
-        {
-            self.supervisor.model_pref_error = Some(format!(
-                "Fallback model '{}' is already in the fallback list.",
-                format_preference_model_id(fallback_model.as_str())
-            ));
-            cx.notify();
-            return;
-        }
-        if inputs.model_pref_fallbacks.len() >= MAX_MODEL_PREFERENCE_FALLBACKS {
-            self.supervisor.model_pref_error = Some(format!(
-                "Model preferences may contain at most {MAX_MODEL_PREFERENCE_FALLBACKS} fallback \
-                 models."
-            ));
+        let preferred_canonical = inputs.model_pref_selected_model.as_ref().map(|selected| {
+            loom_protocol::normalize_preference_model_id(selected.as_str())
+                .unwrap_or_else(|_| selected.as_str().to_owned())
+        });
+        if let Err(error) = validate_staged_model_fallback(
+            &self.models,
+            &fallback_model,
+            preferred_canonical.as_deref(),
+            &inputs.model_pref_fallbacks,
+        ) {
+            self.supervisor.model_pref_error = Some(error);
             cx.notify();
             return;
         }
@@ -1193,53 +1171,25 @@ impl LoomView {
             cx.notify();
             return;
         }
-        let mut candidate_fallbacks = self.supervisor_inputs(surface).model_pref_fallbacks.clone();
-        if let Some(pending_fallback) = self
-            .supervisor_inputs(surface)
-            .model_pref_selected_fallback
-            .clone()
-        {
-            candidate_fallbacks.push(pending_fallback);
-        }
-        let mut fallbacks: Vec<String> = Vec::with_capacity(candidate_fallbacks.len());
-        for fallback_model in candidate_fallbacks {
-            if !self.models.iter().any(|live| live == &fallback_model) {
-                self.supervisor.model_pref_error = Some(format!(
-                    "Fallback model '{}' is not in the worker's live model catalog.",
-                    format_preference_model_id(fallback_model.as_str())
-                ));
-                cx.notify();
-                return;
+        let preferred_canonical =
+            loom_protocol::normalize_preference_model_id(selected_model.as_str())
+                .unwrap_or_else(|_| selected_model.as_str().to_owned());
+        let fallbacks = {
+            let inputs = self.supervisor_inputs(surface);
+            match validate_model_pref_fallbacks(
+                &self.models,
+                &preferred_canonical,
+                &inputs.model_pref_fallbacks,
+                inputs.model_pref_selected_fallback.as_ref(),
+            ) {
+                Ok(fallbacks) => fallbacks,
+                Err(error) => {
+                    self.supervisor.model_pref_error = Some(error);
+                    cx.notify();
+                    return;
+                }
             }
-            if fallback_model == selected_model {
-                self.supervisor.model_pref_error = Some(format!(
-                    "Fallback model '{}' duplicates the preferred model.",
-                    format_preference_model_id(fallback_model.as_str())
-                ));
-                cx.notify();
-                return;
-            }
-            if fallbacks
-                .iter()
-                .any(|existing| existing == fallback_model.as_str())
-            {
-                self.supervisor.model_pref_error = Some(format!(
-                    "Fallback model '{}' is already in the fallback list.",
-                    format_preference_model_id(fallback_model.as_str())
-                ));
-                cx.notify();
-                return;
-            }
-            if fallbacks.len() >= MAX_MODEL_PREFERENCE_FALLBACKS {
-                self.supervisor.model_pref_error = Some(format!(
-                    "Model preferences may contain at most {MAX_MODEL_PREFERENCE_FALLBACKS} \
-                     fallback models."
-                ));
-                cx.notify();
-                return;
-            }
-            fallbacks.push(fallback_model.as_str().to_owned());
-        }
+        };
         if !self.supervisor.policy.model_preferences.contains_key(&kind)
             && self.supervisor.policy.model_preferences.len() >= MAX_MODEL_PREFERENCE_KINDS
         {
@@ -1884,15 +1834,25 @@ impl LoomView {
             input.update(cx, |state, cx| state.set_value(value, window, cx));
         }
 
+        let pending_clear_tool = self.supervisor_inputs(surface).pending_clear_preset_tool;
+        if pending_clear_tool {
+            self.supervisor_inputs_mut(surface)
+                .pending_clear_preset_tool = false;
+        }
         if self.supervisor_inputs(surface).preset_extra_tool.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("Tool name…"));
             self.supervisor_inputs_mut(surface).preset_extra_tool = Some(input);
-        } else if needs_sync
+        } else if (needs_sync || pending_clear_tool)
             && let Some(input) = self.supervisor_inputs(surface).preset_extra_tool.clone()
         {
             input.update(cx, |state, cx| state.set_value("", window, cx));
         }
 
+        let pending_clear_command = self.supervisor_inputs(surface).pending_clear_preset_command;
+        if pending_clear_command {
+            self.supervisor_inputs_mut(surface)
+                .pending_clear_preset_command = false;
+        }
         if self
             .supervisor_inputs(surface)
             .preset_extra_command
@@ -1900,17 +1860,24 @@ impl LoomView {
         {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("Command name…"));
             self.supervisor_inputs_mut(surface).preset_extra_command = Some(input);
-        } else if needs_sync
+        } else if (needs_sync || pending_clear_command)
             && let Some(input) = self.supervisor_inputs(surface).preset_extra_command.clone()
         {
             input.update(cx, |state, cx| state.set_value("", window, cx));
         }
 
+        let pending_clear_model_pref = self
+            .supervisor_inputs(surface)
+            .pending_clear_preset_model_pref;
+        if pending_clear_model_pref {
+            self.supervisor_inputs_mut(surface)
+                .pending_clear_preset_model_pref = false;
+        }
         if self.supervisor_inputs(surface).preset_model_kind.is_none() {
             let input =
                 cx.new(|cx| InputState::new(window, cx).placeholder("Kind (e.g. supervisor)"));
             self.supervisor_inputs_mut(surface).preset_model_kind = Some(input);
-        } else if needs_sync
+        } else if (needs_sync || pending_clear_model_pref)
             && let Some(input) = self.supervisor_inputs(surface).preset_model_kind.clone()
         {
             input.update(cx, |state, cx| state.set_value("", window, cx));
@@ -1919,7 +1886,7 @@ impl LoomView {
         if self.supervisor_inputs(surface).preset_model_id.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("provider/model"));
             self.supervisor_inputs_mut(surface).preset_model_id = Some(input);
-        } else if needs_sync
+        } else if (needs_sync || pending_clear_model_pref)
             && let Some(input) = self.supervisor_inputs(surface).preset_model_id.clone()
         {
             input.update(cx, |state, cx| state.set_value("", window, cx));
@@ -1928,7 +1895,94 @@ impl LoomView {
         if needs_sync {
             let inputs = self.supervisor_inputs_mut(surface);
             inputs.preset_model_thinking = None;
+            inputs.preset_model_fallbacks.clear();
+            inputs.preset_model_selected_fallback = None;
+            inputs.pending_reset_preset_fallback_select = true;
             inputs.synced_preset_editor_rev = Some(rev);
+        }
+
+        let active_node = self
+            .session_node_ids
+            .get(&self.active_session.id)
+            .map(String::as_str)
+            .unwrap_or(&self.default_backend_node_id);
+        let provider_names = self.node_model_provider_names.get(active_node).cloned();
+        let model_choices = model_choice_labels(&self.models, provider_names.as_ref());
+        let mut fallback_items = Vec::with_capacity(model_choices.len() + 1);
+        fallback_items.push("No fallback".to_owned());
+        fallback_items.extend(model_choices.keys().cloned());
+
+        let pending_reset_fallback_select = self
+            .supervisor_inputs(surface)
+            .pending_reset_preset_fallback_select;
+        if pending_reset_fallback_select {
+            self.supervisor_inputs_mut(surface)
+                .pending_reset_preset_fallback_select = false;
+        }
+        let fallback_items_changed =
+            self.supervisor_inputs(surface).preset_model_fallback_items != fallback_items;
+        let selected_fallback_label = self
+            .supervisor_inputs(surface)
+            .preset_model_selected_fallback
+            .as_ref()
+            .map(|model| model_choice_label(model, provider_names.as_ref()))
+            .unwrap_or_else(|| "No fallback".to_owned());
+
+        if let Some(select) = self
+            .supervisor_inputs(surface)
+            .preset_model_fallback_select
+            .clone()
+        {
+            if fallback_items_changed
+                || needs_sync
+                || pending_clear_model_pref
+                || pending_reset_fallback_select
+            {
+                select.update(cx, |state, cx| {
+                    state.set_items(SearchableVec::new(fallback_items.clone()), window, cx);
+                    state.set_selected_value(&selected_fallback_label, window, cx);
+                });
+            }
+        } else {
+            let selected_index = fallback_items
+                .iter()
+                .position(|item| item == &selected_fallback_label)
+                .map(|row| IndexPath::default().row(row));
+            let select = cx.new(|cx| {
+                SelectState::new(
+                    SearchableVec::new(fallback_items.clone()),
+                    selected_index,
+                    window,
+                    cx,
+                )
+                .searchable(true)
+            });
+            self.input_subscriptions.push(cx.subscribe(
+                &select,
+                move |view, _, event: &SelectEvent<SearchableVec<String>>, cx| {
+                    if let SelectEvent::Confirm(Some(label)) = event {
+                        let chosen = if label == "No fallback" {
+                            None
+                        } else {
+                            view.supervisor_inputs(surface)
+                                .preset_model_fallback_choices
+                                .get(label)
+                                .cloned()
+                        };
+                        view.supervisor_inputs_mut(surface)
+                            .preset_model_selected_fallback = chosen;
+                        view.supervisor.preset_error = None;
+                        cx.notify();
+                    }
+                },
+            ));
+            self.supervisor_inputs_mut(surface)
+                .preset_model_fallback_select = Some(select);
+        }
+        {
+            let inputs = self.supervisor_inputs_mut(surface);
+            inputs.preset_model_fallback_choices = model_choices;
+            inputs.preset_model_fallback_items = fallback_items;
         }
     }
 
@@ -2085,6 +2139,8 @@ impl LoomView {
                 draft.bundle.afk.extra_read_only_tools.push(trimmed);
             }
             self.supervisor.preset_error = None;
+            self.supervisor_inputs_mut(surface)
+                .pending_clear_preset_tool = true;
         }
         cx.notify();
     }
@@ -2129,6 +2185,8 @@ impl LoomView {
                 draft.bundle.afk.extra_read_only_commands.push(trimmed);
             }
             self.supervisor.preset_error = None;
+            self.supervisor_inputs_mut(surface)
+                .pending_clear_preset_command = true;
         }
         cx.notify();
     }
@@ -2156,6 +2214,68 @@ impl LoomView {
         let next = next_thinking_level(self.supervisor_inputs(surface).preset_model_thinking);
         self.supervisor_inputs_mut(surface).preset_model_thinking = next;
         cx.notify();
+    }
+
+    /// Stages the selected live fallback model in the preset editor's model
+    /// preference form, reusing the same catalog/duplicate/cap validation as
+    /// policy model preferences.
+    pub(crate) fn add_preset_editor_model_pref_fallback(
+        &mut self,
+        surface: SupervisorSettingsSurface,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(fallback_model) = self
+            .supervisor_inputs(surface)
+            .preset_model_selected_fallback
+            .clone()
+        else {
+            self.supervisor.preset_error =
+                Some("Select a fallback model from the live model list to add.".to_owned());
+            cx.notify();
+            return;
+        };
+        let raw_preferred = self
+            .supervisor_inputs(surface)
+            .preset_model_id
+            .as_ref()
+            .map(|input| input.read(cx).value().trim().to_owned())
+            .unwrap_or_default();
+        let preferred_canonical = (!raw_preferred.is_empty()).then(|| {
+            loom_protocol::normalize_preference_model_id(&raw_preferred)
+                .unwrap_or_else(|_| raw_preferred.clone())
+        });
+        let inputs = self.supervisor_inputs(surface);
+        if let Err(error) = validate_staged_model_fallback(
+            &self.models,
+            &fallback_model,
+            preferred_canonical.as_deref(),
+            &inputs.preset_model_fallbacks,
+        ) {
+            self.supervisor.preset_error = Some(error);
+            cx.notify();
+            return;
+        }
+        let inputs = self.supervisor_inputs_mut(surface);
+        inputs.preset_model_fallbacks.push(fallback_model);
+        inputs.preset_model_selected_fallback = None;
+        inputs.pending_reset_preset_fallback_select = true;
+        self.supervisor.preset_error = None;
+        cx.notify();
+    }
+
+    /// Removes one staged fallback model by index from the preset editor form.
+    pub(crate) fn remove_preset_editor_model_pref_fallback(
+        &mut self,
+        surface: SupervisorSettingsSurface,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let inputs = self.supervisor_inputs_mut(surface);
+        if index < inputs.preset_model_fallbacks.len() {
+            inputs.preset_model_fallbacks.remove(index);
+            self.supervisor.preset_error = None;
+            cx.notify();
+        }
     }
 
     pub(crate) fn add_preset_editor_model_pref(
@@ -2189,20 +2309,56 @@ impl LoomView {
             cx.notify();
             return;
         }
+        let normalized_model = match loom_protocol::normalize_preference_model_id(&raw_model) {
+            Ok(normalized) => normalized,
+            Err(error) => {
+                self.supervisor.preset_error = Some(error.message);
+                cx.notify();
+                return;
+            }
+        };
+        let fallbacks = {
+            let inputs = self.supervisor_inputs(surface);
+            match validate_model_pref_fallbacks(
+                &self.models,
+                &normalized_model,
+                &inputs.preset_model_fallbacks,
+                inputs.preset_model_selected_fallback.as_ref(),
+            ) {
+                Ok(fallbacks) => fallbacks,
+                Err(error) => {
+                    self.supervisor.preset_error = Some(error);
+                    cx.notify();
+                    return;
+                }
+            }
+        };
         let thinking = self.supervisor_inputs(surface).preset_model_thinking;
-        if let Some(draft) = self.supervisor.preset_editor.as_mut() {
+        let succeeded = if let Some(draft) = self.supervisor.preset_editor.as_mut() {
             if let Err(error) = draft.bundle.set_model_preference(
                 &kind,
                 ModelPreference {
-                    model: raw_model,
+                    model: normalized_model,
                     thinking,
-                    fallbacks: Vec::new(),
+                    fallbacks,
                 },
             ) {
                 self.supervisor.preset_error = Some(error.message);
+                false
             } else {
                 self.supervisor.preset_error = None;
+                true
             }
+        } else {
+            false
+        };
+        if succeeded {
+            let inputs = self.supervisor_inputs_mut(surface);
+            inputs.preset_model_thinking = None;
+            inputs.preset_model_fallbacks.clear();
+            inputs.preset_model_selected_fallback = None;
+            inputs.pending_clear_preset_model_pref = true;
+            inputs.pending_reset_preset_fallback_select = true;
         }
         cx.notify();
     }
@@ -2518,6 +2674,101 @@ impl LoomView {
         );
         cx.notify();
     }
+
+    pub(crate) fn supervisor_simplest_uses_model_path(&self, policy: &SupervisorPolicy) -> bool {
+        !policy.instructions.trim().is_empty()
+            || policy
+                .model_preferences
+                .contains_key(loom_protocol::SUPERVISOR_MODEL_PREFERENCE_KIND)
+            || policy.model_preferences.contains_key("default")
+            || self.models.iter().any(is_live_supervisor_model)
+    }
+
+    pub(crate) fn supervisor_question_strategy_label(
+        &self,
+        policy: &SupervisorPolicy,
+    ) -> &'static str {
+        match policy.afk.question_strategy {
+            loom_protocol::QuestionStrategy::Escalate => "Escalate",
+            loom_protocol::QuestionStrategy::Simplest => {
+                if self.supervisor_simplest_uses_model_path(policy) {
+                    "Simplest (model, rules floor)"
+                } else {
+                    "Simplest (rules-only)"
+                }
+            }
+        }
+    }
+}
+
+fn validate_staged_model_fallback(
+    live_models: &[ModelId],
+    fallback_model: &ModelId,
+    preferred_canonical: Option<&str>,
+    existing_fallbacks: &[ModelId],
+) -> std::result::Result<(), String> {
+    if !live_models.iter().any(|live| live == fallback_model) {
+        return Err(format!(
+            "Fallback model '{}' is not in the worker's live model catalog.",
+            format_preference_model_id(fallback_model.as_str())
+        ));
+    }
+    let fallback_canonical = loom_protocol::normalize_preference_model_id(fallback_model.as_str())
+        .unwrap_or_else(|_| fallback_model.as_str().to_owned());
+    if preferred_canonical == Some(fallback_canonical.as_str()) {
+        return Err(format!(
+            "Fallback model '{}' duplicates the preferred model.",
+            format_preference_model_id(fallback_model.as_str())
+        ));
+    }
+    if existing_fallbacks.iter().any(|existing| {
+        existing == fallback_model
+            || loom_protocol::normalize_preference_model_id(existing.as_str())
+                .ok()
+                .as_deref()
+                == Some(fallback_canonical.as_str())
+    }) {
+        return Err(format!(
+            "Fallback model '{}' is already in the fallback list.",
+            format_preference_model_id(fallback_model.as_str())
+        ));
+    }
+    if existing_fallbacks.len() >= MAX_MODEL_PREFERENCE_FALLBACKS {
+        return Err(format!(
+            "Model preferences may contain at most {MAX_MODEL_PREFERENCE_FALLBACKS} fallback \
+             models."
+        ));
+    }
+    Ok(())
+}
+
+fn validate_model_pref_fallbacks(
+    live_models: &[ModelId],
+    preferred_canonical: &str,
+    staged_fallbacks: &[ModelId],
+    pending_fallback: Option<&ModelId>,
+) -> std::result::Result<Vec<String>, String> {
+    let total = staged_fallbacks.len() + usize::from(pending_fallback.is_some());
+    let mut accepted_models: Vec<ModelId> = Vec::with_capacity(total);
+    let mut fallbacks: Vec<String> = Vec::with_capacity(total);
+    for fallback_model in staged_fallbacks.iter().chain(pending_fallback) {
+        validate_staged_model_fallback(
+            live_models,
+            fallback_model,
+            Some(preferred_canonical),
+            &accepted_models,
+        )?;
+        accepted_models.push(fallback_model.clone());
+        fallbacks.push(fallback_model.as_str().to_owned());
+    }
+    Ok(fallbacks)
+}
+
+fn is_live_supervisor_model(model: &ModelId) -> bool {
+    let display = format_preference_model_id(model.as_str());
+    display != "deterministic/demo"
+        && !display.starts_with("deterministic/")
+        && !display.starts_with("decider/")
 }
 
 fn next_thinking_level(current: Option<ThinkingLevel>) -> Option<ThinkingLevel> {
