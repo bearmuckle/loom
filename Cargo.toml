@@ -36,7 +36,7 @@ debug = "line-tables-only"
 [workspace.package]
 edition = "2024"
 license = "GPL-3.0-only"
-rust-version = "1.99"
+rust-version = "1.100"
 version = "0.1.0"
 
 [workspace.dependencies]
@@ -72,9 +72,10 @@ subtle = "2.6.1"
 tiktoken-rs = "0.12.0"
 # `gpui-kit`'s defaults include the X11 backend on Linux. Loom's native client
 # is Wayland-only, so the defaults are switched off and the features it does
-# need are named explicitly: the X11 crates are then never resolved, compiled,
-# linked, or packaged as runtime library dependencies.
-gpui-kit = { version = "0.11.0", default-features = false, features = ["component", "assets"] }
+# need, including the `gpui-pre` backend, are named explicitly: the X11 crates
+# are then never resolved, compiled, linked, or packaged as runtime library
+# dependencies.
+gpui-kit = { version = "0.12.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 open = "5.4.4"
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
 uuid = { version = "1.26.1", features = ["serde", "v4", "v7"] }

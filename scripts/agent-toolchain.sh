@@ -70,7 +70,7 @@ if ! toolchain_bin="$(find_toolchain_bin)"; then
         cat >&2 <<'END'
 No Rust toolchain found on this node.
 
-Run this script with --install to install one with rustup, or install Rust 1.99
+Run this script with --install to install one with rustup, or install Rust 1.100
 or newer yourself and run it again. Without a toolchain, none of the Rust
 checks in AGENTS.md can run.
 END
@@ -82,7 +82,7 @@ END
     fi
     echo "installing Rust with rustup into ${CARGO_HOME:-$HOME/.cargo}"
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
-        sh -s -- -y --profile default --default-toolchain 1.99
+        sh -s -- -y --profile default --default-toolchain 1.100
     if ! toolchain_bin="$(find_toolchain_bin)"; then
         echo "rustup finished but no cargo appeared; check ${CARGO_HOME:-$HOME/.cargo}" >&2
         exit 1

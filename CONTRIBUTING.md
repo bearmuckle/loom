@@ -15,7 +15,7 @@ develops.
 
 ## Development
 
-Install Rust 1.99 or newer and the native system dependencies listed in the
+Install Rust 1.100 or newer and the native system dependencies listed in the
 [CI workflow](.github/workflows/ci.yml). Use the locked workspace checks for local
 verification:
 
@@ -32,7 +32,7 @@ A worker node often has Rust installed below `$CARGO_HOME/bin` or
 the toolchain is present. `./scripts/agent-toolchain.sh` finds it, links the
 rustup proxies into a directory that is already on `PATH`, and reports the
 version, the default toolchain, and the components and targets it needs.
-`./scripts/agent-toolchain.sh --install` installs Rust 1.99 with rustfmt and
+`./scripts/agent-toolchain.sh --install` installs Rust 1.100 with rustfmt and
 clippy first when the node has none. The script is idempotent, so it is safe to
 run on every node and after any toolchain change.
 

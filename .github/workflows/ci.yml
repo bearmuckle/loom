@@ -130,9 +130,9 @@ jobs:
             libxkbcommon-dev
       # Pinned to the `rust-version` declared in the workspace manifest, so the
       # claim is checked instead of being assumed to hold on stable. The SHA is
-      # the head of the action's `1.99.0` branch, which is the branch that
+      # the head of the action's `1.100.0` branch, which is the branch that
       # installs exactly that toolchain.
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # 1.99.0
+      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Check the declared minimum supported Rust version
