@@ -1,9 +1,12 @@
 use super::*;
 
-/// Whether `provider` is the Claude Code harness, the only one whose tools
-/// carry a permission decision back to the CLI.
+/// Whether `provider` is an agent harness, Claude Code or Antigravity, whose
+/// tool calls carry a permission decision back to the CLI.
 pub(crate) fn carries_claude_code_permissions(provider: &dyn ModelProvider) -> bool {
-    provider.descriptor().provider.as_str() == loom_model::CLAUDE_CODE_PROVIDER_ID
+    matches!(
+        provider.descriptor().provider.as_str(),
+        loom_model::CLAUDE_CODE_PROVIDER_ID | loom_model::ANTIGRAVITY_PROVIDER_ID
+    )
 }
 
 /// Tells `provider` where the run works and where its build output belongs.

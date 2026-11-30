@@ -94,7 +94,7 @@ const ANCHOR_LEN: usize = 3;
 /// most recent user and tool messages are kept verbatim, so the place is the
 /// last few of those the process read, and how far past the last one it got.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Anchor {
+pub(crate) struct Anchor {
     marks: Vec<u64>,
     offset: usize,
 }

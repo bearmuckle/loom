@@ -1,15 +1,11 @@
 use std::{ffi::OsString, fs};
 
-use loom_core::{
-    ANTIGRAVITY_AUTH_GEMINI_API_KEY, ANTIGRAVITY_AUTH_OAUTH_PERSONAL, ANTIGRAVITY_HARNESS_ID,
-    ErrorCode,
-};
+use loom_core::{ANTIGRAVITY_AUTH_GEMINI_API_KEY, ANTIGRAVITY_AUTH_OAUTH_PERSONAL, ErrorCode};
 use serde_json::json;
 
 use super::{
-    AcpAuthMethod, AcpEvent, AcpPermissionOption, AcpPermissionRequest, AntigravityRunContext,
-    LOOM_ACP_CLIENT_NAME, LOOM_ACP_CLIENT_VERSION, antigravity_notices,
-    check_interactive_only_with_env, client, discover_antigravity_command, redact_acp_text,
+    AcpAuthMethod, AcpEvent, AcpPermissionOption, AcpPermissionRequest, LOOM_ACP_CLIENT_NAME,
+    LOOM_ACP_CLIENT_VERSION, client, discover_antigravity_command, redact_acp_text,
     validate_auth_method,
 };
 
@@ -114,62 +110,6 @@ fn auth_method_validation_defaults_to_oauth_personal_and_rejects_unadvertised() 
     assert_eq!(err.code, ErrorCode::ProviderAuthentication);
     assert!(err.message.contains("oauth-business"));
     assert!(err.message.contains("gemini-api-key"));
-}
-
-#[test]
-fn interactive_only_guard_refuses_headless_auto_approve_delegated_and_ci() {
-    let interactive_ok = AntigravityRunContext {
-        interactive: true,
-        auto_approve_actions: false,
-        delegated_or_scheduled: false,
-    };
-    assert!(
-        check_interactive_only_with_env(ANTIGRAVITY_HARNESS_ID, interactive_ok, |_| None).is_ok()
-    );
-
-    let headless = AntigravityRunContext {
-        interactive: false,
-        ..interactive_ok
-    };
-    let err =
-        check_interactive_only_with_env(ANTIGRAVITY_HARNESS_ID, headless, |_| None).unwrap_err();
-    assert_eq!(err.code, ErrorCode::InvalidRequest);
-    assert!(err.message.contains("interactive-only"));
-
-    let auto_approve = AntigravityRunContext {
-        auto_approve_actions: true,
-        ..interactive_ok
-    };
-    let err = check_interactive_only_with_env(ANTIGRAVITY_HARNESS_ID, auto_approve, |_| None)
-        .unwrap_err();
-    assert_eq!(err.code, ErrorCode::InvalidRequest);
-    assert!(err.message.contains("auto-approve"));
-
-    let delegated = AntigravityRunContext {
-        delegated_or_scheduled: true,
-        ..interactive_ok
-    };
-    let err =
-        check_interactive_only_with_env(ANTIGRAVITY_HARNESS_ID, delegated, |_| None).unwrap_err();
-    assert_eq!(err.code, ErrorCode::InvalidRequest);
-
-    for env_key in ["CI", "LOOM_UNATTENDED", "LOOM_HEADLESS", "LOOM_SCHEDULED"] {
-        let err = check_interactive_only_with_env(ANTIGRAVITY_HARNESS_ID, interactive_ok, |k| {
-            (k == env_key).then(|| "true".to_owned())
-        })
-        .unwrap_err();
-        assert_eq!(err.code, ErrorCode::InvalidRequest, "env {env_key}");
-        assert!(err.message.contains(env_key), "env {env_key}");
-    }
-}
-
-#[test]
-fn policy_notices_include_terms_interactions_and_unregistered_client() {
-    let joined = antigravity_notices().join("\n").to_ascii_lowercase();
-    assert!(joined.contains("terms"));
-    assert!(joined.contains("interactions"));
-    assert!(joined.contains("not a google-registered acp client"));
-    assert!(joined.contains("interactive-only"));
 }
 
 #[test]

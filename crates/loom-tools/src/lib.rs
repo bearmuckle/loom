@@ -81,6 +81,10 @@ fn claude_code_action_kind(tool: &str) -> ActionKind {
         "Read" | "Glob" | "Grep" | "LS" | "NotebookRead" | "TodoWrite" => ActionKind::Read,
         "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => ActionKind::Write,
         "WebFetch" | "WebSearch" => ActionKind::Network,
+        // The tool kinds an ACP harness such as Antigravity names.
+        "read" | "search" | "think" => ActionKind::Read,
+        "edit" | "delete" | "move" => ActionKind::Write,
+        "fetch" => ActionKind::Network,
         _ => ActionKind::Command,
     }
 }

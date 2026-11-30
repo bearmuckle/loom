@@ -1,0 +1,143 @@
+//! `agy acp` processes kept running between turns, keyed by the session they
+//! work for, as Claude Code's are. A process left alone too long is ended; the
+//! provider then starts a new one and loads the conversation when it can.
+
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+use loom_harness::acp::{AcpClient, AcpNext};
+use loom_model::ModelMessage;
+
+use crate::claude_code::live::Anchor;
+
+/// How long an idle process is kept.
+const IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// How long a process that waits for an approval is kept.
+const PENDING_LIMIT: Duration = Duration::from_secs(4 * 60 * 60);
+/// The most processes kept at once; the least recently used goes first.
+const MAX_KEPT: usize = 16;
+
+/// A permission request `agy` is still waiting to have answered.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Pending {
+    pub request_id: serde_json::Value,
+    pub tool: String,
+    pub input: serde_json::Value,
+    /// The option that allows the call once, when `agy` offered one.
+    pub allow: Option<String>,
+    /// The option that refuses the call, when `agy` offered one.
+    pub reject: Option<String>,
+}
+
+/// One running `agy acp` and what it has seen.
+pub(super) struct Live {
+    pub client: AcpClient,
+    /// What the process was started with; a change needs a new process.
+    pub launch: String,
+    /// `agy`'s id for the conversation the process holds.
+    pub session_id: String,
+    /// Where the process stands in the transcript.
+    pub anchor: Anchor,
+    pub pending: Option<Pending>,
+    /// User messages that arrived while a call waited and still need sending
+    /// once `agy` finishes its turn.
+    pub queued: Vec<String>,
+    used: Instant,
+}
+
+impl Live {
+    pub fn new(client: AcpClient, launch: String, session_id: String) -> Self {
+        Self {
+            client,
+            launch,
+            session_id,
+            anchor: Anchor::default(),
+            pending: None,
+            queued: Vec::new(),
+            used: Instant::now(),
+        }
+    }
+
+    /// How many messages of `messages` this process has read, when it can
+    /// serve that transcript.
+    pub fn fits(&self, launch: &str, messages: &[ModelMessage]) -> Option<usize> {
+        if self.launch != launch {
+            return None;
+        }
+        self.anchor.locate(messages)
+    }
+
+    /// Drops what `agy` said between turns; it stays in its own conversation.
+    pub fn drain(&mut self) {
+        let mut dropped = 0;
+        while let AcpNext::Event(_) = self.client.try_next_event() {
+            dropped += 1;
+        }
+        if dropped > 0 {
+            log::debug!("[antigravity] agy said {dropped} things between turns");
+        }
+    }
+
+    fn expired(&self, now: Instant) -> bool {
+        let limit = if self.pending.is_some() {
+            PENDING_LIMIT
+        } else {
+            IDLE_LIMIT
+        };
+        now.duration_since(self.used) > limit
+    }
+}
+
+fn locked() -> std::sync::MutexGuard<'static, HashMap<PathBuf, Live>> {
+    static POOL: OnceLock<Mutex<HashMap<PathBuf, Live>>> = OnceLock::new();
+    POOL.get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
+/// Takes the process kept for `key`, if one is still running.
+pub(super) fn take(key: &PathBuf) -> Option<Live> {
+    let mut kept = locked().remove(key)?;
+    if kept.client.has_exited() {
+        log::info!("[antigravity] the kept process had exited; starting a new one");
+        return None;
+    }
+    Some(kept)
+}
+
+/// Keeps `kept` for `key`, ending processes that waited too long.
+pub(super) fn put(key: PathBuf, mut kept: Live) {
+    if kept.client.has_exited() {
+        return;
+    }
+    let now = Instant::now();
+    kept.used = now;
+    // Dropping a process ends it, so the ended ones are dropped after the lock
+    // is released.
+    let mut ended = Vec::new();
+    {
+        let mut pool = locked();
+        let expired = pool
+            .iter()
+            .filter(|(_, other)| other.expired(now))
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+        ended.extend(expired.iter().filter_map(|key| pool.remove(key)));
+        ended.extend(pool.insert(key, kept));
+        while pool.len() > MAX_KEPT {
+            let Some(oldest) = pool
+                .iter()
+                .min_by_key(|(_, other)| other.used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            ended.extend(pool.remove(&oldest));
+        }
+    }
+    drop(ended);
+}

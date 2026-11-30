@@ -238,8 +238,6 @@ pub enum AcpNext {
 }
 
 pub use antigravity::{
-    ANTIGRAVITY_COMMAND_ENV, AntigravityRunContext, antigravity_notices, check_interactive_only,
-    check_interactive_only_with_ci_policy, check_interactive_only_with_env,
-    discover_antigravity_command, redact_acp_text, validate_auth_method,
+    ANTIGRAVITY_COMMAND_ENV, discover_antigravity_command, redact_acp_text, validate_auth_method,
 };
 pub use client::{AcpClient, AcpKillHandle};

@@ -195,15 +195,7 @@ impl InProcessConnection {
                 policy,
                 auto_approve_actions,
             }) => {
-                let session = self.backend.sessions()?.get(session_id)?;
-                if session.is_antigravity()
-                    && (auto_approve_actions == Some(true)
-                        || crate::acp_host::policy_allows_unattended_actions(&policy))
-                {
-                    return Err(LoomError::invalid_request(
-                        "Antigravity ACP backend is interactive-only: auto-approve mode is refused.",
-                    ));
-                }
+                self.backend.sessions()?.get(session_id)?;
                 self.backend
                     .session_policies()?
                     .insert(session_id, policy.clone());

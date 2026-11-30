@@ -48,6 +48,10 @@ pub const CLAUDE_CODE_MODELS: [(&str, &str); 4] = [
     ("opus", "Claude Code · Opus"),
     ("fable", "Claude Code · Fable"),
 ];
+/// The provider id of the Antigravity `agy` CLI a worker is told to drive.
+pub const ANTIGRAVITY_PROVIDER_ID: &str = "antigravity";
+/// The model id that leaves the choice of model to `agy`.
+pub const ANTIGRAVITY_DEFAULT_MODEL: &str = "antigravity:default";
 pub const GITHUB_COPILOT_API_ENDPOINT: &str = "https://api.githubcopilot.com";
 /// The one provider entry a Jev decision model uses.
 ///
@@ -280,6 +284,27 @@ impl ProviderConfig {
                     },
                 })
                 .collect(),
+            credential: None,
+            input_cost_micros_per_1k: 0,
+            output_cost_micros_per_1k: 0,
+        }
+    }
+
+    /// The Antigravity `agy` CLI at `binary`, which runs its own tools in the
+    /// session's working directory. Like Claude Code it holds no credential:
+    /// `agy` uses the sign-in of the account that runs the worker. Until
+    /// discovery asks `agy`, the one model leaves the choice to the CLI.
+    pub fn antigravity(binary: impl Into<String>) -> Self {
+        let id = ProviderId::new(ANTIGRAVITY_PROVIDER_ID);
+        Self {
+            id: id.clone(),
+            kind: ProviderKind::Antigravity,
+            display_name: "Antigravity".to_owned(),
+            endpoint: Some(binary.into()),
+            models: vec![antigravity_descriptor(
+                ANTIGRAVITY_DEFAULT_MODEL,
+                "Antigravity (default model)",
+            )],
             credential: None,
             input_cost_micros_per_1k: 0,
             output_cost_micros_per_1k: 0,
@@ -550,6 +575,25 @@ pub fn deterministic_descriptor() -> ModelDescriptor {
             tool_calling: true,
             vision: false,
             json_mode: true,
+        },
+    }
+}
+
+/// An Antigravity model as Loom offers it. `agy` runs its own tools, so Loom
+/// offers it none, and it keeps its own context.
+pub fn antigravity_descriptor(id: &str, display_name: &str) -> ModelDescriptor {
+    ModelDescriptor {
+        id: ModelId::new(id),
+        provider: ProviderId::new(ANTIGRAVITY_PROVIDER_ID),
+        display_name: display_name.to_owned(),
+        context_window: Some(1_000_000),
+        max_input_tokens: None,
+        max_output_tokens: None,
+        capabilities: ModelCapabilities {
+            streaming: true,
+            tool_calling: false,
+            vision: false,
+            json_mode: false,
         },
     }
 }

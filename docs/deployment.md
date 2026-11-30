@@ -393,6 +393,29 @@ Each turn starts a `claude -p` process that continues the conversation with
 `--resume`; a new run on the same session starts one with a labelled recap of
 the earlier messages, because Loom's journal is the record.
 
+### Antigravity
+
+Setting `LOOM_ANTIGRAVITY_BINARY` to the `agy` executable (a name on `PATH` or a
+full path) registers the `antigravity` provider. It works like Claude Code: `agy`
+is an agent that runs its own loop and tools in the session's working directory,
+its text becomes the reply and what it does streams as reasoning, and a tool it
+wants approved ends the turn with a `claude_code_permission` call judged by
+Loom's approval policy. Loom drives `agy acp` over the Agent Client Protocol and
+keeps one process per session between turns, so an approval is answered on the
+running process; after a worker restart the next turn loads the `agy`
+conversation the approval recorded.
+
+`antigravity:default` leaves the model to `agy`. Model discovery
+(`loom-cli providers discover --provider antigravity`) asks `agy` for the models
+the signed-in account offers and lists them as `antigravity:<model>`.
+
+`agy` uses the Google account it is signed in to as the account that runs the
+worker, so usage counts against that plan. Sign in once in a terminal on the
+worker with `agy acp --login`; until then a turn fails and says so. A used-up
+plan fails the turn as a rate limit with `agy`'s message. Whether Google's
+terms allow running a plan through a program like this is the operator's to
+check.
+
 The Jev decision model is a separate entry, `decider`, offered beside the chat
 providers. It is registered keyless, so provider listings show it for setup and
 every Jev surface stays absent until a key resolves. `LOOM_DECIDER_SOURCE`

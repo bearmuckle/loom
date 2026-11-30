@@ -10,9 +10,9 @@ use std::{
 
 use loom_core::{AgentSessionId, ErrorCode, LoomError, Result, Timestamp, ToolCallId};
 pub use loom_model::{
-    CLAUDE_CODE_PROVIDER_ID, CredentialRef, CredentialReference, DECIDER_DISPLAY_NAME,
-    DECIDER_PROVIDER_ID, DEEPSEEK_API_ENDPOINT, DEEPSEEK_DEFAULT_MODEL, DEEPSEEK_MAX_OUTPUT_TOKENS,
-    DEEPSEEK_PROVIDER_ID, DeciderSource, GITHUB_COPILOT_API_ENDPOINT,
+    ANTIGRAVITY_PROVIDER_ID, CLAUDE_CODE_PROVIDER_ID, CredentialRef, CredentialReference,
+    DECIDER_DISPLAY_NAME, DECIDER_PROVIDER_ID, DEEPSEEK_API_ENDPOINT, DEEPSEEK_DEFAULT_MODEL,
+    DEEPSEEK_MAX_OUTPUT_TOKENS, DEEPSEEK_PROVIDER_ID, DeciderSource, GITHUB_COPILOT_API_ENDPOINT,
     GITHUB_COPILOT_CREDENTIAL_REF, GITHUB_COPILOT_DEFAULT_MODEL, GITHUB_COPILOT_PROVIDER_ID,
     GITHUB_REPOSITORY_CREDENTIAL_REF, ModelProvider, OPENAI_API_ENDPOINT,
     OPENAI_COMPATIBLE_CREDENTIAL_REF, OPENAI_COMPATIBLE_PROVIDER_ID, OPENAI_DEFAULT_MODEL,
@@ -29,6 +29,7 @@ use loom_model::{
 };
 use serde::Deserialize;
 
+mod antigravity;
 mod claude_code;
 mod credential;
 mod decider;
@@ -42,6 +43,7 @@ mod response;
 mod retry;
 mod tool_arguments;
 
+pub use antigravity::AntigravityProvider;
 pub use claude_code::ClaudeCodeProvider;
 pub use credential::*;
 pub use decider::*;

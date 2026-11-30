@@ -250,6 +250,9 @@ pub enum ProviderKind {
     GitHubCopilot,
     /// The `claude` CLI on the worker, signed in by the person who runs it.
     ClaudeCode,
+    /// The Antigravity `agy` CLI on the worker, driven over ACP and signed in
+    /// by the person who runs it.
+    Antigravity,
 }
 
 impl ProviderKind {

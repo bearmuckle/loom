@@ -1,0 +1,580 @@
+use super::*;
+
+fn descriptor(model: &str) -> ModelDescriptor {
+    antigravity_descriptor(&format!("{MODEL_PREFIX}{model}"), "Antigravity")
+}
+
+fn message(role: MessageRole, text: &str) -> ModelMessage {
+    ModelMessage::new(role, text)
+}
+
+fn request(messages: Vec<ModelMessage>) -> ModelRequest {
+    ModelRequest {
+        model: ModelId::new(ANTIGRAVITY_DEFAULT_MODEL),
+        messages,
+        tools: Vec::new(),
+        options: Default::default(),
+    }
+}
+
+#[test]
+fn the_model_id_names_the_agy_model() {
+    assert_eq!(model_of("antigravity:default"), None);
+    assert_eq!(
+        model_of("antigravity:gemini-pro").as_deref(),
+        Some("gemini-pro")
+    );
+    assert_eq!(model_of("claude-code:opus"), None);
+}
+
+#[test]
+fn the_catalog_puts_the_default_first() {
+    let models = catalog(&[AcpModelCatalogEntry {
+        id: "gemini-pro".to_owned(),
+        display_name: "Gemini Pro".to_owned(),
+        description: None,
+    }]);
+    let ids: Vec<_> = models.iter().map(|model| model.id.as_str()).collect();
+    assert_eq!(ids, ["antigravity:default", "antigravity:gemini-pro"]);
+    assert_eq!(models[1].display_name, "Antigravity · Gemini Pro");
+    assert!(!models[1].capabilities.tool_calling);
+}
+
+#[test]
+fn a_failed_turn_says_whether_the_plan_or_the_sign_in_is_to_blame() {
+    assert_eq!(
+        turn_error("RESOURCE_EXHAUSTED: quota exceeded").code,
+        ErrorCode::ProviderRateLimited
+    );
+    assert_eq!(
+        turn_error("Authentication required").code,
+        ErrorCode::ProviderAuthentication
+    );
+    assert!(
+        turn_error("Authentication required")
+            .message
+            .contains("agy acp --login")
+    );
+    let other = turn_error("boom");
+    assert_eq!(other.code, ErrorCode::ProviderUnavailable);
+    assert_eq!(other.message, "Antigravity failed: boom");
+}
+
+#[test]
+fn usage_keeps_the_largest_running_total() {
+    let mut usage = TokenUsage::default();
+    add_usage(
+        &mut usage,
+        &AcpUsageUpdate {
+            input_tokens: Some(10),
+            output_tokens: Some(4),
+            cached_input_tokens: None,
+            ..AcpUsageUpdate::default()
+        },
+    );
+    add_usage(
+        &mut usage,
+        &AcpUsageUpdate {
+            input_tokens: Some(8),
+            output_tokens: Some(6),
+            cached_input_tokens: Some(2),
+            ..AcpUsageUpdate::default()
+        },
+    );
+    assert_eq!(
+        (
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cached_input_tokens
+        ),
+        (10, 6, 2)
+    );
+}
+
+#[test]
+fn a_fresh_conversation_with_history_gets_a_labelled_recap() {
+    let mut provider = AntigravityProvider::new(descriptor("default"), "agy");
+    let prompt = provider.next_prompt(&request(vec![
+        message(MessageRole::User, "one"),
+        message(MessageRole::Assistant, "two"),
+        message(MessageRole::User, "three"),
+    ]));
+    assert!(prompt.contains("[User] one"), "{prompt}");
+    assert!(prompt.contains("[Assistant] two"), "{prompt}");
+    assert!(prompt.ends_with("\n\nthree"), "{prompt}");
+}
+
+#[test]
+fn a_continued_conversation_sends_only_what_agy_has_not_seen() {
+    let mut provider = AntigravityProvider::new(descriptor("default"), "agy");
+    provider.acp_session = Some("s-1".to_owned());
+    provider.delivered = 2;
+    let prompt = provider.next_prompt(&request(vec![
+        message(MessageRole::User, "one"),
+        message(MessageRole::Assistant, "two"),
+        message(MessageRole::User, "three"),
+    ]));
+    assert_eq!(prompt, "three");
+}
+
+#[test]
+fn a_parked_call_names_the_conversation_to_load() {
+    let mut provider = AntigravityProvider::new(descriptor("default"), "agy");
+    let mut parked = message(MessageRole::Assistant, "");
+    parked.tool_calls = vec![ToolCall {
+        id: ToolCallId::new(),
+        name: CLAUDE_CODE_PERMISSION_TOOL.to_owned(),
+        arguments: serde_json::json!({"tool": "execute", "input": {}, ACP_SESSION_ARGUMENT: "s-7"}),
+    }];
+    provider.restore_parked_session(&[message(MessageRole::User, "go"), parked]);
+    assert_eq!(provider.acp_session.as_deref(), Some("s-7"));
+    assert_eq!(provider.delivered, 2);
+}
+
+#[test]
+fn a_provider_without_a_workspace_refuses_to_stream() {
+    let mut provider = AntigravityProvider::new(descriptor("default"), "agy");
+    let error = provider
+        .stream(
+            &request(vec![message(MessageRole::User, "hi")]),
+            &CancellationToken::default(),
+            &mut loom_model::CollectingSink::default(),
+        )
+        .unwrap_err();
+    assert!(error.message.contains("working directory"), "{error:?}");
+}
+
+#[test]
+fn a_missing_binary_is_reported_by_the_health_check() {
+    let mut provider = AntigravityProvider::new(descriptor("default"), "/nonexistent/agy");
+    assert_eq!(
+        provider.health_check().unwrap_err().code,
+        ErrorCode::ProviderUnavailable
+    );
+}
+
+/// A stand-in `agy acp` written in Python that records what it is sent.
+#[cfg(unix)]
+fn fake_agy(dir: &Path, scenario: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::create_dir_all(dir).unwrap();
+    let record = dir.join("record.jsonl");
+    let script = dir.join("agy");
+    let body = format!(
+        r#"#!/usr/bin/env python3
+import json, sys
+SCEN = "{scenario}"
+REC = "{record}"
+def out(m):
+    sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+def rec(m):
+    with open(REC, "a") as f: f.write(json.dumps(m) + "\n")
+if sys.argv[1:] == ["probe"]:
+    sys.exit(0)
+rec({{"spawn": sys.argv[1:]}})
+for line in sys.stdin:
+    m = json.loads(line); rec(m)
+    meth, i = m.get("method"), m.get("id")
+    if meth == "initialize":
+        out({{"jsonrpc": "2.0", "id": i, "result": {{"protocolVersion": 1, "agentCapabilities": {{"loadSession": True}}, "authMethods": [{{"id": "oauth-personal", "name": "Google"}}]}}}})
+    elif meth == "authenticate":
+        out({{"jsonrpc": "2.0", "id": i, "error": {{"code": -32603, "message": "No browser is available here"}}}})
+    elif meth in ("session/new", "session/load"):
+        if SCEN == "unsigned":
+            out({{"jsonrpc": "2.0", "id": i, "error": {{"code": -32000, "message": "Authentication required"}}}})
+            continue
+        out({{"jsonrpc": "2.0", "id": i, "result": {{"sessionId": m["params"].get("sessionId", "s-1"), "models": {{"currentModelId": "gemini-pro", "availableModels": [{{"modelId": "gemini-pro", "name": "Gemini Pro"}}, {{"modelId": "gemini-flash", "name": "Gemini Flash"}}]}}}}}})
+    elif meth == "session/set_model":
+        out({{"jsonrpc": "2.0", "id": i, "result": {{}}}})
+    elif meth == "session/prompt":
+        sid = m["params"]["sessionId"]; text = m["params"]["prompt"][0]["text"]
+        def upd(u):
+            out({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": sid, "update": u}}}})
+        if SCEN == "quota":
+            out({{"jsonrpc": "2.0", "id": i, "error": {{"code": -32000, "message": "RESOURCE_EXHAUSTED: quota exceeded"}}}})
+            continue
+        if "approve-me" in text:
+            call = {{"toolCallId": "t1", "title": "Run rm x", "kind": "execute", "rawInput": {{"command": "rm x"}}}}
+            upd(dict(call, sessionUpdate="tool_call", status="pending"))
+            out({{"jsonrpc": "2.0", "id": "p1", "method": "session/request_permission", "params": {{"sessionId": sid, "toolCall": call, "options": [{{"optionId": "allow", "name": "Allow", "kind": "allow_once"}}, {{"optionId": "reject", "name": "Reject", "kind": "reject_once"}}]}}}})
+            answer = json.loads(sys.stdin.readline()); rec(answer)
+            chosen = answer["result"]["outcome"].get("optionId", "cancelled")
+            upd({{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "chose " + chosen}}}})
+            out({{"jsonrpc": "2.0", "id": i, "result": {{"stopReason": "end_turn"}}}})
+            continue
+        upd({{"sessionUpdate": "agent_thought_chunk", "content": {{"type": "text", "text": "hm"}}}})
+        upd({{"sessionUpdate": "tool_call", "toolCallId": "t0", "title": "Read README", "kind": "read", "rawInput": {{}}}})
+        upd({{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "echo: " + text}}}})
+        out({{"jsonrpc": "2.0", "id": i, "result": {{"stopReason": "end_turn", "usage": {{"inputTokens": 3, "outputTokens": 5, "cachedReadTokens": 7}}}}}})
+"#,
+        record = record.display()
+    );
+    std::fs::write(&script, body).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Another test thread that forks while this one holds the file open for
+    // writing keeps it open until it execs, and running the script meanwhile
+    // fails with "text file busy". Wait until it runs.
+    for _ in 0..100 {
+        match std::process::Command::new(&script)
+            .arg("probe")
+            .stdin(std::process::Stdio::null())
+            .status()
+        {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => break,
+        }
+    }
+    script
+}
+
+#[cfg(unix)]
+fn recorded(dir: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(dir.join("record.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[cfg(unix)]
+fn text_of(sink: &loom_model::CollectingSink) -> String {
+    sink.events
+        .iter()
+        .filter_map(|event| match event {
+            ModelStreamEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("loom-agy-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// One test plays a whole conversation on one fake: two turns on the kept
+/// process, then a call that waits for approval and is answered in place.
+#[cfg(unix)]
+#[test]
+fn turns_stream_reuse_the_process_and_answer_approvals_in_place() {
+    let dir = temp_dir("turns");
+    let script = fake_agy(&dir, "basic");
+    let mut provider = AntigravityProvider::new(descriptor("gemini-flash"), &script);
+    provider.bind_workspace(&dir);
+
+    let mut transcript = vec![message(MessageRole::User, "hello")];
+    let mut sink = loom_model::CollectingSink::default();
+    provider
+        .stream(
+            &request(transcript.clone()),
+            &CancellationToken::default(),
+            &mut sink,
+        )
+        .unwrap();
+    assert_eq!(text_of(&sink), "echo: hello");
+    let reasoning: String = sink
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            ModelStreamEvent::ReasoningDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(reasoning.contains("hm"), "{reasoning}");
+    assert!(reasoning.contains("→ Read README"), "{reasoning}");
+    assert!(sink.events.iter().any(|event| matches!(
+        event,
+        ModelStreamEvent::Usage { usage }
+            if usage.input_tokens == 3 && usage.output_tokens == 5 && usage.cached_input_tokens == 7
+    )));
+
+    // The next run's provider is new, as the runtime builds one per run.
+    transcript.push(message(MessageRole::Assistant, "echo: hello"));
+    transcript.push(message(MessageRole::User, "again"));
+    let mut provider = AntigravityProvider::new(descriptor("gemini-flash"), &script);
+    provider.bind_workspace(&dir);
+    let mut sink = loom_model::CollectingSink::default();
+    provider
+        .stream(
+            &request(transcript.clone()),
+            &CancellationToken::default(),
+            &mut sink,
+        )
+        .unwrap();
+    assert_eq!(text_of(&sink), "echo: again");
+
+    // A call that needs approval ends the turn with a permission call.
+    transcript.push(message(MessageRole::Assistant, "echo: again"));
+    transcript.push(message(MessageRole::User, "approve-me"));
+    let mut provider = AntigravityProvider::new(descriptor("gemini-flash"), &script);
+    provider.bind_workspace(&dir);
+    let mut sink = loom_model::CollectingSink::default();
+    provider
+        .stream(
+            &request(transcript.clone()),
+            &CancellationToken::default(),
+            &mut sink,
+        )
+        .unwrap();
+    let call = sink
+        .events
+        .iter()
+        .find_map(|event| match event {
+            ModelStreamEvent::ToolCallDelta { call } => Some(call.clone()),
+            _ => None,
+        })
+        .expect("a permission call");
+    assert_eq!(call.name, CLAUDE_CODE_PERMISSION_TOOL);
+    assert_eq!(call.arguments["tool"], "execute");
+    assert_eq!(call.arguments["input"]["command"], "rm x");
+    assert_eq!(call.arguments[ACP_SESSION_ARGUMENT], "s-1");
+
+    // The person approves; the kept process gets the allow option in place.
+    let mut parked = message(MessageRole::Assistant, "");
+    parked.tool_calls = vec![call.clone()];
+    transcript.push(parked);
+    let mut decision = message(
+        MessageRole::Tool,
+        loom_model::CLAUDE_CODE_PERMISSION_APPROVED,
+    );
+    decision.name = Some(CLAUDE_CODE_PERMISSION_TOOL.to_owned());
+    decision.tool_call_id = Some(call.id);
+    transcript.push(decision);
+    let mut provider = AntigravityProvider::new(descriptor("gemini-flash"), &script);
+    provider.bind_workspace(&dir);
+    let mut sink = loom_model::CollectingSink::default();
+    provider
+        .stream(
+            &request(transcript.clone()),
+            &CancellationToken::default(),
+            &mut sink,
+        )
+        .unwrap();
+    assert_eq!(text_of(&sink), "chose allow");
+
+    let record = recorded(&dir);
+    let spawns: Vec<_> = record
+        .iter()
+        .filter(|entry| entry.get("spawn").is_some())
+        .collect();
+    assert_eq!(spawns.len(), 1, "one process serves every turn: {record:?}");
+    assert_eq!(spawns[0]["spawn"], serde_json::json!(["acp"]));
+    let prompts: Vec<_> = record
+        .iter()
+        .filter(|entry| entry["method"] == "session/prompt")
+        .map(|entry| entry["params"]["prompt"][0]["text"].clone())
+        .collect();
+    assert_eq!(prompts, ["hello", "again", "approve-me"]);
+    assert!(
+        record
+            .iter()
+            .any(|entry| entry["method"] == "session/set_model"
+                && entry["params"]["modelId"] == "gemini-flash")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_parked_call_after_a_restart_loads_the_conversation_and_is_told_the_decision() {
+    let dir = temp_dir("restart");
+    let script = fake_agy(&dir, "basic");
+    let mut provider = AntigravityProvider::new(descriptor("default"), &script);
+    provider.bind_workspace(&dir.join("elsewhere"));
+    std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
+    let call = ToolCall {
+        id: ToolCallId::new(),
+        name: CLAUDE_CODE_PERMISSION_TOOL.to_owned(),
+        arguments: serde_json::json!({
+            "tool": "execute",
+            "input": {"command": "ls"},
+            ACP_SESSION_ARGUMENT: "s-old",
+        }),
+    };
+    let mut parked = message(MessageRole::Assistant, "");
+    parked.tool_calls = vec![call.clone()];
+    let mut decision = message(
+        MessageRole::Tool,
+        loom_model::CLAUDE_CODE_PERMISSION_APPROVED,
+    );
+    decision.name = Some(CLAUDE_CODE_PERMISSION_TOOL.to_owned());
+    decision.tool_call_id = Some(call.id);
+    let mut sink = loom_model::CollectingSink::default();
+    provider
+        .stream(
+            &request(vec![message(MessageRole::User, "list"), parked, decision]),
+            &CancellationToken::default(),
+            &mut sink,
+        )
+        .unwrap();
+    let record = recorded(&dir);
+    assert!(
+        record
+            .iter()
+            .any(|entry| entry["method"] == "session/load"
+                && entry["params"]["sessionId"] == "s-old"),
+        "{record:?}"
+    );
+    let prompt = record
+        .iter()
+        .find(|entry| entry["method"] == "session/prompt")
+        .map(|entry| {
+            entry["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .unwrap();
+    assert!(
+        prompt.starts_with("[Loom] The user approved execute"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("[User] list"), "{prompt}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_used_up_plan_is_a_rate_limit() {
+    let dir = temp_dir("quota");
+    let script = fake_agy(&dir, "quota");
+    let mut provider = AntigravityProvider::new(descriptor("default"), &script);
+    provider.bind_workspace(&dir);
+    let error = provider
+        .stream(
+            &request(vec![message(MessageRole::User, "hi")]),
+            &CancellationToken::default(),
+            &mut loom_model::CollectingSink::default(),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::ProviderRateLimited);
+    assert!(error.message.contains("usage limit reached"), "{error:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unsigned_worker_is_told_how_to_sign_in() {
+    let dir = temp_dir("unsigned");
+    let script = fake_agy(&dir, "unsigned");
+    let mut provider = AntigravityProvider::new(descriptor("default"), &script);
+    provider.bind_workspace(&dir);
+    let error = provider
+        .stream(
+            &request(vec![message(MessageRole::User, "hi")]),
+            &CancellationToken::default(),
+            &mut loom_model::CollectingSink::default(),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::ProviderAuthentication);
+    assert!(error.message.contains("agy acp --login"), "{error:?}");
+    let record = recorded(&dir);
+    assert!(record.iter().any(|entry| entry["method"] == "authenticate"
+        && entry["params"]["methodId"] == "oauth-personal"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn discovery_lists_the_models_agy_offers() {
+    let dir = temp_dir("discover");
+    let script = fake_agy(&dir, "basic");
+    let registry =
+        ProviderRegistry::configured_from(Arc::new(InMemoryCredentialStore::default()), |key| {
+            (key == crate::ANTIGRAVITY_BINARY_ENV).then(|| script.display().to_string())
+        })
+        .unwrap();
+    let models = registry
+        .discover_models(&ProviderId::new(loom_model::ANTIGRAVITY_PROVIDER_ID))
+        .unwrap();
+    let ids: Vec<_> = models.iter().map(|model| model.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "antigravity:default",
+            "antigravity:gemini-pro",
+            "antigravity:gemini-flash"
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Plays one approval against the real `agy` named by `LOOM_AGY_LIVE_BINARY`,
+/// signed in on this machine. It uses the account's plan, so it only runs on
+/// request: `cargo test -p loom-providers live_agy -- --ignored`.
+#[test]
+#[ignore = "needs a signed-in agy; set LOOM_AGY_LIVE_BINARY"]
+fn live_agy_answers_an_approval_in_place() {
+    let Some(binary) = std::env::var_os("LOOM_AGY_LIVE_BINARY") else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("loom-agy-live-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "x").unwrap();
+    let mut transcript = vec![message(
+        MessageRole::User,
+        "Run the shell command `ls` and reply with the number of entries only.",
+    )];
+    let mut provider = AntigravityProvider::new(descriptor("default"), &binary);
+    provider.bind_workspace(&dir);
+    let mut sink = loom_model::CollectingSink::default();
+    provider
+        .stream(
+            &request(transcript.clone()),
+            &CancellationToken::default(),
+            &mut sink,
+        )
+        .unwrap();
+    let call = sink
+        .events
+        .iter()
+        .find_map(|event| match event {
+            ModelStreamEvent::ToolCallDelta { call } => Some(call.clone()),
+            _ => None,
+        })
+        .expect("agy asks before running a command");
+    assert_eq!(call.arguments["tool"], "execute");
+    let mut parked = message(MessageRole::Assistant, "");
+    parked.tool_calls = vec![call.clone()];
+    transcript.push(parked);
+    let mut decision = message(
+        MessageRole::Tool,
+        loom_model::CLAUDE_CODE_PERMISSION_APPROVED,
+    );
+    decision.name = Some(CLAUDE_CODE_PERMISSION_TOOL.to_owned());
+    decision.tool_call_id = Some(call.id);
+    transcript.push(decision);
+    let mut provider = AntigravityProvider::new(descriptor("default"), &binary);
+    provider.bind_workspace(&dir);
+    let mut sink = loom_model::CollectingSink::default();
+    provider
+        .stream(
+            &request(transcript),
+            &CancellationToken::default(),
+            &mut sink,
+        )
+        .unwrap();
+    let reasoning: String = sink
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            ModelStreamEvent::ReasoningDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        reasoning.contains("answered in place: approved"),
+        "{reasoning}"
+    );
+    assert!(text_of(&sink).contains('1'), "{}", text_of(&sink));
+    assert!(sink.events.iter().any(|event| matches!(
+        event,
+        ModelStreamEvent::Usage { usage } if usage.input_tokens > 0
+    )));
+    let _ = std::fs::remove_dir_all(&dir);
+}

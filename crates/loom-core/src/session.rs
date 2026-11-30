@@ -59,18 +59,6 @@ pub const ANTIGRAVITY_AUTH_OAUTH_PERSONAL: &str = "oauth-personal";
 /// `GEMINI_API_KEY` environment variable inherited by the harness process.
 pub const ANTIGRAVITY_AUTH_GEMINI_API_KEY: &str = "gemini-api-key";
 
-/// Disclosure shown in UI and status surfaces for the Antigravity ACP backend:
-/// written Terms risk under Antigravity ToS §6 and FAQ.
-pub const ANTIGRAVITY_TERMS_RISK_NOTICE: &str = "Terms risk: Antigravity Terms of Service section 6 and FAQ forbid third-party software using Antigravity OAuth on consumer plans and note account suspension risk. Use authenticate(\"gemini-api-key\") with GEMINI_API_KEY in the worker environment for the ToS-safe path.";
-
-/// Disclosure shown in UI and status surfaces for the Antigravity ACP backend:
-/// consumer Interactions / model-training note.
-pub const ANTIGRAVITY_INTERACTIONS_NOTICE: &str = "Interactions / training: On consumer Antigravity plans, Google may use Interactions to evaluate and improve Google machine-learning technologies unless disabled in Google's in-product settings.";
-
-/// Disclosure shown in UI and status surfaces for the Antigravity ACP backend:
-/// unregistered ACP client identity and interactive-only scope.
-pub const ANTIGRAVITY_UNREGISTERED_CLIENT_NOTICE: &str = "Unregistered client & interactive-only: Loom is not a Google-registered ACP client and identifies itself as \"loom\" (never impersonating T3 Code). Runs are strictly interactive-only (unattended, scheduled, CI, and auto-approve runs are refused).";
-
 /// Capabilities advertised by an external ACP harness during `initialize`.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AcpCapabilities {

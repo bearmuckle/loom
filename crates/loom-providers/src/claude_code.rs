@@ -31,7 +31,7 @@
 //! "approved" answer that leaves the caller unable to tell whether the call
 //! ran.
 
-mod live;
+pub(crate) mod live;
 
 use std::{
     collections::BTreeSet,
@@ -53,9 +53,9 @@ use super::*;
 /// The prefix of a Claude Code model id, before the `--model` alias.
 const MODEL_PREFIX: &str = "claude-code:";
 /// How long the CLI gets to wind a turn down after an interrupt.
-const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
+pub(crate) const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
 /// How often a waiting stream looks at its cancellation token.
-const POLL: Duration = Duration::from_millis(200);
+pub(crate) const POLL: Duration = Duration::from_millis(200);
 /// The longest tool description streamed as reasoning.
 const SUMMARY_BYTES: usize = 160;
 /// The permission call argument that keeps the CLI's session id.
@@ -422,12 +422,12 @@ impl ClaudeCodeProvider {
 }
 
 /// One answered permission call found in a transcript.
-struct Decided {
-    tool: String,
-    input: serde_json::Value,
+pub(crate) struct Decided {
+    pub(crate) tool: String,
+    pub(crate) input: serde_json::Value,
     /// The CLI's id for the call it asked about, when the asking turn saw it.
     tool_use_id: Option<String>,
-    approved: bool,
+    pub(crate) approved: bool,
     /// The directory the CLI's shell was in when the call parked, when the
     /// parked call recorded one.
     shell_cwd: Option<PathBuf>,
@@ -467,7 +467,11 @@ impl Decided {
 
 /// What the message at `index` tells the CLI when it has not seen it: a user
 /// message's text, or the note for a permission decision.
-fn unseen_at(messages: &[ModelMessage], index: usize, cwd: Option<&Path>) -> Option<String> {
+pub(crate) fn unseen_at(
+    messages: &[ModelMessage],
+    index: usize,
+    cwd: Option<&Path>,
+) -> Option<String> {
     let message = messages.get(index)?;
     match message.role {
         MessageRole::User => Some(message.content.clone()),
@@ -477,7 +481,7 @@ fn unseen_at(messages: &[ModelMessage], index: usize, cwd: Option<&Path>) -> Opt
 
 /// The transcript after `start`, split into what the CLI has to act on and what
 /// is still waiting for an answer: the approval notes, and the user's messages.
-fn pending(
+pub(crate) fn pending(
     messages: &[ModelMessage],
     start: usize,
     cwd: Option<&Path>,
@@ -505,7 +509,7 @@ fn untouched_user_message(messages: &[ModelMessage], index: usize) -> Option<Str
 /// The approval notes come first, because the call they name has to be dealt
 /// with before anything else; the messages the person typed while the call
 /// waited come after, so they are answered rather than read as history.
-fn pending_prompt(notes: &[String], unanswered: &[String]) -> Option<String> {
+pub(crate) fn pending_prompt(notes: &[String], unanswered: &[String]) -> Option<String> {
     if notes.is_empty() && unanswered.is_empty() {
         return None;
     }
@@ -539,7 +543,7 @@ fn pending_prompt(notes: &[String], unanswered: &[String]) -> Option<String> {
 /// An assistant turn that only called tools still says which, so the recap
 /// shows what was done instead of an empty line. A tool's result is kept to its
 /// first line, so the recap says what a call found without replaying it whole.
-fn recap_line(message: &ModelMessage) -> Option<String> {
+pub(crate) fn recap_line(message: &ModelMessage) -> Option<String> {
     match message.role {
         MessageRole::User => Some(format!("[User] {}", message.content)),
         MessageRole::Assistant => {
@@ -577,7 +581,7 @@ fn recap_line(message: &ModelMessage) -> Option<String> {
 }
 
 /// The permission call a tool message at `index` answers, when it is one.
-fn decided_at(messages: &[ModelMessage], index: usize) -> Option<Decided> {
+pub(crate) fn decided_at(messages: &[ModelMessage], index: usize) -> Option<Decided> {
     let answer = messages.get(index)?;
     if answer.role != MessageRole::Tool
         || answer.name.as_deref() != Some(CLAUDE_CODE_PERMISSION_TOOL)
@@ -698,7 +702,7 @@ fn ran(
 }
 
 /// Every tool input the person approved so far in this transcript.
-fn approved_inputs(messages: &[ModelMessage]) -> Vec<(String, serde_json::Value)> {
+pub(crate) fn approved_inputs(messages: &[ModelMessage]) -> Vec<(String, serde_json::Value)> {
     (0..messages.len())
         .filter_map(|index| decided_at(messages, index))
         .filter(|decided| decided.approved)
@@ -707,7 +711,7 @@ fn approved_inputs(messages: &[ModelMessage]) -> Vec<(String, serde_json::Value)
 }
 
 /// The first line of `text`, cut to a length a reasoning line can carry.
-fn shorten(text: &str) -> String {
+pub(crate) fn shorten(text: &str) -> String {
     let mut line = text.lines().next().unwrap_or_default().to_owned();
     if line.len() > SUMMARY_BYTES {
         let mut cut = SUMMARY_BYTES;
@@ -721,12 +725,12 @@ fn shorten(text: &str) -> String {
 }
 
 /// A short account of a tool call, for the reasoning stream.
-fn tool_summary(name: &str, input: &serde_json::Value) -> String {
+pub(crate) fn tool_summary(name: &str, input: &serde_json::Value) -> String {
     format!("→ {}\n", call_label(name, input))
 }
 
 /// A tool's name and the one detail of its input that says what it acted on.
-fn call_label(name: &str, input: &serde_json::Value) -> String {
+pub(crate) fn call_label(name: &str, input: &serde_json::Value) -> String {
     let detail = ["command", "file_path", "path", "pattern", "url", "query"]
         .iter()
         .find_map(|key| input.get(key).and_then(serde_json::Value::as_str))
@@ -745,14 +749,14 @@ fn call_label(name: &str, input: &serde_json::Value) -> String {
 /// between two messages. Streamed back to back, the second message would start
 /// on the last word of the first, so it starts a new paragraph instead.
 #[derive(Default)]
-struct ReplyText {
+pub(crate) struct ReplyText {
     last: Option<char>,
     new_message: bool,
 }
 
 impl ReplyText {
     /// The text to emit for one delta of the reply.
-    fn delta(&mut self, text: String) -> String {
+    pub(crate) fn delta(&mut self, text: String) -> String {
         if text.is_empty() {
             return text;
         }
@@ -771,17 +775,17 @@ impl ReplyText {
     }
 
     /// Marks that a tool call ended the current message.
-    fn tool_call(&mut self) {
+    pub(crate) fn tool_call(&mut self) {
         self.new_message = true;
     }
 
     /// Whether no text was emitted yet.
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.last.is_none()
     }
 }
 
-fn emit(sink: &mut dyn ModelStreamSink, event: ModelStreamEvent) -> Result<StreamFlow> {
+pub(crate) fn emit(sink: &mut dyn ModelStreamSink, event: ModelStreamEvent) -> Result<StreamFlow> {
     sink.emit(event)
 }
 

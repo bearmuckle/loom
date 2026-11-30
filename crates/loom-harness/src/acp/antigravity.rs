@@ -1,5 +1,5 @@
-//! Antigravity (`agy acp` / `antigravity-acp`) discovery, auth selection,
-//! interactive-only policy guard, and disclosure notices.
+//! Antigravity (`agy acp` / `antigravity-acp`) discovery, auth selection and
+//! redaction of what it writes.
 //!
 //! Loom launches the operator's own unmodified `agy` / `antigravity-acp` binary
 //! and delegates authentication solely to ACP `authenticate`. Loom never reads
@@ -11,9 +11,7 @@ use std::{
 };
 
 use loom_core::{
-    ANTIGRAVITY_AUTH_GEMINI_API_KEY, ANTIGRAVITY_AUTH_OAUTH_PERSONAL, ANTIGRAVITY_HARNESS_ID,
-    ANTIGRAVITY_INTERACTIONS_NOTICE, ANTIGRAVITY_TERMS_RISK_NOTICE,
-    ANTIGRAVITY_UNREGISTERED_CLIENT_NOTICE, ErrorCode, LoomError, Result,
+    ANTIGRAVITY_AUTH_GEMINI_API_KEY, ANTIGRAVITY_AUTH_OAUTH_PERSONAL, ErrorCode, LoomError, Result,
 };
 
 use super::{AcpAuthMethod, AcpCommandSpec};
@@ -22,24 +20,6 @@ use super::{AcpAuthMethod, AcpCommandSpec};
 /// command on the worker (for example a custom path to `agy` or
 /// `antigravity-acp`).
 pub const ANTIGRAVITY_COMMAND_ENV: &str = "LOOM_ANTIGRAVITY_ACP_COMMAND";
-
-/// Environment variables that mark an unattended or non-interactive worker run.
-const UNATTENDED_ENV_VARS: &[&str] = &[
-    "LOOM_UNATTENDED",
-    "LOOM_HEADLESS",
-    "LOOM_SCHEDULED",
-    "CI",
-    "GITHUB_ACTIONS",
-];
-
-/// Returns the user-facing policy notices for the Antigravity ACP backend.
-pub fn antigravity_notices() -> Vec<String> {
-    vec![
-        ANTIGRAVITY_TERMS_RISK_NOTICE.to_owned(),
-        ANTIGRAVITY_INTERACTIONS_NOTICE.to_owned(),
-        ANTIGRAVITY_UNREGISTERED_CLIENT_NOTICE.to_owned(),
-    ]
-}
 
 /// Discovers the official `agy` / `antigravity-acp` binary on `PATH`, or
 /// resolves an explicit operator override.
@@ -265,99 +245,6 @@ pub fn validate_auth_method(
         ),
         false,
     ))
-}
-
-/// Execution context checked by the interactive-only guard for Antigravity.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AntigravityRunContext {
-    pub interactive: bool,
-    pub auto_approve_actions: bool,
-    pub delegated_or_scheduled: bool,
-}
-
-/// Enforces that Antigravity ACP runs are strictly interactive (person-present).
-///
-/// Refuses headless, scheduled, CI, overnight, delegated, and auto-approve runs
-/// with a clear error.
-pub fn check_interactive_only(harness: &str, ctx: AntigravityRunContext) -> Result<()> {
-    check_interactive_only_with_ci_policy(harness, ctx, true)
-}
-
-/// Enforces that Antigravity ACP runs are strictly interactive, with an
-/// explicit toggle for whether ambient `CI` / `GITHUB_ACTIONS` environment
-/// variables are checked (always `true` in production; tests running under CI
-/// can opt out explicitly on their test backend).
-pub fn check_interactive_only_with_ci_policy(
-    harness: &str,
-    ctx: AntigravityRunContext,
-    enforce_ci_env: bool,
-) -> Result<()> {
-    check_interactive_only_with_env(harness, ctx, |name| {
-        if !enforce_ci_env && matches!(name, "CI" | "GITHUB_ACTIONS") {
-            return None;
-        }
-        std::env::var(name).ok()
-    })
-}
-
-/// Pure version of [`check_interactive_only`] with injectable environment lookup.
-pub fn check_interactive_only_with_env(
-    harness: &str,
-    ctx: AntigravityRunContext,
-    lookup: impl Fn(&str) -> Option<String>,
-) -> Result<()> {
-    if harness != ANTIGRAVITY_HARNESS_ID {
-        return Ok(());
-    }
-    if !ctx.interactive {
-        return Err(LoomError::new(
-            ErrorCode::InvalidRequest,
-            "Antigravity ACP backend is interactive-only: headless or unattended sessions are \
-             refused. Start an interactive session with a person present, or use a standard \
-             API-key provider for automated/unattended runs.",
-            false,
-        ));
-    }
-    if ctx.delegated_or_scheduled {
-        return Err(LoomError::new(
-            ErrorCode::InvalidRequest,
-            "Antigravity ACP backend is interactive-only: delegated, background, and scheduled \
-             runs are refused.",
-            false,
-        ));
-    }
-    if ctx.auto_approve_actions {
-        return Err(LoomError::new(
-            ErrorCode::InvalidRequest,
-            "Antigravity ACP backend is interactive-only: auto-approve mode is refused. Require \
-             interactive approvals before starting an Antigravity run.",
-            false,
-        ));
-    }
-    for var in UNATTENDED_ENV_VARS {
-        if let Some(value) = lookup(var)
-            && is_truthy_env(&value)
-        {
-            return Err(LoomError::new(
-                ErrorCode::InvalidRequest,
-                format!(
-                    "Antigravity ACP backend is interactive-only: refused because {var} is set \
-                     in the worker environment (CI/unattended/scheduled runs are not allowed)."
-                ),
-                false,
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn is_truthy_env(value: &str) -> bool {
-    let trimmed = value.trim();
-    !trimmed.is_empty()
-        && !matches!(
-            trimmed.to_ascii_lowercase().as_str(),
-            "0" | "false" | "no" | "off"
-        )
 }
 
 /// Redacts common credential, OAuth token, API key, and authorization-code

@@ -16,6 +16,8 @@ const OPENAI_COMPATIBLE_MODEL_ENV: &str = "LOOM_MODEL";
 /// Names the `claude` executable a worker drives. Setting it is how an operator
 /// turns the Claude Code provider on; the CLI keeps its own login.
 pub const CLAUDE_CODE_BINARY_ENV: &str = "LOOM_CLAUDE_CODE_BINARY";
+/// Names the `agy` binary a worker drives as the Antigravity provider.
+pub const ANTIGRAVITY_BINARY_ENV: &str = "LOOM_ANTIGRAVITY_BINARY";
 
 #[derive(Clone)]
 pub struct ProviderRegistry {
@@ -183,6 +185,11 @@ impl ProviderRegistry {
             && !binary.trim().is_empty()
         {
             registry.register(ProviderConfig::claude_code(binary.trim()))?;
+        }
+        if let Some(binary) = lookup(ANTIGRAVITY_BINARY_ENV)
+            && !binary.trim().is_empty()
+        {
+            registry.register(ProviderConfig::antigravity(binary.trim()))?;
         }
         registry.register_configured_gateway(&lookup)?;
         Ok(registry)
@@ -874,6 +881,25 @@ impl ProviderRegistry {
             // endpoint to ask.
             return Ok(config.models);
         }
+        if config.kind == ProviderKind::Antigravity {
+            // `agy` lists its models once it is signed in; until then the
+            // default model is the one to offer.
+            let binary = PathBuf::from(config.endpoint.as_deref().unwrap_or("agy"));
+            let models = match crate::antigravity::discover(&binary) {
+                Ok(models) => models,
+                Err(error) => {
+                    log::warn!("could not ask agy for its models: {}", error.message);
+                    return Ok(config.models);
+                }
+            };
+            self.configurations
+                .lock()
+                .map_err(|_| internal_lock_error("provider configuration"))?
+                .get_mut(provider_id)
+                .ok_or_else(|| LoomError::not_found("provider", provider_id.as_str()))?
+                .models = models.clone();
+            return Ok(models);
+        }
         if config.is_decider() {
             // The decision endpoint publishes no model catalog, and the entry
             // declares the model it answers under, so discovery never calls it.
@@ -1222,6 +1248,10 @@ impl ProviderRegistry {
             ProviderKind::ClaudeCode => Box::new(ClaudeCodeProvider::new(
                 descriptor,
                 config.endpoint.as_deref().unwrap_or("claude"),
+            )),
+            ProviderKind::Antigravity => Box::new(AntigravityProvider::new(
+                descriptor,
+                config.endpoint.as_deref().unwrap_or("agy"),
             )),
             ProviderKind::GitHubCopilot => Box::new(
                 match pinned_secret.clone() {
@@ -1708,6 +1738,7 @@ fn provider_kind_name(kind: ProviderKind) -> &'static str {
         ProviderKind::Ollama => "ollama",
         ProviderKind::GitHubCopilot => "github-copilot",
         ProviderKind::ClaudeCode => "claude-code",
+        ProviderKind::Antigravity => "antigravity",
     }
 }
 
