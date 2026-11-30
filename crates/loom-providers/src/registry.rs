@@ -181,15 +181,11 @@ impl ProviderRegistry {
             let model = lookup("LOOM_OLLAMA_MODEL").unwrap_or_else(|| "llama3.2".to_owned());
             registry.register(ProviderConfig::ollama(endpoint, model))?;
         }
-        if let Some(binary) = lookup(CLAUDE_CODE_BINARY_ENV)
-            && !binary.trim().is_empty()
-        {
-            registry.register(ProviderConfig::claude_code(binary.trim()))?;
+        if let Some(binary) = harness_binary(&lookup, CLAUDE_CODE_BINARY_ENV, "claude") {
+            registry.register(ProviderConfig::claude_code(binary))?;
         }
-        if let Some(binary) = lookup(ANTIGRAVITY_BINARY_ENV)
-            && !binary.trim().is_empty()
-        {
-            registry.register(ProviderConfig::antigravity(binary.trim()))?;
+        if let Some(binary) = harness_binary(&lookup, ANTIGRAVITY_BINARY_ENV, "agy") {
+            registry.register(ProviderConfig::antigravity(binary))?;
         }
         registry.register_configured_gateway(&lookup)?;
         Ok(registry)
@@ -1724,6 +1720,47 @@ fn not_configured_message(
             format!("model '{value}' is not configured; no provider '{provider}' is configured")
         }
         None => format!("model '{value}' is not configured"),
+    }
+}
+
+/// The agent CLI a worker drives for a harness provider, or `None` to offer
+/// none.
+///
+/// The variable `env` names the binary when set. Unset, the CLI is looked up as
+/// `name` on the worker's `PATH`, so an installed CLI needs no setting. Set to
+/// a blank value, it turns the provider off even when the CLI is installed.
+fn harness_binary(
+    lookup: &impl Fn(&str) -> Option<String>,
+    env: &str,
+    name: &str,
+) -> Option<String> {
+    if let Some(binary) = lookup(env) {
+        let binary = binary.trim();
+        return (!binary.is_empty()).then(|| binary.to_owned());
+    }
+    let path = lookup("PATH")?;
+    let found = std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| is_executable(candidate))?;
+    log::info!(
+        "found {name} at {}; set {env} to choose another, or blank to turn it off",
+        found.display()
+    );
+    Some(found.to_string_lossy().into_owned())
+}
+
+fn is_executable(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        metadata.is_file()
     }
 }
 

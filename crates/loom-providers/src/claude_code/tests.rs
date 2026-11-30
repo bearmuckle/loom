@@ -469,7 +469,7 @@ fn a_provider_without_a_workspace_refuses_to_stream() {
 }
 
 #[test]
-fn the_registry_offers_the_provider_only_when_the_operator_names_a_binary() {
+fn the_registry_offers_the_provider_when_the_operator_names_a_binary() {
     let credentials = Arc::new(InMemoryCredentialStore::default());
     let without = ProviderRegistry::configured_from(credentials.clone(), |_| None).unwrap();
     assert!(

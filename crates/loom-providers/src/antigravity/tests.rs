@@ -578,3 +578,76 @@ fn live_agy_answers_an_approval_in_place() {
     )));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A CLI on the worker's `PATH` is offered without a setting; a set variable
+/// picks the binary, and a blank one turns the provider off.
+#[cfg(unix)]
+#[test]
+fn installed_harness_clis_are_found_on_the_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_dir("path");
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["claude", "agy"] {
+        let binary = dir.join(name);
+        std::fs::write(&binary, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // A file that is not executable is not a CLI.
+    let other = temp_dir("path-other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("agy"), "").unwrap();
+    let path = std::env::join_paths([&other, &dir]).unwrap();
+    let path = path.to_string_lossy().into_owned();
+    let providers = |env: &[(&str, &str)]| {
+        let env: Vec<(String, String)> = env
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        let path = path.clone();
+        let registry =
+            ProviderRegistry::configured_from(Arc::new(InMemoryCredentialStore::default()), {
+                move |key| {
+                    env.iter()
+                        .find(|(name, _)| name == key)
+                        .map(|(_, value)| value.clone())
+                        .or_else(|| (key == "PATH").then(|| path.clone()))
+                }
+            })
+            .unwrap();
+        registry
+            .configurations
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|config| {
+                matches!(
+                    config.kind,
+                    ProviderKind::ClaudeCode | ProviderKind::Antigravity
+                )
+            })
+            .map(|config| (config.id.as_str().to_owned(), config.endpoint.clone()))
+            .collect::<Vec<_>>()
+    };
+
+    let found = providers(&[]);
+    assert!(found.contains(&(
+        "claude-code".to_owned(),
+        Some(dir.join("claude").display().to_string())
+    )));
+    assert!(found.contains(&(
+        "antigravity".to_owned(),
+        Some(dir.join("agy").display().to_string())
+    )));
+
+    let chosen = providers(&[(crate::ANTIGRAVITY_BINARY_ENV, " /opt/agy ")]);
+    assert!(chosen.contains(&("antigravity".to_owned(), Some("/opt/agy".to_owned()))));
+
+    let off = providers(&[
+        (crate::ANTIGRAVITY_BINARY_ENV, " "),
+        (crate::CLAUDE_CODE_BINARY_ENV, ""),
+    ]);
+    assert!(off.is_empty(), "{off:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other);
+}

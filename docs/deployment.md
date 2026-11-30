@@ -366,8 +366,10 @@ gives each Loom session one stable upstream conversation.
 
 ### Claude Code
 
-Setting `LOOM_CLAUDE_CODE_BINARY` to the `claude` executable (a name on `PATH` or
-a full path) registers the `claude-code` provider, whose models are
+A `claude` executable on the worker's `PATH` registers the `claude-code`
+provider. `LOOM_CLAUDE_CODE_BINARY` names another binary (a name on `PATH` or a
+full path), and setting it to an empty value turns the provider off. Its models
+are
 `claude-code:default`, `claude-code:sonnet`, `claude-code:opus`, and
 `claude-code:fable`. Claude Code is an agent, so it runs its own loop and tools
 in the session's working directory and Loom offers it none of its own: Loom's
@@ -395,8 +397,9 @@ the earlier messages, because Loom's journal is the record.
 
 ### Antigravity
 
-Setting `LOOM_ANTIGRAVITY_BINARY` to the `agy` executable (a name on `PATH` or a
-full path) registers the `antigravity` provider. It works like Claude Code: `agy`
+An `agy` executable on the worker's `PATH` registers the `antigravity`
+provider. `LOOM_ANTIGRAVITY_BINARY` names another binary, and an empty value
+turns the provider off. It works like Claude Code: `agy`
 is an agent that runs its own loop and tools in the session's working directory,
 its text becomes the reply and what it does streams as reasoning, and a tool it
 wants approved ends the turn with a `claude_code_permission` call judged by
