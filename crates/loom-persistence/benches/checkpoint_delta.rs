@@ -275,6 +275,7 @@ fn message(index: usize, content: impl Into<String>) -> DurableRunMessage {
         tool_call_id: None,
         tool_calls: Vec::new(),
         reasoning_content: None,
+        provider_session: None,
     }
 }
 

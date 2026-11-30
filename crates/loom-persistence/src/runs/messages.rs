@@ -603,14 +603,16 @@ pub(crate) fn save_run_message_rows(
             transaction
                 .execute(
                     "INSERT INTO run_messages(run_id, session_id, ordinal, timeline_ordinal,
-                    role, content_hash, name, tool_call_id, tool_calls, reasoning_content)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                    role, content_hash, name, tool_call_id, tool_calls, reasoning_content,
+                    provider_session)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT(run_id, ordinal) DO UPDATE SET
                     session_id=excluded.session_id,
                     timeline_ordinal=excluded.timeline_ordinal, role=excluded.role,
                     content_hash=excluded.content_hash, name=excluded.name,
                     tool_call_id=excluded.tool_call_id, tool_calls=excluded.tool_calls,
-                    reasoning_content=excluded.reasoning_content
+                    reasoning_content=excluded.reasoning_content,
+                    provider_session=excluded.provider_session
                  WHERE run_messages.session_id IS NOT excluded.session_id
                     OR run_messages.timeline_ordinal IS NOT excluded.timeline_ordinal
                     OR run_messages.role IS NOT excluded.role
@@ -618,7 +620,8 @@ pub(crate) fn save_run_message_rows(
                     OR run_messages.name IS NOT excluded.name
                     OR run_messages.tool_call_id IS NOT excluded.tool_call_id
                     OR run_messages.tool_calls IS NOT excluded.tool_calls
-                    OR run_messages.reasoning_content IS NOT excluded.reasoning_content",
+                    OR run_messages.reasoning_content IS NOT excluded.reasoning_content
+                    OR run_messages.provider_session IS NOT excluded.provider_session",
                     params![
                         run_id_bytes.as_slice(),
                         session_id,
@@ -629,7 +632,8 @@ pub(crate) fn save_run_message_rows(
                         message.name,
                         tool_call_id,
                         tool_calls,
-                        message.reasoning_content
+                        message.reasoning_content,
+                        message.provider_session
                     ],
                 )
                 .map_err(|error| {

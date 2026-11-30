@@ -153,6 +153,7 @@ fn streamed_messages_are_append_only_and_paged_by_keyset() {
                 tool_call_id: None,
                 tool_calls: Vec::new(),
                 reasoning_content: None,
+                provider_session: None,
             },
             DurableRunMessage {
                 timeline_ordinal: 0,
@@ -162,6 +163,7 @@ fn streamed_messages_are_append_only_and_paged_by_keyset() {
                 tool_call_id: None,
                 tool_calls: Vec::new(),
                 reasoning_content: None,
+                provider_session: None,
             },
             DurableRunMessage {
                 timeline_ordinal: 0,
@@ -171,6 +173,7 @@ fn streamed_messages_are_append_only_and_paged_by_keyset() {
                 tool_call_id: None,
                 tool_calls: Vec::new(),
                 reasoning_content: None,
+                provider_session: None,
             },
             DurableRunMessage {
                 timeline_ordinal: 0,
@@ -180,6 +183,7 @@ fn streamed_messages_are_append_only_and_paged_by_keyset() {
                 tool_call_id: None,
                 tool_calls: Vec::new(),
                 reasoning_content: None,
+                provider_session: None,
             },
         ],
     )]);
@@ -625,6 +629,7 @@ fn a_streamed_message_reserves_an_ordinal_above_every_persisted_item() {
                 tool_call_id: None,
                 tool_calls: Vec::new(),
                 reasoning_content: None,
+                provider_session: None,
             })
             .collect::<Vec<_>>(),
     )]);
@@ -753,6 +758,7 @@ fn streamed_transcript_reuses_decoded_content_across_messages() {
         tool_call_id: None,
         tool_calls: Vec::new(),
         reasoning_content: None,
+        provider_session: None,
     };
     let run_messages = BTreeMap::from([(
         run_id,
@@ -1623,6 +1629,7 @@ fn a_stale_state_save_keeps_the_streamed_message_the_fragment_writer_committed()
         tool_call_id: None,
         tool_calls: Vec::new(),
         reasoning_content: None,
+        provider_session: None,
     };
     let state_save = |messages: Vec<DurableRunMessage>| {
         let messages = BTreeMap::from([(run_id, messages)]);

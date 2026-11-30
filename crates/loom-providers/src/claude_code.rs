@@ -52,6 +52,9 @@ use super::*;
 
 /// The prefix of a Claude Code model id, before the `--model` alias.
 const MODEL_PREFIX: &str = "claude-code:";
+/// What a CLI conversation id is prefixed with in
+/// [`ModelMessage::provider_session`], so another harness never resumes it.
+const SESSION_TAG: &str = "claude-code:";
 /// How long the CLI gets to wind a turn down after an interrupt.
 pub(crate) const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
 /// How often a waiting stream looks at its cancellation token.
@@ -176,14 +179,16 @@ impl ClaudeCodeProvider {
         (prompt, (!system.is_empty()).then_some(system))
     }
 
-    /// Picks up the CLI conversation a parked approval left behind.
+    /// Picks up the CLI conversation the last reply left behind.
     ///
-    /// A fresh provider knows nothing of the CLI's session. When the last reply
-    /// in the transcript is a permission call that recorded one, the CLI is
-    /// still at that point, so the run continues it and sends only what came
-    /// after: the decision and any message typed meanwhile. The directory the
-    /// shell was in is picked up the same way, so the call runs where it was
-    /// asked.
+    /// A fresh provider knows nothing of the CLI's session, as after a worker
+    /// restart. When the last reply in the transcript recorded one, either as
+    /// its [`ModelMessage::provider_session`] or in a parked permission call,
+    /// the CLI is still at that point, so the run continues it and sends only
+    /// what came after: new messages, or a decision and any message typed
+    /// meanwhile. A reply from another provider records none, so the CLI is
+    /// never resumed past turns it did not see. The directory the shell was in
+    /// is picked up from a parked call, so the call runs where it was asked.
     fn restore_parked_session(&mut self, messages: &[ModelMessage]) {
         let Some(index) = messages
             .iter()
@@ -191,6 +196,15 @@ impl ClaudeCodeProvider {
         else {
             return;
         };
+        if let Some(id) = messages[index]
+            .provider_session
+            .as_deref()
+            .and_then(|tagged| tagged.strip_prefix(SESSION_TAG))
+            .filter(|id| !id.is_empty())
+        {
+            self.claude_session = Some(id.to_owned());
+            self.delivered = index + 1;
+        }
         let Some(call) = messages[index]
             .tool_calls
             .iter()
@@ -212,6 +226,20 @@ impl ClaudeCodeProvider {
             .and_then(serde_json::Value::as_str)
         {
             self.shell_cwd = Some(PathBuf::from(dir));
+        }
+    }
+
+    /// Tells the runtime which CLI conversation this turn belongs to, so the
+    /// reply records it and a provider built after a restart resumes it.
+    fn report_session(&self, sink: &mut dyn ModelStreamSink) -> Result<StreamFlow> {
+        match &self.claude_session {
+            Some(id) => emit(
+                sink,
+                ModelStreamEvent::ProviderSession {
+                    id: format!("{SESSION_TAG}{id}"),
+                },
+            ),
+            None => Ok(StreamFlow::Continue),
         }
     }
 
@@ -1017,6 +1045,7 @@ impl ModelProvider for ClaudeCodeProvider {
             }
             return Err(error);
         }
+        self.report_session(sink)?;
         if let Opening::Answer(_, decision) = &opening {
             let verdict = match decision {
                 PermissionDecision::Allow { .. } => "approved",
@@ -1111,7 +1140,7 @@ impl ModelProvider for ClaudeCodeProvider {
                     if let Some(dir) = shell_cwd {
                         self.shell_cwd = Some(dir);
                     }
-                    StreamFlow::Continue
+                    self.report_session(sink)?
                 }
                 ClaudeEvent::TextDelta {
                     text,
@@ -1231,6 +1260,7 @@ impl ModelProvider for ClaudeCodeProvider {
                     usage.cached_input_tokens += summary.usage.cache_read;
                     if let Some(id) = summary.session_id.clone() {
                         self.claude_session = Some(id);
+                        self.report_session(sink)?;
                     }
                     if !queued.is_empty() {
                         // Messages written while a call waited go in now that

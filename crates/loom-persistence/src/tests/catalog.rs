@@ -487,6 +487,7 @@ fn session_and_workspace_settings_are_bounded_indexed_and_atomic() {
                 tool_call_id: None,
                 tool_calls: Vec::new(),
                 reasoning_content: None,
+                provider_session: None,
             },
             DurableRunMessage {
                 timeline_ordinal: 0,
@@ -500,6 +501,7 @@ fn session_and_workspace_settings_are_bounded_indexed_and_atomic() {
                     arguments: serde_json::json!({"path": "src/main.rs"}),
                 }],
                 reasoning_content: Some("step-by-step".to_owned()),
+                provider_session: Some("claude-code:conversation-1".to_owned()),
             },
         ],
     )]);
@@ -1638,6 +1640,7 @@ fn deleted_sessions_lose_their_rows_and_unused_content_in_one_transaction() {
                 tool_call_id: None,
                 tool_calls: Vec::new(),
                 reasoning_content: None,
+                provider_session: None,
             }],
         ),
         (
@@ -1650,6 +1653,7 @@ fn deleted_sessions_lose_their_rows_and_unused_content_in_one_transaction() {
                 tool_call_id: None,
                 tool_calls: Vec::new(),
                 reasoning_content: None,
+                provider_session: None,
             }],
         ),
     ]);

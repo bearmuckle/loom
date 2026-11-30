@@ -203,6 +203,7 @@ impl AgentRuntime {
             tool_call_id: Some(tool_call_id),
             tool_calls: Vec::new(),
             reasoning_content: None,
+            provider_session: None,
         });
         events.extend(self.set_state(AgentRunState::Executing));
         Ok(RunProgress::running(events))

@@ -86,7 +86,11 @@ struct RetrySink<'a> {
 
 impl ModelStreamSink for RetrySink<'_> {
     fn emit(&mut self, event: ModelStreamEvent) -> Result<StreamFlow> {
-        self.started = true;
+        // Naming the harness conversation is bookkeeping, not output, so a
+        // retry after it duplicates nothing.
+        if !matches!(event, ModelStreamEvent::ProviderSession { .. }) {
+            self.started = true;
+        }
         self.inner.emit(event)
     }
 }
@@ -347,5 +351,53 @@ mod tests {
         assert_eq!(parse_retry_after("0"), Some(Duration::ZERO));
         assert_eq!(parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT"), None);
         assert_eq!(parse_retry_after("nonsense"), None);
+    }
+
+    /// A harness may name its conversation before anything else; that alone
+    /// is no output, so a failure right after it is still retried.
+    #[test]
+    fn naming_the_conversation_does_not_stop_a_retry() {
+        struct NamingProvider {
+            descriptor: ModelDescriptor,
+            attempts: Arc<AtomicUsize>,
+        }
+
+        impl ModelProvider for NamingProvider {
+            fn descriptor(&self) -> &ModelDescriptor {
+                &self.descriptor
+            }
+
+            fn stream(
+                &mut self,
+                _request: &ModelRequest,
+                _cancel: &CancellationToken,
+                sink: &mut dyn ModelStreamSink,
+            ) -> Result<()> {
+                let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
+                sink.emit(ModelStreamEvent::ProviderSession {
+                    id: "claude-code:conversation".to_owned(),
+                })?;
+                if attempt == 0 {
+                    return Err(retryable());
+                }
+                Ok(())
+            }
+        }
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let mut provider = NamingProvider {
+            descriptor: descriptor(),
+            attempts: Arc::clone(&attempts),
+        };
+        let mut sink = CollectingSink::default();
+        let result = stream_with_retry(
+            &mut provider,
+            &request(),
+            &CancellationToken::new(),
+            &mut sink,
+            no_wait(),
+        );
+        assert!(result.is_ok());
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
     }
 }

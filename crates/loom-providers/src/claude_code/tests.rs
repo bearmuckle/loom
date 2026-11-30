@@ -73,6 +73,55 @@ fn a_fresh_session_whose_last_turn_is_a_reply_asks_to_continue() {
     assert!(prompt.contains("continue from where it stops"), "{prompt}");
 }
 
+fn tagged(role: MessageRole, text: &str, session: &str) -> ModelMessage {
+    let mut message = message(role, text);
+    message.provider_session = Some(session.to_owned());
+    message
+}
+
+#[test]
+fn a_fresh_provider_resumes_the_conversation_its_last_reply_recorded() {
+    // As after a worker restart: the provider is new, the reply is not parked.
+    let mut provider = ClaudeCodeProvider::new(descriptor("sonnet"), "claude");
+    let (prompt, _) = provider.next_prompt(&request(vec![
+        message(MessageRole::User, "one"),
+        tagged(MessageRole::Assistant, "two", "claude-code:s-5"),
+        message(MessageRole::User, "three"),
+    ]));
+    assert_eq!(prompt, "three");
+    assert_eq!(provider.claude_session.as_deref(), Some("s-5"));
+    assert_eq!(provider.delivered, 2);
+}
+
+#[test]
+fn a_conversation_another_harness_or_an_older_reply_recorded_is_not_resumed() {
+    for messages in [
+        vec![
+            message(MessageRole::User, "one"),
+            tagged(MessageRole::Assistant, "two", "antigravity:s-5"),
+            message(MessageRole::User, "three"),
+        ],
+        // A later reply from another provider: the CLI never saw it.
+        vec![
+            message(MessageRole::User, "one"),
+            tagged(MessageRole::Assistant, "two", "claude-code:s-5"),
+            message(MessageRole::User, "three"),
+            message(MessageRole::Assistant, "four"),
+            message(MessageRole::User, "five"),
+        ],
+        vec![
+            message(MessageRole::User, "one"),
+            tagged(MessageRole::Assistant, "two", "claude-code:"),
+            message(MessageRole::User, "three"),
+        ],
+    ] {
+        let mut provider = ClaudeCodeProvider::new(descriptor("sonnet"), "claude");
+        let (prompt, _) = provider.next_prompt(&request(messages));
+        assert!(prompt.contains("[User] one"), "{prompt}");
+        assert_eq!(provider.claude_session, None);
+    }
+}
+
 #[test]
 fn a_blocked_account_says_why_and_a_warned_one_does_not() {
     let window = |name: &str, status: Option<&str>, resets_at| UsageLimitWindow {
@@ -726,6 +775,11 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"
     );
     assert_eq!(provider.claude_session.as_deref(), Some("s-9"));
     assert_eq!(provider.delivered, 2);
+    // The reply records the conversation, so a provider built after a
+    // restart can resume it.
+    assert!(sink.events.contains(&ModelStreamEvent::ProviderSession {
+        id: "claude-code:s-9".to_owned()
+    }));
 
     // The request the script saw: the alias, the first prompt, and the first line.
     let seen = std::fs::read_to_string(&args_file).unwrap();

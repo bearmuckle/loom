@@ -35,6 +35,24 @@ impl AgentRuntime {
         self.push_message(message);
     }
 
+    /// Keeps the harness conversation the step reported on the step's own
+    /// assistant message, where a provider built after a restart looks for it.
+    /// The id may arrive before that message exists, so this runs after every
+    /// streamed event; a step that writes no assistant message keeps nothing.
+    pub(crate) fn tag_provider_session(&mut self, ctx: &StepContext) {
+        let Some(id) = &ctx.provider_session else {
+            return;
+        };
+        if let Some(message) = self.messages.get_mut(ctx.first_message..).and_then(|step| {
+            step.iter_mut()
+                .rev()
+                .find(|message| message.role == MessageRole::Assistant)
+        }) && message.provider_session.as_ref() != Some(id)
+        {
+            message.provider_session = Some(id.clone());
+        }
+    }
+
     pub(crate) fn append_assistant_tool_call(&mut self, call: ToolCall) {
         if let Some(last) = self.messages.last_mut()
             && last.role == MessageRole::Assistant
@@ -49,6 +67,7 @@ impl AgentRuntime {
             tool_call_id: None,
             tool_calls: vec![call],
             reasoning_content: None,
+            provider_session: None,
         });
     }
 

@@ -686,6 +686,7 @@ mod tests {
                 tool_call_id: None,
                 tool_calls: vec![call.clone()],
                 reasoning_content: None,
+                provider_session: None,
             },
             ModelMessage {
                 role: MessageRole::Tool,
@@ -694,6 +695,7 @@ mod tests {
                 tool_call_id: Some(call.id),
                 tool_calls: Vec::new(),
                 reasoning_content: None,
+                provider_session: None,
             },
         ]
     }

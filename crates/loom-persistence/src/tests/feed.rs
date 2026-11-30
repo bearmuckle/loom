@@ -75,6 +75,7 @@ fn run_checkpoint_is_scoped_and_rolls_back_session_and_run_with_feed_failure() {
                 tool_call_id: None,
                 tool_calls: Vec::new(),
                 reasoning_content: None,
+                provider_session: None,
             },
             DurableRunMessage {
                 timeline_ordinal: 2,
@@ -84,6 +85,7 @@ fn run_checkpoint_is_scoped_and_rolls_back_session_and_run_with_feed_failure() {
                 tool_call_id: None,
                 tool_calls: Vec::new(),
                 reasoning_content: None,
+                provider_session: None,
             },
         ],
     )]);
@@ -211,6 +213,7 @@ fn run_checkpoint_is_scoped_and_rolls_back_session_and_run_with_feed_failure() {
                 tool_call_id: None,
                 tool_calls: Vec::new(),
                 reasoning_content: None,
+                provider_session: None,
             },
             DurableRunMessage {
                 timeline_ordinal: 6,
@@ -220,6 +223,7 @@ fn run_checkpoint_is_scoped_and_rolls_back_session_and_run_with_feed_failure() {
                 tool_call_id: None,
                 tool_calls: Vec::new(),
                 reasoning_content: None,
+                provider_session: None,
             },
         ],
     };
@@ -320,6 +324,7 @@ fn run_checkpoint_is_scoped_and_rolls_back_session_and_run_with_feed_failure() {
             tool_call_id: None,
             tool_calls: Vec::new(),
             reasoning_content: None,
+            provider_session: None,
         }],
     };
     let empty_feed = DurableFeedState {

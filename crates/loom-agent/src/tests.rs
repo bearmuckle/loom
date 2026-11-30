@@ -26,6 +26,7 @@ fn repairs_unpaired_tool_messages_for_provider_requests() {
         tool_call_id: None,
         tool_calls: vec![call.clone()],
         reasoning_content: None,
+        provider_session: None,
     };
     let source_output = ModelMessage {
         role: MessageRole::Tool,
@@ -34,6 +35,7 @@ fn repairs_unpaired_tool_messages_for_provider_requests() {
         tool_call_id: Some(call.id),
         tool_calls: Vec::new(),
         reasoning_content: None,
+        provider_session: None,
     };
     let repaired = repair_tool_transcript(
         vec![
@@ -45,6 +47,7 @@ fn repairs_unpaired_tool_messages_for_provider_requests() {
                 tool_call_id: Some(loom_core::ToolCallId::new()),
                 tool_calls: Vec::new(),
                 reasoning_content: None,
+                provider_session: None,
             },
         ],
         &[source_output],
@@ -74,6 +77,7 @@ fn repairs_a_tool_result_that_sits_behind_an_intervening_turn() {
         tool_call_id: Some(call.id),
         tool_calls: Vec::new(),
         reasoning_content: None,
+        provider_session: None,
     };
     let mut notice = ModelMessage::new(
         MessageRole::User,
@@ -88,6 +92,7 @@ fn repairs_a_tool_result_that_sits_behind_an_intervening_turn() {
             tool_call_id: None,
             tool_calls: vec![call.clone()],
             reasoning_content: None,
+            provider_session: None,
         },
         notice.clone(),
         tool_result.clone(),
@@ -3628,6 +3633,7 @@ fn context_checkpoint_survives_recovery_and_advances_only_for_new_history() {
         tool_call_id: None,
         tool_calls: vec![missing_output_call],
         reasoning_content: None,
+        provider_session: None,
     });
     for i in 0..30 {
         runtime.messages.push(ModelMessage::new(
@@ -4457,5 +4463,48 @@ fn replacing_the_provider_keeps_the_run_model_pricing_and_cursor() {
     assert_eq!(runtime.options.input_cost_micros_per_1k, 7);
     assert_eq!(runtime.options.output_cost_micros_per_1k, 11);
     assert!(published.lock().unwrap().is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A harness names its conversation before its reply exists; the reply still
+/// records it, so a provider built after a restart can resume it.
+#[test]
+fn the_step_reply_records_the_conversation_its_harness_named() {
+    let root = workspace();
+    let tools = ToolExecutor::new(&root).unwrap();
+    let provider = DeterministicProvider {
+        descriptor: loom_providers::deterministic_descriptor(),
+        steps: vec![vec![
+            ModelStreamEvent::ProviderSession {
+                id: "claude-code:s-1".to_owned(),
+            },
+            ModelStreamEvent::TextDelta {
+                text: "hello".to_owned(),
+            },
+            ModelStreamEvent::Completed {
+                reason: loom_model::FinishReason::Stop,
+            },
+        ]],
+        cursor: 0,
+    };
+    let task = AgentTask::new("greet", ModelId::new("deterministic/demo")).unwrap();
+    let mut runtime = AgentRuntime::new(AgentSessionId::new(), task, Box::new(provider), tools);
+
+    runtime.start().unwrap();
+
+    let messages = runtime.messages();
+    let reply = messages
+        .iter()
+        .rfind(|message| message.role == MessageRole::Assistant)
+        .unwrap();
+    assert_eq!(reply.content, "hello");
+    assert_eq!(reply.provider_session.as_deref(), Some("claude-code:s-1"));
+    // Only the reply carries it: the task message is not the harness's.
+    assert!(
+        messages
+            .iter()
+            .filter(|message| message.role != MessageRole::Assistant)
+            .all(|message| message.provider_session.is_none())
+    );
     fs::remove_dir_all(root).unwrap();
 }

@@ -199,7 +199,12 @@ impl AgentRuntime {
             },
         }));
         self.provider_cursor = self.provider_cursor.saturating_add(1);
-        let mut ctx = StepContext::new(step_id, self.step_index, model_activity_id);
+        let mut ctx = StepContext::new(
+            step_id,
+            self.step_index,
+            model_activity_id,
+            self.messages.len(),
+        );
         self.flush_prefix(events);
         let base = self.flush_offset;
         let token = self.control.stream_token();
@@ -383,6 +388,7 @@ impl AgentRuntime {
                     tool_call_id: Some(call.id),
                     tool_calls: Vec::new(),
                     reasoning_content: None,
+                    provider_session: None,
                 });
                 events
                     .push(self.update_activity_status(call.id, AgentActivityStatus::AwaitingInput));
@@ -515,6 +521,7 @@ impl AgentRuntime {
         ctx: &mut StepContext,
     ) -> Result<StreamFlow> {
         let flow = self.handle_stream_event_inner(event, ctx);
+        self.tag_provider_session(ctx);
         publish_events(self.observer.as_deref(), &ctx.events, &mut ctx.published);
         flow
     }
@@ -550,6 +557,7 @@ impl AgentRuntime {
                     });
                 }
             }
+            ModelStreamEvent::ProviderSession { id } => ctx.provider_session = Some(id),
             ModelStreamEvent::ToolCallDelta { call } => {
                 self.active_message_id = None;
                 if self
@@ -610,6 +618,7 @@ impl AgentRuntime {
                         tool_call_id: Some(result.tool_call_id),
                         tool_calls: Vec::new(),
                         reasoning_content: None,
+                        provider_session: None,
                     });
                     self.step_id = None;
                     self.step_index = self.step_index.saturating_add(1);
@@ -661,6 +670,7 @@ impl AgentRuntime {
                         tool_call_id: Some(result.tool_call_id),
                         tool_calls: Vec::new(),
                         reasoning_content: None,
+                        provider_session: None,
                     });
                     return Ok(StreamFlow::Stop);
                 }
@@ -689,6 +699,7 @@ impl AgentRuntime {
                             tool_call_id: Some(call.id),
                             tool_calls: Vec::new(),
                             reasoning_content: None,
+                            provider_session: None,
                         });
                         return Ok(StreamFlow::Continue);
                     }
@@ -760,6 +771,7 @@ impl AgentRuntime {
                             tool_call_id: Some(call.id),
                             tool_calls: Vec::new(),
                             reasoning_content: None,
+                            provider_session: None,
                         });
                         return Ok(StreamFlow::Stop);
                     }
@@ -795,6 +807,7 @@ impl AgentRuntime {
                         tool_call_id: Some(result.tool_call_id),
                         tool_calls: Vec::new(),
                         reasoning_content: None,
+                        provider_session: None,
                     });
                     self.step_id = None;
                     self.step_index = self.step_index.saturating_add(1);
@@ -845,6 +858,7 @@ impl AgentRuntime {
                             tool_call_id: Some(call.id),
                             tool_calls: Vec::new(),
                             reasoning_content: None,
+                            provider_session: None,
                         });
                         return Ok(StreamFlow::Stop);
                     };
@@ -984,6 +998,7 @@ impl AgentRuntime {
                     tool_call_id: Some(call.id),
                     tool_calls: Vec::new(),
                     reasoning_content: None,
+                    provider_session: None,
                 });
                 self.invalid_tool_call_retries = self.invalid_tool_call_retries.saturating_add(1);
                 log::warn!(
@@ -1059,6 +1074,7 @@ impl AgentRuntime {
                                 tool_call_id: None,
                                 tool_calls: Vec::new(),
                                 reasoning_content: None,
+                                provider_session: None,
                             });
                             ctx.completion_guarded = true;
                         } else if self.continue_toward_goal(ctx) {
@@ -1092,6 +1108,7 @@ impl AgentRuntime {
                                 tool_call_id: None,
                                 tool_calls: Vec::new(),
                                 reasoning_content: None,
+                                provider_session: None,
                             });
                             ctx.continue_after_truncation = true;
                             log::warn!(
@@ -1185,6 +1202,7 @@ impl AgentRuntime {
             tool_call_id: Some(result.tool_call_id),
             tool_calls: Vec::new(),
             reasoning_content: None,
+            provider_session: None,
         });
         self.complete_step(ctx);
         log::info!(
@@ -1224,6 +1242,7 @@ impl AgentRuntime {
             tool_call_id: None,
             tool_calls: Vec::new(),
             reasoning_content: None,
+            provider_session: None,
         });
         ctx.continue_after_goal = true;
         log::info!(

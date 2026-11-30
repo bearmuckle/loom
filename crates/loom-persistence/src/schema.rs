@@ -287,6 +287,10 @@ CREATE TABLE IF NOT EXISTS run_messages (
         CHECK(length(CAST(tool_calls AS BLOB)) <= 16777216),
     -- Provider reasoning echoed back on assistant turns (DeepSeek thinking mode).
     reasoning_content TEXT,
+    -- The agent harness conversation kept for an assistant turn, so a provider
+    -- built after a restart continues it instead of starting from a recap.
+    provider_session TEXT CHECK(provider_session IS NULL
+        OR length(CAST(provider_session AS BLOB)) <= 1024),
     fragments TEXT NOT NULL DEFAULT '[]'
         CHECK(length(CAST(fragments AS BLOB)) <= 1048576),
     PRIMARY KEY(run_id, ordinal),
@@ -1541,6 +1545,28 @@ fn migrate_schema_transaction(connection: &Connection, from_version: u32) -> Res
                         })?;
                 }
                 version = 24;
+            }
+            // v25 keeps the agent harness conversation (Claude Code, Antigravity)
+            // on each assistant message, so it survives a worker restart. Older
+            // rows default to NULL and continue from a recap as before.
+            24 => {
+                if migration_table_exists(&transaction, "run_messages")?
+                    && !migration_column_exists(&transaction, "run_messages", "provider_session")?
+                {
+                    transaction
+                        .execute_batch(
+                            "ALTER TABLE run_messages ADD COLUMN provider_session TEXT
+                                 CHECK(provider_session IS NULL
+                                     OR length(CAST(provider_session AS BLOB)) <= 1024);",
+                        )
+                        .map_err(|error| {
+                            persistence_error(
+                                format!("could not migrate persistence schema to v25: {error}"),
+                                true,
+                            )
+                        })?;
+                }
+                version = 25;
             }
             other => return Err(unsupported_database_error(other)),
         }

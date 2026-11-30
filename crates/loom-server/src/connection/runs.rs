@@ -310,6 +310,8 @@ impl InProcessConnection {
                         tool_call_id: header.tool_call_id,
                         tool_calls: header.tool_calls,
                         reasoning_content,
+                        // Worker-internal: only the provider resumes from it.
+                        provider_session: None,
                     },
                     content_truncated,
                 })

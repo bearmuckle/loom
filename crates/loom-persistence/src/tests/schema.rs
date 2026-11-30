@@ -1325,6 +1325,61 @@ fn migrates_a_v23_database_by_adding_the_session_backend_column() {
 }
 
 #[test]
+fn migrates_a_v24_database_by_adding_the_message_provider_session_column() {
+    let path = std::env::temp_dir().join(format!(
+        "loom-persistence-migrate-v24-{}.db",
+        Uuid::new_v4()
+    ));
+    {
+        let connection = Connection::open(&path).unwrap();
+        // A v24 transcript table has no provider_session column yet.
+        connection
+            .execute_batch(
+                "CREATE TABLE run_messages (
+                     run_id BLOB NOT NULL CHECK(length(run_id) = 16),
+                     session_id BLOB NOT NULL CHECK(length(session_id) = 16),
+                     ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
+                     timeline_ordinal INTEGER NOT NULL DEFAULT 0,
+                     role TEXT NOT NULL,
+                     content_hash BLOB,
+                     name TEXT,
+                     tool_call_id BLOB,
+                     tool_calls TEXT NOT NULL DEFAULT '[]',
+                     reasoning_content TEXT,
+                     fragments TEXT NOT NULL DEFAULT '[]',
+                     PRIMARY KEY(run_id, ordinal)
+                 ) WITHOUT ROWID, STRICT;
+                 PRAGMA user_version = 24;",
+            )
+            .unwrap();
+    }
+
+    let store = FilePersistence::open(&path).unwrap();
+    store.load_sessions().unwrap();
+    drop(store);
+
+    let connection = Connection::open(&path).unwrap();
+    let version: u32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, DATABASE_SCHEMA_VERSION);
+    let has_column: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('run_messages')
+                 WHERE name='provider_session')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        has_column,
+        "the v25 migration adds the provider_session column"
+    );
+    drop(connection);
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn schema_status_detects_incompatible_state_and_resets_only_on_request() {
     let path = std::env::temp_dir().join(format!("loom-persistence-{}.db", Uuid::new_v4()));
     assert_eq!(

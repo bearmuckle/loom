@@ -171,6 +171,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     tool_call_id: None,
                     tool_calls: Vec::new(),
                     reasoning_content: None,
+                    provider_session: None,
                 },
                 DurableRunMessage {
                     timeline_ordinal: 0,
@@ -182,6 +183,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     tool_call_id: None,
                     tool_calls: Vec::new(),
                     reasoning_content: None,
+                    provider_session: None,
                 },
                 DurableRunMessage {
                     timeline_ordinal: 0,
@@ -191,6 +193,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     tool_call_id: None,
                     tool_calls: Vec::new(),
                     reasoning_content: None,
+                    provider_session: None,
                 },
                 DurableRunMessage {
                     timeline_ordinal: 0,
@@ -203,6 +206,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     tool_call_id: None,
                     tool_calls: Vec::new(),
                     reasoning_content: None,
+                    provider_session: None,
                 },
             ],
         );

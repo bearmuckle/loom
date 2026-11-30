@@ -181,6 +181,9 @@ for line in sys.stdin:
     elif meth == "authenticate":
         out({{"jsonrpc": "2.0", "id": i, "error": {{"code": -32603, "message": "No browser is available here"}}}})
     elif meth in ("session/new", "session/load"):
+        if SCEN == "noload" and meth == "session/load":
+            out({{"jsonrpc": "2.0", "id": i, "error": {{"code": -32002, "message": "conversation not found"}}}})
+            continue
         if SCEN == "unsigned":
             out({{"jsonrpc": "2.0", "id": i, "error": {{"code": -32000, "message": "Authentication required"}}}})
             continue
@@ -255,6 +258,98 @@ fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("loom-agy-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     dir
+}
+
+/// The first prompt `agy` was sent, and the conversations the sink was told.
+#[cfg(unix)]
+fn first_prompt_and_sessions(
+    dir: &Path,
+    sink: &loom_model::CollectingSink,
+) -> (String, Vec<String>) {
+    let prompt = recorded(dir)
+        .iter()
+        .find(|entry| entry["method"] == "session/prompt")
+        .and_then(|entry| {
+            entry["params"]["prompt"][0]["text"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .unwrap();
+    let sessions = sink
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            ModelStreamEvent::ProviderSession { id } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    (prompt, sessions)
+}
+
+/// As after a worker restart: the last reply recorded its conversation, so a
+/// new process loads it and is sent only the new message.
+#[cfg(unix)]
+#[test]
+fn a_fresh_provider_loads_the_conversation_its_last_reply_recorded() {
+    let dir = temp_dir("tagged");
+    let script = fake_agy(&dir, "basic");
+    let mut provider = AntigravityProvider::new(descriptor("default"), &script);
+    provider.bind_workspace(&dir);
+    let mut reply = message(MessageRole::Assistant, "listed");
+    reply.provider_session = Some("antigravity:s-old".to_owned());
+    let mut sink = loom_model::CollectingSink::default();
+    provider
+        .stream(
+            &request(vec![
+                message(MessageRole::User, "list"),
+                reply,
+                message(MessageRole::User, "next"),
+            ]),
+            &CancellationToken::default(),
+            &mut sink,
+        )
+        .unwrap();
+    assert!(
+        recorded(&dir)
+            .iter()
+            .any(|entry| entry["method"] == "session/load"
+                && entry["params"]["sessionId"] == "s-old")
+    );
+    let (prompt, sessions) = first_prompt_and_sessions(&dir, &sink);
+    assert_eq!(prompt, "next");
+    assert_eq!(sessions, vec!["antigravity:s-old".to_owned()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A conversation `agy` can no longer load is replaced by a new one, which
+/// is given the recap instead of only the newest message.
+#[cfg(unix)]
+#[test]
+fn a_conversation_agy_cannot_load_is_replaced_and_given_the_recap() {
+    let dir = temp_dir("noload");
+    let script = fake_agy(&dir, "noload");
+    let mut provider = AntigravityProvider::new(descriptor("default"), &script);
+    provider.bind_workspace(&dir);
+    let mut reply = message(MessageRole::Assistant, "listed");
+    reply.provider_session = Some("antigravity:s-gone".to_owned());
+    let mut sink = loom_model::CollectingSink::default();
+    provider
+        .stream(
+            &request(vec![
+                message(MessageRole::User, "list"),
+                reply,
+                message(MessageRole::User, "next"),
+            ]),
+            &CancellationToken::default(),
+            &mut sink,
+        )
+        .unwrap();
+    let (prompt, sessions) = first_prompt_and_sessions(&dir, &sink);
+    assert!(prompt.contains("[User] list"), "{prompt}");
+    assert!(prompt.ends_with("next"), "{prompt}");
+    assert_eq!(sessions, vec!["antigravity:s-1".to_owned()]);
+    assert_eq!(provider.acp_session.as_deref(), Some("s-1"));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// One test plays a whole conversation on one fake: two turns on the kept

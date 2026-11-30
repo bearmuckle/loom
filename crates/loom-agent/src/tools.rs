@@ -73,6 +73,7 @@ impl AgentRuntime {
             tool_call_id: Some(result.tool_call_id),
             tool_calls: Vec::new(),
             reasoning_content: None,
+            provider_session: None,
         });
     }
 
@@ -179,6 +180,7 @@ impl AgentRuntime {
             tool_call_id: Some(result.tool_call_id),
             tool_calls: Vec::new(),
             reasoning_content: None,
+            provider_session: None,
         });
         result
     }

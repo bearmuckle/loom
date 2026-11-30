@@ -392,6 +392,7 @@ fn run_checkpoint_collects_content_orphaned_by_its_own_transcript_reset() {
             tool_call_id: None,
             tool_calls: Vec::new(),
             reasoning_content: None,
+            provider_session: None,
         }],
     )]);
     let summaries = BTreeMap::from([(run_id, summary.clone())]);
@@ -437,6 +438,7 @@ fn run_checkpoint_collects_content_orphaned_by_its_own_transcript_reset() {
             tool_call_id: None,
             tool_calls: Vec::new(),
             reasoning_content: None,
+            provider_session: None,
         }],
     };
     let runtime_config = DurableRunRuntimeConfig {

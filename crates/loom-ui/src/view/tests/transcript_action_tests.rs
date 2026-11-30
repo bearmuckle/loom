@@ -124,6 +124,7 @@ fn transcript_pages_and_messages_update_state(cx: &mut TestAppContext) {
                         tool_call_id: None,
                         tool_calls: Vec::new(),
                         reasoning_content: None,
+                        provider_session: None,
                     },
                 ),
                 (
@@ -136,6 +137,7 @@ fn transcript_pages_and_messages_update_state(cx: &mut TestAppContext) {
                         tool_call_id: None,
                         tool_calls: Vec::new(),
                         reasoning_content: None,
+                        provider_session: None,
                     },
                 ),
             ],

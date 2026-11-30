@@ -18,6 +18,7 @@ pub(crate) fn durable_run_messages_from_runtime(
             tool_call_id: message.tool_call_id,
             tool_calls: message.tool_calls.clone(),
             reasoning_content: message.reasoning_content.clone(),
+            provider_session: message.provider_session.clone(),
         })
         .collect())
 }
@@ -60,6 +61,7 @@ pub(crate) fn persisted_run_messages(messages: Vec<DurableRunMessage>) -> Vec<Mo
             tool_call_id: message.tool_call_id,
             tool_calls: message.tool_calls,
             reasoning_content: message.reasoning_content,
+            provider_session: message.provider_session,
         })
         .collect()
 }

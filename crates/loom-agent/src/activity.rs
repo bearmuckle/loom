@@ -243,6 +243,7 @@ pub(crate) fn repair_tool_transcript(
                         tool_call_id: Some(call.id),
                         tool_calls: Vec::new(),
                         reasoning_content: None,
+                        provider_session: None,
                     }),
             );
         }

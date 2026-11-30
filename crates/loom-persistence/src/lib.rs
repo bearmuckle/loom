@@ -75,7 +75,7 @@ pub use schema::*;
 /// column where the payload column already exists. The upgrade path
 /// additionally re-applies the idempotent baseline batches, so a bump is what
 /// hands new baseline objects (such as indexes) to existing databases.
-const DATABASE_SCHEMA_VERSION: u32 = 24;
+const DATABASE_SCHEMA_VERSION: u32 = 25;
 /// Oldest schema version that the migration ladder can upgrade in place.
 const DATABASE_MIN_MIGRATABLE_VERSION: u32 = 2;
 /// Maximum UTF-8 bytes stored for a raw or provider-qualified model selector.
@@ -361,6 +361,8 @@ pub struct DurableRunMessage {
     /// Provider reasoning that must be echoed back on assistant turns
     /// (for example DeepSeek thinking mode).
     pub reasoning_content: Option<String>,
+    /// The agent harness conversation kept for this assistant turn.
+    pub provider_session: Option<String>,
 }
 
 /// A normal worker checkpoint writes only the mutable transcript tail. A retry
@@ -383,6 +385,8 @@ pub struct DurableRunMessageHeader {
     pub tool_calls: Vec<loom_model::ToolCall>,
     /// Provider reasoning retained on the assistant turn for replay.
     pub reasoning_content: Option<String>,
+    /// The agent harness conversation kept for this assistant turn.
+    pub provider_session: Option<String>,
 }
 
 pub type DurableRunActivities = BTreeMap<RunId, Vec<AgentActivityRecord>>;

@@ -43,6 +43,9 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 const AUTH_METHOD: &str = "oauth-personal";
 /// The permission call argument that keeps `agy`'s conversation id.
 const ACP_SESSION_ARGUMENT: &str = "acp_session";
+/// What an `agy` conversation id is prefixed with in
+/// [`ModelMessage::provider_session`], so another harness never resumes it.
+const SESSION_TAG: &str = "antigravity:";
 
 pub struct AntigravityProvider {
     descriptor: ModelDescriptor,
@@ -129,8 +132,11 @@ impl AntigravityProvider {
         }
     }
 
-    /// Picks up the `agy` conversation a parked approval left behind, so a new
-    /// process loads it and is told only the decision and what came after.
+    /// Picks up the `agy` conversation the last reply left behind, recorded
+    /// as its [`ModelMessage::provider_session`] or in a parked approval, so a
+    /// new process loads it and is told only what came after. A reply from
+    /// another provider records none, so `agy` never misses turns it did not
+    /// see.
     fn restore_parked_session(&mut self, messages: &[ModelMessage]) {
         let Some(index) = messages
             .iter()
@@ -138,6 +144,15 @@ impl AntigravityProvider {
         else {
             return;
         };
+        if let Some(id) = messages[index]
+            .provider_session
+            .as_deref()
+            .and_then(|tagged| tagged.strip_prefix(SESSION_TAG))
+            .filter(|id| !id.is_empty())
+        {
+            self.acp_session = Some(id.to_owned());
+            self.delivered = index + 1;
+        }
         let parked = messages[index]
             .tool_calls
             .iter()
@@ -510,9 +525,12 @@ impl ModelProvider for AntigravityProvider {
                 if self.acp_session.is_none() && self.delivered == 0 {
                     self.restore_parked_session(&request.messages);
                 }
+                // `open` forgets a conversation it could not load, so the
+                // prompt is built before the new one is recorded: a new
+                // conversation is given the recap, a loaded one only what is new.
                 let (client, session_id) = self.open(&cwd)?;
-                self.acp_session = Some(session_id.clone());
                 let prompt = self.next_prompt(request);
+                self.acp_session = Some(session_id.clone());
                 (
                     live::Live::new(client, launch, session_id),
                     Opening::Prompt(prompt),
@@ -529,6 +547,12 @@ impl ModelProvider for AntigravityProvider {
             ));
         }
         let session_id = kept.session_id.clone();
+        emit(
+            sink,
+            ModelStreamEvent::ProviderSession {
+                id: format!("{SESSION_TAG}{session_id}"),
+            },
+        )?;
         let opened = match &opening {
             Opening::Prompt(prompt) => kept.client.start_prompt(&session_id, prompt).map(drop),
             Opening::Answer(request_id, outcome, _) => {

@@ -178,6 +178,12 @@ pub struct ModelMessage {
     /// (e.g. DeepSeek thinking mode).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_content: Option<String>,
+    /// The conversation an agent harness (Claude Code, Antigravity) kept for
+    /// this assistant turn, prefixed with the harness's provider id. A provider
+    /// built after a worker restart continues that conversation instead of
+    /// starting a new one from a recap. Never sent to a model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_session: Option<String>,
 }
 
 impl ModelMessage {
@@ -189,6 +195,7 @@ impl ModelMessage {
             tool_call_id: None,
             tool_calls: Vec::new(),
             reasoning_content: None,
+            provider_session: None,
         }
     }
 }
@@ -316,6 +323,12 @@ pub enum ModelStreamEvent {
     /// limits never emit this variant.
     Limits {
         limits: UsageLimits,
+    },
+    /// The conversation an agent harness kept for this turn; see
+    /// [`ModelMessage::provider_session`]. Providers that keep no conversation
+    /// of their own never emit this variant.
+    ProviderSession {
+        id: String,
     },
     Completed {
         reason: FinishReason,

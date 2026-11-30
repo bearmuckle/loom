@@ -1086,7 +1086,7 @@ impl FilePersistence {
         let mut statement = connection
             .prepare(
                 "SELECT ordinal, timeline_ordinal, role, content_hash, name, tool_call_id,
-                        tool_calls, reasoning_content
+                        tool_calls, reasoning_content, provider_session
                       FROM run_messages WHERE run_id=?1 ORDER BY ordinal",
             )
             .map_err(|error| {
@@ -1103,6 +1103,7 @@ impl FilePersistence {
                     row.get::<_, Option<Vec<u8>>>(5)?,
                     row.get::<_, String>(6)?,
                     row.get::<_, Option<String>>(7)?,
+                    row.get::<_, Option<String>>(8)?,
                 ))
             })
             .map_err(|error| {
@@ -1118,6 +1119,7 @@ impl FilePersistence {
                 tool_call_id,
                 tool_calls,
                 reasoning_content,
+                provider_session,
             ) = row.map_err(|error| {
                 persistence_error(format!("could not read run message: {error}"), true)
             })?;
@@ -1183,6 +1185,7 @@ impl FilePersistence {
                 tool_call_id,
                 tool_calls,
                 reasoning_content,
+                provider_session,
             })
         })
         .collect()
@@ -1516,7 +1519,7 @@ impl FilePersistence {
                             0
                         ),
                         m.name, m.tool_call_id, m.tool_calls, m.fragments,
-                        m.reasoning_content
+                        m.reasoning_content, m.provider_session
                  FROM run_messages m
                  WHERE m.run_id=?1 AND (?2 IS NULL OR m.ordinal < ?2)
                  ORDER BY m.ordinal DESC LIMIT ?3",
@@ -1542,6 +1545,7 @@ impl FilePersistence {
                         row.get::<_, String>(6)?,
                         row.get::<_, String>(7)?,
                         row.get::<_, Option<String>>(8)?,
+                        row.get::<_, Option<String>>(9)?,
                     ))
                 },
             )
@@ -1559,6 +1563,7 @@ impl FilePersistence {
                 tool_calls,
                 fragments,
                 reasoning_content,
+                provider_session,
             ) = row.map_err(|error| {
                 persistence_error(format!("could not read run message header: {error}"), true)
             })?;
@@ -1601,6 +1606,7 @@ impl FilePersistence {
                 tool_call_id: decode_optional_tool_call_id(tool_call_id)?,
                 tool_calls,
                 reasoning_content,
+                provider_session,
             })
         })
         .collect()

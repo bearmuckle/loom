@@ -97,6 +97,11 @@ struct StepContext {
     /// calls the turn already had allowed, so the run never rests in
     /// `Executing` while an approval or an input prompt is still pending.
     deferred_block: Option<DeferredBlock>,
+    /// Where this step's messages start, so only its own assistant message is
+    /// tagged with [`StepContext::provider_session`].
+    first_message: usize,
+    /// The conversation the provider's agent harness reported for this step.
+    provider_session: Option<String>,
 }
 
 /// A tool call the turn stops at because it needs a person.
@@ -118,7 +123,12 @@ pub(crate) enum DeferredBlock {
 }
 
 impl StepContext {
-    fn new(step_id: StepId, step_index: u32, activity_id: ActivityId) -> Self {
+    fn new(
+        step_id: StepId,
+        step_index: u32,
+        activity_id: ActivityId,
+        first_message: usize,
+    ) -> Self {
         Self {
             step_id,
             step_index,
@@ -133,6 +143,8 @@ impl StepContext {
             activity_id,
             buffered_tools: Vec::new(),
             deferred_block: None,
+            first_message,
+            provider_session: None,
         }
     }
 }
