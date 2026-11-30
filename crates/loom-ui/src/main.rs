@@ -18,6 +18,8 @@ mod identity_store;
 #[cfg(all(not(target_family = "wasm"), test))]
 mod local_backend;
 mod preferences;
+#[cfg(any(target_family = "wasm", test))]
+mod request_gate;
 mod session_reference;
 #[cfg(not(target_family = "wasm"))]
 mod ssh_worker;

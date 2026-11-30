@@ -490,16 +490,7 @@ impl RequestClass {
 /// connection is busy with pipelined ordinary requests, so they draw on their
 /// own in-flight permits; see [`InFlightLimits`].
 pub(super) fn is_control_or_interrupt_request(request: &ClientRequest) -> bool {
-    matches!(
-        request,
-        ClientRequest::Control(_)
-            | ClientRequest::Run(RunRequest::InterruptAgentRun { .. })
-            | ClientRequest::Run(RunRequest::ApproveAgentAction { .. })
-            | ClientRequest::Run(RunRequest::RejectAgentAction { .. })
-            | ClientRequest::Project(ProjectRequest::ControlProjectChild { .. })
-            | ClientRequest::Task(TaskRequest::CancelSessionTask { .. })
-            | ClientRequest::Terminal(TerminalRequest::CancelSessionTerminal { .. })
-    )
+    request.is_control_or_interrupt()
 }
 
 /// The in-flight request permits of one connection, one pool per request class.

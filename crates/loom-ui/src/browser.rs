@@ -17,6 +17,8 @@ use loom_protocol::{
     RequestEnvelope, ResponseEnvelope, decode_event, decode_response, encode_request,
 };
 use wasm_bindgen::{JsCast, prelude::*};
+
+use crate::request_gate::RequestGate;
 use web_sys::{CloseEvent, MessageEvent, Storage, UrlSearchParams, WebSocket};
 
 const SAVED_CONNECTION_KEY: &str = "loom.bootstrap_connection";
@@ -323,6 +325,9 @@ pub(crate) struct BrowserConnection {
     _on_message: Rc<Closure<dyn FnMut(MessageEvent)>>,
     _on_error: Rc<Closure<dyn FnMut(web_sys::Event)>>,
     _on_close: Rc<Closure<dyn FnMut(CloseEvent)>>,
+    /// Holds requests past the listener's in-flight limit locally, so they
+    /// wait instead of being refused with `Backpressure`.
+    gate: RequestGate,
 }
 
 impl BrowserConnection {
@@ -403,6 +408,7 @@ impl BrowserConnection {
             _on_message: Rc::new(on_message),
             _on_error: Rc::new(on_error),
             _on_close: Rc::new(on_close),
+            gate: RequestGate::default(),
         })
     }
 
@@ -420,9 +426,11 @@ impl BrowserConnection {
     }
 
     /// Sends a request and awaits its matching response. Requests issued
-    /// before the socket finishes opening are queued and flushed on open.
+    /// before the socket finishes opening are queued and flushed on open, and
+    /// requests past the listener's in-flight limit wait for a free slot.
     pub(crate) async fn request(&self, request: RequestEnvelope) -> ResponseEnvelope {
         let request_id = request.request_id;
+        let _permit = self.gate.admit(&request.request).await;
         let frame = match encode_request(&request).map(String::from_utf8) {
             Ok(Ok(text)) => text,
             Ok(Err(error)) => {

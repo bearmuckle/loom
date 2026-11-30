@@ -143,6 +143,21 @@ fn default_sub_agent_retention_ms() -> Option<u64> {
 /// [`ClientRequest::transfers_source`].
 pub const SOURCE_TRANSFER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
+/// Most ordinary requests a remote listener runs at once for one connection by
+/// default.
+///
+/// A request past the limit is refused with `ErrorCode::Backpressure`, so a
+/// client that pipelines requests over one connection holds its own requests to
+/// this bound and queues the rest locally; see
+/// [`ClientRequest::is_control_or_interrupt`].
+pub const DEFAULT_MAX_IN_FLIGHT_REQUESTS: usize = 8;
+
+/// Most control and interrupt requests a remote listener runs at once for one
+/// connection by default, counted separately from
+/// [`DEFAULT_MAX_IN_FLIGHT_REQUESTS`]; see
+/// [`ClientRequest::is_control_or_interrupt`].
+pub const DEFAULT_MAX_IN_FLIGHT_CONTROL_REQUESTS: usize = 4;
+
 impl Default for ArchiveRetentionPolicy {
     fn default() -> Self {
         Self {
@@ -1034,6 +1049,27 @@ impl ClientRequest {
             Self::Repository(RepositoryRequest::AttachSessionRepository { .. })
                 | Self::Filesystem(FilesystemRequest::ImportSessionDirectory { .. })
                 | Self::Filesystem(FilesystemRequest::AttachSessionDirectory { .. })
+        )
+    }
+
+    /// Whether this is a control or interrupt request.
+    ///
+    /// These report what a worker can do (capability discovery and
+    /// negotiation, worker status) or stop work already running (run
+    /// interrupts and action approvals, project-child control, task and
+    /// terminal cancellation). A remote listener gives them their own in-flight
+    /// permits, so pipelined ordinary requests cannot refuse or delay them; see
+    /// [`DEFAULT_MAX_IN_FLIGHT_CONTROL_REQUESTS`].
+    pub const fn is_control_or_interrupt(&self) -> bool {
+        matches!(
+            self,
+            Self::Control(_)
+                | Self::Run(RunRequest::InterruptAgentRun { .. })
+                | Self::Run(RunRequest::ApproveAgentAction { .. })
+                | Self::Run(RunRequest::RejectAgentAction { .. })
+                | Self::Project(ProjectRequest::ControlProjectChild { .. })
+                | Self::Task(TaskRequest::CancelSessionTask { .. })
+                | Self::Terminal(TerminalRequest::CancelSessionTerminal { .. })
         )
     }
 }

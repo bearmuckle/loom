@@ -23,9 +23,9 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use loom_core::{ErrorCode, LoomError, RequestId, Result};
 use loom_protocol::{
-    ClientFrame, ClientRequest, ProjectRequest, RequestEnvelope, ResponseEnvelope, RunRequest,
-    SOURCE_TRANSFER_TIMEOUT, ServerEventEnvelope, TaskRequest, TerminalRequest,
-    decode_client_frame, decode_event, decode_request, encode_client_frame, encode_response,
+    ClientFrame, ClientRequest, RequestEnvelope, ResponseEnvelope, SOURCE_TRANSFER_TIMEOUT,
+    ServerEventEnvelope, decode_client_frame, decode_event, decode_request, encode_client_frame,
+    encode_response,
 };
 use tokio::{
     net::{TcpListener, TcpStream},
@@ -75,25 +75,19 @@ const CLOSE_MESSAGE_TOO_BIG: u16 = 1009;
 /// Close code sent when a person's session access is revoked.
 const CLOSE_POLICY_VIOLATION: u16 = 1008;
 const DEFAULT_OUTGOING_CAPACITY: usize = 128;
-/// Most ordinary requests one connection may have in flight at once.
+/// Most ordinary requests one connection may have in flight at once, and most
+/// control and interrupt requests, counted separately.
 ///
 /// Every received frame runs on a blocking thread, and Tokio's blocking queue
 /// is unbounded, so without an explicit bound a client that pipelines frames
 /// can queue unlimited blocking work and occupy the pool that other clients'
 /// control and interrupt requests need. The frame that finds the limit reached
 /// is refused with [`ErrorCode::Backpressure`] naming the limit; see
-/// [`InFlightLimits`]. Set the limit with
-/// [`RemoteServerConfig::max_in_flight_requests`].
-pub const DEFAULT_MAX_IN_FLIGHT_REQUESTS: usize = 8;
-/// Most control and interrupt requests one connection may have in flight at
-/// once, counted separately from [`DEFAULT_MAX_IN_FLIGHT_REQUESTS`].
-///
-/// These requests are how a client observes a worker and stops work that is
-/// already running, so they draw on their own permits: pipelined ordinary
-/// requests cannot refuse or delay them. Set the limit with
-/// [`RemoteServerConfig::max_in_flight_control_requests`]. See
-/// [`is_control_or_interrupt_request`].
-pub const DEFAULT_MAX_IN_FLIGHT_CONTROL_REQUESTS: usize = 4;
+/// [`InFlightLimits`]. Set the limits with
+/// [`RemoteServerConfig::max_in_flight_requests`] and
+/// [`RemoteServerConfig::max_in_flight_control_requests`]. The defaults live in
+/// the protocol so a pipelining client can hold itself to the same bounds.
+pub use loom_protocol::{DEFAULT_MAX_IN_FLIGHT_CONTROL_REQUESTS, DEFAULT_MAX_IN_FLIGHT_REQUESTS};
 /// How long an incoming TLS handshake may take before the listener drops it.
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the client waits for the next frame while it is waiting for a
