@@ -1577,6 +1577,10 @@ impl ModelProvider for SelectedModelProvider {
     fn bind_workspace(&mut self, root: &Path) {
         self.inner.bind_workspace(root);
     }
+
+    fn bind_build_cache(&mut self, dir: Option<&Path>) {
+        self.inner.bind_build_cache(dir);
+    }
 }
 
 pub struct AccountingProvider {
@@ -1654,6 +1658,10 @@ impl ModelProvider for AccountingProvider {
 
     fn bind_workspace(&mut self, root: &Path) {
         self.inner.bind_workspace(root);
+    }
+
+    fn bind_build_cache(&mut self, dir: Option<&Path>) {
+        self.inner.bind_build_cache(dir);
     }
 }
 
@@ -2085,6 +2093,68 @@ mod selection_tests {
             assert_eq!(request.model, self.descriptor.id);
             42
         }
+    }
+
+    /// Records what a session binds, to check the adapters pass it through.
+    struct BindingProvider {
+        descriptor: ModelDescriptor,
+        bound: Arc<Mutex<(Option<PathBuf>, Option<PathBuf>)>>,
+    }
+
+    impl ModelProvider for BindingProvider {
+        fn descriptor(&self) -> &ModelDescriptor {
+            &self.descriptor
+        }
+        fn stream(
+            &mut self,
+            _: &ModelRequest,
+            _: &CancellationToken,
+            _: &mut dyn ModelStreamSink,
+        ) -> Result<()> {
+            Ok(())
+        }
+        fn bind_workspace(&mut self, root: &Path) {
+            self.bound.lock().unwrap().0 = Some(root.to_path_buf());
+        }
+        fn bind_build_cache(&mut self, dir: Option<&Path>) {
+            self.bound.lock().unwrap().1 = dir.map(Path::to_path_buf);
+        }
+    }
+
+    /// A harness reached through the selector and usage adapters still learns
+    /// the session's build cache, so its builds land where retention reaches
+    /// them instead of in the checkout.
+    #[test]
+    fn the_selector_and_accounting_adapters_pass_the_build_cache_through() {
+        let registry = shared_registry();
+        let selector = ModelId::for_provider(
+            &ProviderId::new(OPENAI_PROVIDER_ID),
+            &ModelId::new("gpt-4o"),
+        );
+        let descriptor = registry.describe_model(&selector).unwrap();
+        let (_, raw_descriptor) = registry.resolve_model(&selector).unwrap();
+        let bound = Arc::new(Mutex::new((None, None)));
+        let mut adapter = SelectedModelProvider {
+            descriptor,
+            inner: Box::new(AccountingProvider {
+                inner: Box::new(BindingProvider {
+                    descriptor: raw_descriptor,
+                    bound: Arc::clone(&bound),
+                }),
+                ledger: Arc::clone(&registry.usage),
+                input_cost_micros_per_1k: 0,
+                output_cost_micros_per_1k: 0,
+            }),
+        };
+        adapter.bind_workspace(Path::new("/work"));
+        adapter.bind_build_cache(Some(Path::new("/cache/session")));
+        assert_eq!(
+            *bound.lock().unwrap(),
+            (
+                Some(PathBuf::from("/work")),
+                Some(PathBuf::from("/cache/session"))
+            )
+        );
     }
 
     #[test]
