@@ -2676,12 +2676,7 @@ impl LoomView {
     }
 
     pub(crate) fn supervisor_simplest_uses_model_path(&self, policy: &SupervisorPolicy) -> bool {
-        !policy.instructions.trim().is_empty()
-            || policy
-                .model_preferences
-                .contains_key(loom_protocol::SUPERVISOR_MODEL_PREFERENCE_KIND)
-            || policy.model_preferences.contains_key("default")
-            || self.models.iter().any(is_live_supervisor_model)
+        loom_protocol::simplest_uses_model_path(policy, self.models.iter().map(ModelId::as_str))
     }
 
     pub(crate) fn supervisor_question_strategy_label(
@@ -2762,13 +2757,6 @@ fn validate_model_pref_fallbacks(
         fallbacks.push(fallback_model.as_str().to_owned());
     }
     Ok(fallbacks)
-}
-
-fn is_live_supervisor_model(model: &ModelId) -> bool {
-    let display = format_preference_model_id(model.as_str());
-    display != "deterministic/demo"
-        && !display.starts_with("deterministic/")
-        && !display.starts_with("decider/")
 }
 
 fn next_thinking_level(current: Option<ThinkingLevel>) -> Option<ThinkingLevel> {

@@ -9,7 +9,10 @@ use std::collections::BTreeSet;
 
 use loom_core::ThinkingLevel;
 
-use crate::policy::{SupervisorPolicy, normalize_preference_model_id};
+use crate::policy::{
+    DEFAULT_MODEL_PREFERENCE_KIND, SupervisorPolicy, format_preference_model_id,
+    normalize_preference_model_id,
+};
 
 /// Free-text `model_preferences` kind reserved for supervisor model calls
 /// (bot-mode conversation, AFK question drafting, and lead prompts).
@@ -201,4 +204,37 @@ pub fn resolve_supervisor_model(
     resolve_supervisor_model_candidates(policy, available_models)
         .into_iter()
         .next()
+}
+
+/// Returns `true` when `raw_model_id` refers to a live supervisor-eligible
+/// model (excluding built-in deterministic test providers and deciders).
+pub fn is_live_supervisor_model_id(raw_model_id: &str) -> bool {
+    let display = format_preference_model_id(raw_model_id);
+    !display.is_empty()
+        && display != "deterministic/demo"
+        && !display.starts_with("deterministic/")
+        && !display.starts_with("decider/")
+}
+
+/// Returns `true` when AFK `QuestionStrategy::Simplest` should attempt
+/// model-assisted answer drafting (falling back deterministically to rules
+/// when no live model succeeds), rather than staying strictly rules-only.
+///
+/// Shared by the Settings UI label (`Simplest (model, rules floor)` vs
+/// `Simplest (rules-only)`) and the server supervisor driver so UI and
+/// runtime agree on when the model path applies.
+pub fn simplest_uses_model_path<'a>(
+    policy: &SupervisorPolicy,
+    available_models: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    !policy.instructions.trim().is_empty()
+        || policy
+            .model_preferences
+            .contains_key(SUPERVISOR_MODEL_PREFERENCE_KIND)
+        || policy
+            .model_preferences
+            .contains_key(DEFAULT_MODEL_PREFERENCE_KIND)
+        || available_models
+            .into_iter()
+            .any(is_live_supervisor_model_id)
 }

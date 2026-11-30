@@ -69,8 +69,9 @@ pub use loom_supervisor::{
     build_supervisor_prompt, compute_overrides_from_local, decode_preference_model_id,
     default_engineering_lead_preset, derive_proposal_id as derive_supervisor_proposal_id,
     diff_effective_into_overrides, effective_policy, format_preference_model_id,
-    matches_forbidden_extra_command, model_family, normalize_preference_model_id, provenance,
-    resolve_supervisor_model, resolve_supervisor_model_candidates, rules_floor_allows_approval,
+    is_live_supervisor_model_id, matches_forbidden_extra_command, model_family,
+    normalize_preference_model_id, provenance, resolve_supervisor_model,
+    resolve_supervisor_model_candidates, rules_floor_allows_approval, simplest_uses_model_path,
     validate_instructions, validate_preset_name,
 };
 

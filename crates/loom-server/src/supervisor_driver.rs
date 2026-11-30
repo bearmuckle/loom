@@ -29,7 +29,7 @@ use loom_protocol::{
     RunRequest, RunResponse, ServerResponse, SessionRequest, SessionResponse, SupervisorAction,
     SupervisorDecisionOutcome, SupervisorDecisionRecord, SupervisorPolicy, SupervisorPromptKind,
     SupervisorRequest, SupervisorResponse, SupervisorScope, WorkspaceRequest, WorkspaceResponse,
-    build_supervisor_prompt, rules_floor_allows_approval,
+    build_supervisor_prompt, rules_floor_allows_approval, simplest_uses_model_path,
 };
 use loom_providers::ProviderRegistry;
 use loom_supervisor::{Observation, decide, derive_decision_id, derive_request_id};
@@ -37,7 +37,9 @@ use tokio::sync::Notify;
 
 use crate::{
     InProcessBackend, InProcessConnection,
-    supervisor_model::{DEFAULT_SUPERVISOR_MODEL_TIMEOUT, complete_supervisor_prompt},
+    supervisor_model::{
+        DEFAULT_SUPERVISOR_MODEL_TIMEOUT, complete_supervisor_prompt, live_supervisor_model_ids,
+    },
 };
 
 /// Default polling interval of the in-process supervisor driver when at least
@@ -634,7 +636,7 @@ impl SupervisorDriver {
                         ref mut reason,
                         ..
                     } = action
-                        && !policy.instructions.trim().is_empty()
+                        && self.should_draft_afk_answer_with_model(policy)
                     {
                         let built = build_supervisor_prompt(
                             policy,
@@ -652,7 +654,18 @@ impl SupervisorDriver {
                             Ok(reply) => {
                                 *text = reply.text;
                                 *reason = if reply.used_fallback {
-                                    format!("AFK model answer via fallback {}", reply.model_id)
+                                    match reply.fallback_reason.as_deref() {
+                                        Some(fallback_reason) if !fallback_reason.is_empty() => {
+                                            format!(
+                                                "AFK model answer via fallback {} ({fallback_reason})",
+                                                reply.model_id
+                                            )
+                                        }
+                                        _ => format!(
+                                            "AFK model answer via fallback {}",
+                                            reply.model_id
+                                        ),
+                                    }
                                 } else {
                                     format!("AFK model answer via {}", reply.model_id)
                                 };
@@ -720,6 +733,15 @@ impl SupervisorDriver {
         }
 
         actions_taken
+    }
+
+    fn should_draft_afk_answer_with_model(&self, policy: &SupervisorPolicy) -> bool {
+        if simplest_uses_model_path(policy, std::iter::empty()) {
+            return true;
+        }
+        live_supervisor_model_ids(&self.providers)
+            .map(|models| simplest_uses_model_path(policy, models.iter().map(String::as_str)))
+            .unwrap_or(false)
     }
 
     #[allow(clippy::too_many_arguments)]

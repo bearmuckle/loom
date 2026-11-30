@@ -1932,3 +1932,318 @@ fn supervisor_model_hung_primary_does_not_starve_fallback_and_all_timeouts_fall_
         "all-timeout call must remain bounded by overall budget, took {elapsed2:?}"
     );
 }
+
+#[test]
+fn afk_simplest_empty_instructions_with_model_preference_drafts_via_model_preserves_fallback_reason_and_falls_back_to_rules()
+ {
+    use loom_protocol::{SUPERVISOR_RULES_FLOOR_PROMPT, format_preference_model_id};
+
+    let agent_endpoint = ScriptedOpenAiEndpoint::start();
+    let primary_ep = std::sync::Mutex::new(ScriptedOpenAiEndpoint::start());
+    let fallback_ep = std::sync::Mutex::new(ScriptedOpenAiEndpoint::start());
+    let default_ep = std::sync::Mutex::new(ScriptedOpenAiEndpoint::start());
+
+    let providers = ProviderRegistry::new();
+    let agent_model = ModelId::new("agent-model");
+    register_scripted_provider(
+        &providers,
+        "scripted-agent",
+        &agent_endpoint.endpoint,
+        "agent-model",
+        "Scripted Agent",
+    );
+    {
+        let p = primary_ep.lock().unwrap();
+        register_scripted_provider(
+            &providers,
+            "afk-primary",
+            &p.endpoint,
+            "primary-model",
+            "AFK Primary",
+        );
+        let f = fallback_ep.lock().unwrap();
+        register_scripted_provider(
+            &providers,
+            "afk-fallback",
+            &f.endpoint,
+            "fallback-model",
+            "AFK Fallback",
+        );
+        let d = default_ep.lock().unwrap();
+        register_scripted_provider(
+            &providers,
+            "afk-default",
+            &d.endpoint,
+            "default-model",
+            "AFK Default",
+        );
+    }
+
+    let backend = Arc::new(InProcessBackend::with_provider_registry(providers));
+    let conn = backend.connect();
+    negotiate(&conn);
+    let (ws_id, session_id) = create_workspace_and_session(&conn, "afk-pref-only");
+    let scope = SupervisorScope::Workspace(ws_id);
+
+    // Policy has EMPTY instructions and only a `supervisor` model preference (with fallback).
+    let mut policy = SupervisorPolicy::default();
+    policy.afk.enabled = true;
+    policy.afk.question_strategy = QuestionStrategy::Simplest;
+    policy
+        .set_model_preference(
+            SUPERVISOR_MODEL_PREFERENCE_KIND,
+            ModelPreference {
+                model: "afk-primary/primary-model".to_owned(),
+                thinking: None,
+                fallbacks: vec!["afk-fallback/fallback-model".to_owned()],
+            },
+        )
+        .unwrap();
+    sup(
+        &conn,
+        SupervisorRequest::SetPolicy {
+            scope,
+            expected_version: 0,
+            policy,
+        },
+    )
+    .unwrap();
+
+    let ServerResponse::Run(RunResponse::AgentRunStarted(run)) = send(
+        &conn,
+        ClientRequest::Run(RunRequest::StartSessionAgentRun {
+            session_id,
+            task: "ask questions with empty supervisor instructions".to_owned(),
+            model: Some(ModelId::for_provider(
+                &ProviderId::new("scripted-agent"),
+                &agent_model,
+            )),
+            thinking: None,
+            system_instructions: None,
+            repository_instructions: None,
+        }),
+    )
+    .unwrap() else {
+        panic!("expected AgentRunStarted");
+    };
+
+    let mut driver = SupervisorDriver::new(&backend);
+    driver.set_model_timeout(Duration::from_millis(500));
+
+    // Turn 1: empty instructions + `supervisor` preference -> drafted by primary model.
+    let turn1 = agent_endpoint
+        .requests
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    agent_endpoint.respond_with_tool(
+        turn1,
+        "ask_user",
+        serde_json::json!({"prompt": "Add a helper module or inline the function?"}),
+    );
+    wait_for_run_state(&conn, run.id, |s| s == AgentRunState::NeedsInput);
+
+    std::thread::scope(|s| {
+        let primary_worker = s.spawn(|| {
+            let ep = primary_ep.lock().unwrap();
+            let req = ep.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(req.request["model"], "primary-model");
+            let msgs = req.request["messages"].as_array().unwrap();
+            let sys = msgs[0]["content"].as_str().unwrap();
+            assert!(
+                sys.contains(SUPERVISOR_RULES_FLOOR_PROMPT),
+                "missing rules floor in sys: {sys:?}"
+            );
+            ep.respond_with_text(req, "Inline the function to keep the change minimal.");
+        });
+        assert!(driver.step_once(Timestamp::now()) >= 1);
+        primary_worker.join().unwrap();
+    });
+
+    // Turn 2: primary fails -> fallback succeeds, and journal preserves fallback_reason.
+    let turn2 = agent_endpoint
+        .requests
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    let turn2_body = serde_json::to_string(&turn2.request).unwrap();
+    assert!(
+        turn2_body.contains("Inline the function to keep the change minimal."),
+        "expected model-drafted answer in turn 2, got: {turn2_body}"
+    );
+    agent_endpoint.respond_with_tool(
+        turn2,
+        "ask_user",
+        serde_json::json!({"prompt": "Use sync or async for this small lookup?"}),
+    );
+    wait_for_run_state(&conn, run.id, |s| s == AgentRunState::NeedsInput);
+
+    std::thread::scope(|s| {
+        let primary_worker = s.spawn(|| {
+            let ep = primary_ep.lock().unwrap();
+            let req = ep.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            ep.respond_with_failure(req, 401, "primary auth expired");
+        });
+        let fallback_worker = s.spawn(|| {
+            let ep = fallback_ep.lock().unwrap();
+            let req = ep.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(req.request["model"], "fallback-model");
+            ep.respond_with_text(req, "Use sync for the small lookup.");
+        });
+        assert!(driver.step_once(Timestamp::now()) >= 1);
+        primary_worker.join().unwrap();
+        fallback_worker.join().unwrap();
+    });
+
+    // Turn 3: both primary and fallback fail -> deterministic rules fallback.
+    let turn3 = agent_endpoint
+        .requests
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    let turn3_body = serde_json::to_string(&turn3.request).unwrap();
+    assert!(
+        turn3_body.contains("Use sync for the small lookup."),
+        "expected fallback model answer in turn 3, got: {turn3_body}"
+    );
+    agent_endpoint.respond_with_tool(
+        turn3,
+        "ask_user",
+        serde_json::json!({"prompt": "Which option?\n1. Full rewrite\n2. Small fix"}),
+    );
+    wait_for_run_state(&conn, run.id, |s| s == AgentRunState::NeedsInput);
+
+    std::thread::scope(|s| {
+        let primary_worker = s.spawn(|| {
+            let ep = primary_ep.lock().unwrap();
+            let req = ep.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            ep.respond_with_failure(req, 400, "primary down");
+        });
+        let fallback_worker = s.spawn(|| {
+            let ep = fallback_ep.lock().unwrap();
+            let req = ep.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            ep.respond_with_failure(req, 400, "fallback down");
+        });
+        assert!(driver.step_once(Timestamp::now()) >= 1);
+        primary_worker.join().unwrap();
+        fallback_worker.join().unwrap();
+    });
+
+    // Turn 4: verify rules fallback landed, then switch policy to empty instructions +
+    // `default` preference only and confirm it also routes through complete_supervisor_prompt.
+    let turn4 = agent_endpoint
+        .requests
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    let turn4_body = serde_json::to_string(&turn4.request).unwrap();
+    assert!(
+        turn4_body.contains("User is away (AFK rule)") && turn4_body.contains("Small fix"),
+        "expected rules fallback answer in turn 4, got: {turn4_body}"
+    );
+
+    let mut default_only_policy = SupervisorPolicy::default();
+    default_only_policy.afk.enabled = true;
+    default_only_policy.afk.question_strategy = QuestionStrategy::Simplest;
+    default_only_policy
+        .set_model_preference(
+            "default",
+            ModelPreference {
+                model: "afk-default/default-model".to_owned(),
+                thinking: None,
+                fallbacks: Vec::new(),
+            },
+        )
+        .unwrap();
+    sup(
+        &conn,
+        SupervisorRequest::SetPolicy {
+            scope,
+            expected_version: 1,
+            policy: default_only_policy,
+        },
+    )
+    .unwrap();
+
+    agent_endpoint.respond_with_tool(
+        turn4,
+        "ask_user",
+        serde_json::json!({"prompt": "Keep the default timeout?"}),
+    );
+    wait_for_run_state(&conn, run.id, |s| s == AgentRunState::NeedsInput);
+
+    std::thread::scope(|s| {
+        let default_worker = s.spawn(|| {
+            let ep = default_ep.lock().unwrap();
+            let req = ep.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(req.request["model"], "default-model");
+            ep.respond_with_text(req, "Yes, keep the default timeout.");
+        });
+        assert!(driver.step_once(Timestamp::now()) >= 1);
+        default_worker.join().unwrap();
+    });
+
+    let turn5 = agent_endpoint
+        .requests
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    let turn5_body = serde_json::to_string(&turn5.request).unwrap();
+    assert!(
+        turn5_body.contains("Yes, keep the default timeout."),
+        "expected default-pref model answer in turn 5, got: {turn5_body}"
+    );
+    agent_endpoint.respond_with_text(turn5, "Done.");
+    wait_for_run_state(&conn, run.id, |s| s == AgentRunState::Completed);
+
+    let decisions = list_decisions(&conn, Some(scope));
+    // Primary model answer decision.
+    assert!(decisions.iter().any(|d| {
+        matches!(
+            &d.action,
+            SupervisorAction::Answer { text, reason, .. }
+                if text == "Inline the function to keep the change minimal."
+                    && reason.starts_with("AFK model answer via ")
+                    && !reason.contains("via fallback ")
+                    && format_preference_model_id(
+                        reason.trim_start_matches("AFK model answer via ")
+                    ) == "afk-primary/primary-model"
+        ) && d.outcome == SupervisorDecisionOutcome::Applied
+    }));
+    // Fallback model answer decision names the answering fallback model AND preserves fallback_reason.
+    assert!(
+        decisions.iter().any(|d| {
+            matches!(
+                &d.action,
+                SupervisorAction::Answer { text, reason, .. }
+                    if text == "Use sync for the small lookup."
+                        && reason.contains("AFK model answer via fallback ")
+                        && reason.contains("afk-fallback")
+                        && reason.contains("afk-primary")
+            ) && d.outcome == SupervisorDecisionOutcome::Applied
+        }),
+        "expected fallback AFK decision preserving fallback_reason in {decisions:?}"
+    );
+    // All-candidates-failed rules fallback decision.
+    assert!(
+        decisions.iter().any(|d| {
+            matches!(
+                &d.action,
+                SupervisorAction::Answer { text, reason, .. }
+                    if text.contains("User is away (AFK rule)")
+                        && reason.contains("model fallback:")
+                        && reason.contains("afk-primary")
+                        && reason.contains("afk-fallback")
+            ) && d.outcome == SupervisorDecisionOutcome::Applied
+        }),
+        "expected rules-fallback AFK decision in {decisions:?}"
+    );
+    // Default-preference-only model answer decision.
+    assert!(
+        decisions.iter().any(|d| {
+            matches!(
+                &d.action,
+                SupervisorAction::Answer { text, reason, .. }
+                    if text == "Yes, keep the default timeout."
+                        && reason.starts_with("AFK model answer via ")
+                        && reason.contains("afk-default")
+            ) && d.outcome == SupervisorDecisionOutcome::Applied
+        }),
+        "expected default-pref AFK model decision in {decisions:?}"
+    );
+}

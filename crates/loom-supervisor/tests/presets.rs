@@ -472,3 +472,71 @@ fn resolve_supervisor_model_candidates_orders_supervisor_and_default_fallbacks_w
         ]
     );
 }
+
+#[test]
+fn simplest_uses_model_path_matches_instructions_preferences_and_live_models() {
+    use loom_supervisor::{is_live_supervisor_model_id, simplest_uses_model_path};
+
+    assert!(!is_live_supervisor_model_id(""));
+    assert!(!is_live_supervisor_model_id("deterministic/demo"));
+    assert!(!is_live_supervisor_model_id(
+        "loom:model:v1:[\"deterministic\",\"demo\"]"
+    ));
+    assert!(!is_live_supervisor_model_id("decider/local"));
+    assert!(is_live_supervisor_model_id("openai/gpt-5"));
+    assert!(is_live_supervisor_model_id(
+        "loom:model:v1:[\"openai\",\"gpt-5\"]"
+    ));
+
+    let empty = SupervisorPolicy::default();
+    assert!(!simplest_uses_model_path(&empty, std::iter::empty()));
+    assert!(!simplest_uses_model_path(
+        &empty,
+        ["deterministic/demo", "decider/router"]
+    ));
+    assert!(simplest_uses_model_path(
+        &empty,
+        ["deterministic/demo", "openai/gpt-5"]
+    ));
+
+    let with_instructions = SupervisorPolicy {
+        instructions: "Keep changes minimal.".to_owned(),
+        ..Default::default()
+    };
+    assert!(simplest_uses_model_path(
+        &with_instructions,
+        std::iter::empty()
+    ));
+
+    let mut with_supervisor_pref = SupervisorPolicy::default();
+    with_supervisor_pref
+        .set_model_preference(
+            SUPERVISOR_MODEL_PREFERENCE_KIND,
+            ModelPreference {
+                model: "openai/gpt-5".to_owned(),
+                thinking: None,
+                fallbacks: Vec::new(),
+            },
+        )
+        .unwrap();
+    assert!(simplest_uses_model_path(
+        &with_supervisor_pref,
+        std::iter::empty()
+    ));
+
+    let mut with_default_pref = SupervisorPolicy::default();
+    with_default_pref
+        .set_model_preference(
+            "default",
+            ModelPreference {
+                model: "openai/gpt-5".to_owned(),
+                thinking: None,
+                fallbacks: Vec::new(),
+            },
+        )
+        .unwrap();
+    assert!(simplest_uses_model_path(
+        &with_default_pref,
+        std::iter::empty()
+    ));
+}

@@ -473,11 +473,22 @@ async fn afk_approves_read_only_within_1s_and_rejects_write_after_deny_after() {
         "expected carry-on text in rejection tool result, got: {turn3_body}"
     );
 
-    // Turn 3: ask_user question -> answered by rules-only Simplest strategy.
+    // Turn 3: ask_user question -> live model path attempts drafting; failing that call
+    // falls back deterministically to the rules-only Simplest strategy.
     endpoint.respond_with_tool(
         turn3,
         "ask_user",
         serde_json::json!({"prompt": "Which option?\n1. Complex rewrite\n2. Simple patch"}),
+    );
+
+    let supervisor_draft_req = endpoint
+        .requests
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    endpoint.respond_with_failure(
+        supervisor_draft_req,
+        400,
+        "supervisor drafting unavailable in rules-fallback test",
     );
 
     let turn4 = endpoint

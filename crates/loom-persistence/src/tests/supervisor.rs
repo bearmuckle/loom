@@ -243,3 +243,61 @@ fn supervisor_presets_seed_once_enforce_concurrency_and_block_builtin_or_applied
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn delete_supervisor_preset_fails_closed_when_policy_json_is_malformed() {
+    use loom_core::SupervisorPresetId;
+
+    let dir = std::env::temp_dir().join(format!(
+        "loom-supervisor-malformed-delete-{}",
+        Uuid::new_v4()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("state.db");
+    let persistence = FilePersistence::new(&db_path).unwrap();
+
+    let custom_id = SupervisorPresetId::new();
+    persistence
+        .save_supervisor_preset(
+            custom_id,
+            0,
+            "Disposable preset",
+            &SupervisorPolicy::default(),
+            false,
+            Timestamp::from_unix_millis(1_000),
+        )
+        .unwrap();
+
+    // Corrupt a supervisor_policies row directly in SQLite so json_extract sees malformed JSON.
+    let malformed_scope = SupervisorScope::Workspace(WorkspaceId::new());
+    let raw = Connection::open(&db_path).unwrap();
+    raw.execute(
+        "INSERT INTO supervisor_policies(scope_kind, scope_id, version, policy_json, updated_at)
+         VALUES (?1, ?2, 1, ?3, 2000)",
+        params![
+            malformed_scope.kind_str(),
+            malformed_scope.id_bytes().as_slice(),
+            "{not-valid-json",
+        ],
+    )
+    .unwrap();
+    drop(raw);
+
+    let err = persistence
+        .delete_supervisor_preset(custom_id)
+        .expect_err("delete_supervisor_preset must fail closed on malformed policy_json");
+    assert!(
+        err.message
+            .contains("could not check supervisor policies before preset delete"),
+        "unexpected error: {err:?}"
+    );
+    assert!(
+        persistence
+            .load_supervisor_preset(custom_id)
+            .unwrap()
+            .is_some(),
+        "preset must remain stored after fail-closed delete error"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

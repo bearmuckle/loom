@@ -76,6 +76,31 @@ fn format_timeout_duration(timeout: Duration) -> String {
     }
 }
 
+/// Lists live supervisor-eligible model IDs from `providers` (excluding
+/// built-in deterministic test providers and deciders).
+pub(crate) fn live_supervisor_model_ids(
+    providers: &ProviderRegistry,
+) -> std::result::Result<Vec<String>, String> {
+    providers
+        .list_models()
+        .map_err(|error| format!("could not list live models: {error}"))
+        .map(|models| {
+            models
+                .into_iter()
+                .filter(|descriptor| {
+                    descriptor.provider.as_str() != DETERMINISTIC_PROVIDER_ID
+                        && descriptor.id.as_str() != DETERMINISTIC_DEMO_MODEL_ID
+                        && descriptor.provider.as_str() != DECIDER_PROVIDER_ID
+                })
+                .map(|descriptor| {
+                    ModelId::for_provider(&descriptor.provider, &descriptor.id)
+                        .as_str()
+                        .to_owned()
+                })
+                .collect()
+        })
+}
+
 /// Runs a non-tool model completion for `prompt`, trying candidate models from
 /// `policy`'s `supervisor` -> `default` (primary + configured fallbacks) or the
 /// first available live model (excluding deterministic test providers and
@@ -86,21 +111,7 @@ pub(crate) fn complete_supervisor_prompt(
     prompt: &SupervisorPrompt,
     timeout: Duration,
 ) -> std::result::Result<SupervisorModelReply, String> {
-    let available_models: Vec<String> = providers
-        .list_models()
-        .map_err(|error| format!("could not list live models: {error}"))?
-        .into_iter()
-        .filter(|descriptor| {
-            descriptor.provider.as_str() != DETERMINISTIC_PROVIDER_ID
-                && descriptor.id.as_str() != DETERMINISTIC_DEMO_MODEL_ID
-                && descriptor.provider.as_str() != DECIDER_PROVIDER_ID
-        })
-        .map(|descriptor| {
-            ModelId::for_provider(&descriptor.provider, &descriptor.id)
-                .as_str()
-                .to_owned()
-        })
-        .collect();
+    let available_models = live_supervisor_model_ids(providers)?;
     if available_models.is_empty() {
         return Err("no live chat models are available".to_owned());
     }
