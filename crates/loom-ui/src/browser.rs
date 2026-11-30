@@ -303,7 +303,11 @@ struct SocketState {
 fn fail_all(state: &Rc<RefCell<SocketState>>, reason: &str) {
     let mut state = state.borrow_mut();
     state.ready = false;
-    state.closed = Some(reason.to_owned());
+    // The first reason explains the loss; a close event that follows a
+    // connection given up on keeps it instead of a bare close code.
+    if state.closed.is_none() {
+        state.closed = Some(reason.to_owned());
+    }
     state.outbox.clear();
     for (request_id, sender) in state.pending.drain() {
         let _ = sender.send(ResponseEnvelope::failure(
@@ -455,6 +459,36 @@ impl BrowserConnection {
             }
         };
 
+        // A request the worker refused at its in-flight limit was never
+        // started, so sending it again is safe. The worker can hold more slots
+        // than this gate counts: a request it answered at its deadline keeps
+        // its slot until the work behind it finishes.
+        let mut delays = BACKPRESSURE_RETRY_DELAYS.iter();
+        loop {
+            let response = self.send_once(&request, &frame).await;
+            let refused = matches!(
+                &response.result,
+                Err(error) if error.code == ErrorCode::Backpressure
+            );
+            match delays.next() {
+                Some(delay) if refused => {
+                    log::debug!(
+                        "[loom-ui] request {request_id} was refused at the worker's in-flight \
+                         limit; retrying in {} ms",
+                        delay.as_millis()
+                    );
+                    if !pause(*delay).await {
+                        return response;
+                    }
+                }
+                _ => return response,
+            }
+        }
+    }
+
+    /// Sends one encoded request and awaits its answer or its deadline.
+    async fn send_once(&self, request: &RequestEnvelope, frame: &str) -> ResponseEnvelope {
+        let request_id = request.request_id;
         let receiver = {
             let mut state = self.state.borrow_mut();
             if let Some(reason) = state.closed.clone() {
@@ -466,23 +500,42 @@ impl BrowserConnection {
             let (reply, receiver) = oneshot::channel();
             state.pending.insert(request_id, reply);
             if state.ready {
-                let _ = state.socket.send_with_str(&frame);
+                let _ = state.socket.send_with_str(frame);
             } else {
-                state.outbox.push(frame);
+                state.outbox.push(frame.to_owned());
             }
             receiver
         };
 
-        receiver.await.unwrap_or_else(|_| {
-            ResponseEnvelope::failure(
+        // The deadline starts once the request is sent, not while it waits for
+        // a slot. A phone's browser can leave a half-open socket behind after
+        // it suspends the tab: nothing reports a close, and without a bound the
+        // request would wait forever and keep its slot.
+        let deadline = request.request.client_timeout();
+        match answer_within(receiver, deadline).await {
+            Some(Ok(response)) => response,
+            Some(Err(_)) => ResponseEnvelope::failure(
                 request_id,
                 LoomError::new(
                     ErrorCode::RequestCancelled,
                     "the browser connection closed before answering",
                     true,
                 ),
-            )
-        })
+            ),
+            None => {
+                let reason = unanswered_reason(deadline);
+                log::warn!("[loom-ui] request {request_id}: {reason}");
+                // The worker answers or abandons every request well before
+                // this deadline, so the socket is treated as lost: pending
+                // requests fail, and the view reconnects on its next check.
+                fail_all(&self.state, &reason);
+                let _ = self.state.borrow().socket.close();
+                ResponseEnvelope::failure(
+                    request_id,
+                    LoomError::new(ErrorCode::DeadlineExceeded, reason, true),
+                )
+            }
+        }
     }
 
     pub(crate) fn close(&self) -> Result<(), LoomError> {
@@ -508,6 +561,102 @@ impl BrowserConnection {
             )
         })
     }
+}
+
+/// How long a request refused at the worker's in-flight limit waits before
+/// each new attempt: about 30 s in total, the worker's own request deadline,
+/// by which a slot held by abandoned work has normally been freed.
+const BACKPRESSURE_RETRY_DELAYS: [std::time::Duration; 10] = {
+    use std::time::Duration;
+    [
+        Duration::from_millis(250),
+        Duration::from_millis(500),
+        Duration::from_secs(1),
+        Duration::from_secs(2),
+        Duration::from_secs(3),
+        Duration::from_secs(4),
+        Duration::from_secs(4),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    ]
+};
+
+/// Waits for `delay`. Returns `false` when no browser timer could be
+/// scheduled, so the caller stops instead of retrying at once.
+async fn pause(delay: std::time::Duration) -> bool {
+    let millis = i32::try_from(delay.as_millis()).unwrap_or(i32::MAX);
+    let (sender, receiver) = oneshot::channel::<()>();
+    let callback = Closure::once(move || {
+        let _ = sender.send(());
+    });
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    if window
+        .set_timeout_with_callback_and_timeout_and_arguments_0(
+            callback.as_ref().unchecked_ref(),
+            millis,
+        )
+        .is_err()
+    {
+        return false;
+    }
+    let _ = receiver.await;
+    true
+}
+
+/// Why a request that outlived its deadline failed.
+fn unanswered_reason(deadline: std::time::Duration) -> String {
+    format!(
+        "the worker did not answer within {} s, so the connection is treated as lost",
+        deadline.as_secs()
+    )
+}
+
+/// Waits for `receiver` until `deadline` elapses; `None` means it elapsed
+/// first. When no browser timer can be scheduled, the answer is awaited
+/// without a bound, as before the deadline existed.
+async fn answer_within(
+    mut receiver: oneshot::Receiver<ResponseEnvelope>,
+    deadline: std::time::Duration,
+) -> Option<Result<ResponseEnvelope, oneshot::Canceled>> {
+    use std::future::Future;
+
+    let millis = i32::try_from(deadline.as_millis()).unwrap_or(i32::MAX);
+    let (timeout_sender, timeout_receiver) = oneshot::channel::<()>();
+    let timeout_callback = Closure::once(move || {
+        let _ = timeout_sender.send(());
+    });
+    let Some(window) = web_sys::window() else {
+        log::warn!("[loom-ui] no browser window to time a request; waiting without a deadline");
+        return Some(receiver.await);
+    };
+    let Ok(handle) = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+        timeout_callback.as_ref().unchecked_ref(),
+        millis,
+    ) else {
+        log::warn!("[loom-ui] could not schedule a request deadline; waiting without one");
+        return Some(receiver.await);
+    };
+    let mut timeout_receiver = timeout_receiver;
+    let result = std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(answer) = std::pin::Pin::new(&mut receiver).poll(cx) {
+            return std::task::Poll::Ready(Some(answer));
+        }
+        if std::pin::Pin::new(&mut timeout_receiver)
+            .poll(cx)
+            .is_ready()
+        {
+            return std::task::Poll::Ready(None);
+        }
+        std::task::Poll::Pending
+    })
+    .await;
+    // Cancel the timer so its callback, and the closure behind it, is released.
+    window.clear_timeout_with_handle(handle);
+    drop(timeout_callback);
+    result
 }
 
 pub(crate) fn describe_js(value: &JsValue) -> String {

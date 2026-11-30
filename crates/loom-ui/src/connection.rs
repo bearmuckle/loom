@@ -216,15 +216,11 @@ impl Drop for ConnectionCleanupGuard {
 /// it by. Cloning a large repository or copying a large folder outlives the
 /// ordinary request timeout, and giving up first turned a project created from
 /// such a source into a failed one while its clone was still running. The
-/// ordinary timeout stays the floor, so a deployment that raised it keeps its
-/// larger bound.
+/// browser transport applies the same deadline; see
+/// [`ClientRequest::client_timeout`].
 #[cfg(not(target_family = "wasm"))]
 fn request_timeout_for(request: &ClientRequest) -> Duration {
-    if request.transfers_source() {
-        loom_local::DEFAULT_REQUEST_TIMEOUT.max(loom_protocol::SOURCE_TRANSFER_TIMEOUT)
-    } else {
-        loom_local::DEFAULT_REQUEST_TIMEOUT
-    }
+    request.client_timeout()
 }
 
 impl ClientConnection {

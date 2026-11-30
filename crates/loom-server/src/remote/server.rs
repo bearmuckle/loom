@@ -873,9 +873,10 @@ pub(super) async fn process_text(
         Err(error) => {
             // The refusal carries the request id, so the client sees on the
             // request it sent that it was refused instead of started.
-            log::debug!(
-                "refused remote request {request_id}: the connection is at its {class:?} \
-                 in-flight limit"
+            log::info!(
+                "refused remote request {request_id} ({}): the connection is at its {class:?} \
+                 in-flight limit",
+                request.request.kind()
             );
             let response = ResponseEnvelope::failure(request_id, error);
             let _ = try_send_response(outgoing, response, control);
@@ -923,9 +924,32 @@ pub(super) async fn execute_request(
         // deadline below) must not hand the slot back while the operation is
         // still running.
         let _permit = permit;
-        connection.request(request)
+        let kind = request.request.kind();
+        let started = std::time::Instant::now();
+        let response = connection.request(request);
+        log_slow_request(request_id, &kind, started.elapsed(), request_timeout);
+        response
     })
     .await
+}
+
+/// Logs a request that held its in-flight slot past its deadline. The client
+/// was answered at the deadline and freed its own slot, while this one stayed
+/// taken, so such requests are what makes a client see its limit refused.
+pub(super) fn log_slow_request(
+    request_id: RequestId,
+    kind: &str,
+    elapsed: Duration,
+    deadline: Duration,
+) {
+    if elapsed > deadline {
+        log::warn!(
+            "remote request {request_id} ({kind}) finished after {:.1} s, past its {} s \
+             deadline; it held an in-flight slot the whole time",
+            elapsed.as_secs_f64(),
+            deadline.as_secs()
+        );
+    }
 }
 
 /// Runs `operation` on a blocking thread with `request_timeout` as its deadline.

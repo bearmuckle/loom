@@ -143,6 +143,16 @@ fn default_sub_agent_retention_ms() -> Option<u64> {
 /// [`ClientRequest::transfers_source`].
 pub const SOURCE_TRANSFER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
+/// How long a client waits for the answer to an ordinary request.
+///
+/// A remote transport can stall on a half-open socket, which a phone's browser
+/// leaves behind after it suspends a background tab. Without a bound, an
+/// unanswered request waits forever and holds its in-flight slot. This is
+/// larger than the server's own default request timeout, so a healthy but
+/// slow request is still answered before the client gives up. See
+/// [`ClientRequest::client_timeout`].
+pub const CLIENT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// Most ordinary requests a remote listener runs at once for one connection by
 /// default.
 ///
@@ -1052,6 +1062,19 @@ impl ClientRequest {
         )
     }
 
+    /// How long a client waits for this request's answer.
+    ///
+    /// A request that transfers a source is bounded by
+    /// [`SOURCE_TRANSFER_TIMEOUT`], the same value the worker bounds it by;
+    /// every other request by [`CLIENT_REQUEST_TIMEOUT`].
+    pub fn client_timeout(&self) -> std::time::Duration {
+        if self.transfers_source() {
+            CLIENT_REQUEST_TIMEOUT.max(SOURCE_TRANSFER_TIMEOUT)
+        } else {
+            CLIENT_REQUEST_TIMEOUT
+        }
+    }
+
     /// Whether this is a control or interrupt request.
     ///
     /// These report what a worker can do (capability discovery and
@@ -1072,6 +1095,49 @@ impl ClientRequest {
                 | Self::Terminal(TerminalRequest::CancelSessionTerminal { .. })
         )
     }
+
+    /// Names the request for logs, such as `provider/DiscoverModels`, without
+    /// formatting its payload.
+    pub fn kind(&self) -> String {
+        let (group, request): (&str, &dyn std::fmt::Debug) = match self {
+            Self::Control(request) => ("control", request),
+            Self::Workspace(request) => ("workspace", request),
+            Self::Repository(request) => ("repository", request),
+            Self::Filesystem(request) => ("filesystem", request),
+            Self::Session(request) => ("session", request),
+            Self::Events(request) => ("events", request),
+            Self::Run(request) => ("run", request),
+            Self::Provider(request) => ("provider", request),
+            Self::Usage(request) => ("usage", request),
+            Self::Context(request) => ("context", request),
+            Self::Terminal(request) => ("terminal", request),
+            Self::Task(request) => ("task", request),
+            Self::Project(request) => ("project", request),
+            Self::Access(request) => ("access", request),
+            Self::Collaboration(request) => ("collaboration", request),
+        };
+        format!("{group}/{}", variant_name(request))
+    }
+}
+
+/// The variant name `value`'s `Debug` output starts with. Formatting stops at
+/// the first character after the name, so a large payload is never rendered.
+fn variant_name(value: &dyn std::fmt::Debug) -> String {
+    struct Name(String);
+    impl std::fmt::Write for Name {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            for character in text.chars() {
+                if !(character.is_alphanumeric() || character == '_') {
+                    return Err(std::fmt::Error);
+                }
+                self.0.push(character);
+            }
+            Ok(())
+        }
+    }
+    let mut name = Name(String::new());
+    let _ = std::fmt::write(&mut name, format_args!("{value:?}"));
+    name.0
 }
 
 #[cfg(test)]
@@ -1122,6 +1188,47 @@ mod source_transfer_request_tests {
         assert_eq!(
             SOURCE_TRANSFER_TIMEOUT,
             std::time::Duration::from_secs(30 * 60)
+        );
+    }
+
+    /// A client waits as long as the worker for a transfer, and a bounded,
+    /// longer-than-the-worker time for anything else.
+    #[test]
+    fn a_client_bounds_each_request_by_its_kind() {
+        let session_id = AgentSessionId::new();
+        let transfer = ClientRequest::Repository(RepositoryRequest::AttachSessionRepository {
+            session_id,
+            source: "https://github.com/owner/name.git".to_owned(),
+            path: "repositories/name".to_owned(),
+            revision: None,
+            reuse_local: false,
+        });
+        assert_eq!(transfer.client_timeout(), SOURCE_TRANSFER_TIMEOUT);
+        let listing =
+            ClientRequest::Repository(RepositoryRequest::ListSessionRepositories { session_id });
+        assert_eq!(listing.client_timeout(), CLIENT_REQUEST_TIMEOUT);
+    }
+
+    /// Log names carry the group and variant, never the payload.
+    #[test]
+    fn a_request_is_named_by_group_and_variant_without_its_payload() {
+        let session_id = AgentSessionId::new();
+        assert_eq!(
+            ClientRequest::Provider(ProviderRequest::ListModels).kind(),
+            "provider/ListModels"
+        );
+        let attach = ClientRequest::Repository(RepositoryRequest::AttachSessionRepository {
+            session_id,
+            source: "https://github.com/owner/secret.git".to_owned(),
+            path: "repositories/name".to_owned(),
+            revision: None,
+            reuse_local: false,
+        });
+        assert_eq!(attach.kind(), "repository/AttachSessionRepository");
+        assert_eq!(
+            ClientRequest::Repository(RepositoryRequest::ListSessionRepositories { session_id })
+                .kind(),
+            "repository/ListSessionRepositories"
         );
     }
 }

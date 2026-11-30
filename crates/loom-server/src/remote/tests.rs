@@ -6,8 +6,9 @@ use super::{
     ServerTlsConfig, WEBSOCKET_TLS_SUPPORTED, WebSocketTransport, abandoned_request_error,
     auth_error_response, bearer_token, client_tls_config, execute_request_with, frame_request_id,
     frame_too_large_close_reason, frame_too_large_error, health_handler, insecure_remote_host,
-    is_control_or_interrupt_request, oversized_inbound_frame_action, process_text, request_auth,
-    request_deadline, resolve_max_frame_bytes, try_send_response, websocket_connect_error,
+    is_control_or_interrupt_request, log_slow_request, oversized_inbound_frame_action,
+    process_text, request_auth, request_deadline, resolve_max_frame_bytes, try_send_response,
+    websocket_connect_error,
 };
 use axum::{
     extract::{State, ws::Message},
@@ -1429,4 +1430,23 @@ async fn tls_request(address: SocketAddr, path: &str) -> String {
     let mut response = Vec::new();
     stream.read_to_end(&mut response).await.unwrap();
     String::from_utf8_lossy(&response).into_owned()
+}
+
+/// Only a request that outlived its deadline is reported, since only that one
+/// held a slot the client already counted as free.
+#[test]
+fn only_a_request_past_its_deadline_is_logged_as_slow() {
+    let deadline = Duration::from_secs(30);
+    log_slow_request(
+        RequestId::new(),
+        "provider/DiscoverModels",
+        Duration::from_secs(31),
+        deadline,
+    );
+    log_slow_request(
+        RequestId::new(),
+        "provider/ListModels",
+        Duration::from_secs(1),
+        deadline,
+    );
 }
