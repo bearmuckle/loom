@@ -813,6 +813,57 @@ impl ReplyText {
     }
 }
 
+/// A permission request the CLI is still waiting on.
+#[derive(Debug, PartialEq)]
+pub(crate) struct OpenRequest {
+    pub request_id: String,
+    pub tool: String,
+    pub input: serde_json::Value,
+    /// The CLI's id for the call, when the same output reported it.
+    pub tool_use_id: Option<String>,
+}
+
+/// The last permission request in `events` that the CLI has not withdrawn,
+/// with the id of the call it is about when `events` reported that call.
+pub(crate) fn unanswered_permission(events: Vec<ClaudeEvent>) -> Option<OpenRequest> {
+    let mut open: Option<OpenRequest> = None;
+    let mut calls = Vec::new();
+    for event in events {
+        match event {
+            ClaudeEvent::ToolUse {
+                id, name, input, ..
+            } => calls.push((id, name, input)),
+            ClaudeEvent::PermissionRequest {
+                request_id,
+                tool_name,
+                input,
+                ..
+            } => {
+                let tool_use_id = calls
+                    .iter()
+                    .rev()
+                    .find(|(_, name, seen)| *name == tool_name && *seen == input)
+                    .map(|(id, _, _)| id.clone());
+                open = Some(OpenRequest {
+                    request_id,
+                    tool: tool_name,
+                    input,
+                    tool_use_id,
+                });
+            }
+            ClaudeEvent::PermissionCancelled { request_id }
+                if open
+                    .as_ref()
+                    .is_some_and(|open| open.request_id == request_id) =>
+            {
+                open = None;
+            }
+            _ => {}
+        }
+    }
+    open
+}
+
 pub(crate) fn emit(sink: &mut dyn ModelStreamSink, event: ModelStreamEvent) -> Result<StreamFlow> {
     sink.emit(event)
 }
@@ -988,6 +1039,54 @@ impl ModelProvider for ClaudeCodeProvider {
                                  conversation",
                                 stale.len()
                             );
+                        }
+                        // A turn the CLI started by itself, as when a background
+                        // command finished, may have asked for a tool. The CLI
+                        // waits for that answer before it reads anything else,
+                        // so dropping the request would leave this turn waiting
+                        // forever. It becomes this turn's approval instead, and
+                        // the new messages follow once the CLI's turn is over.
+                        if let Some(OpenRequest {
+                            request_id,
+                            tool,
+                            input,
+                            tool_use_id,
+                        }) = unanswered_permission(stale)
+                        {
+                            log::info!(
+                                "[claude-code] claude asked to run {tool} between turns; asking \
+                                 for approval before sending the new messages"
+                            );
+                            let (prompt, _) = self.next_prompt(request);
+                            if !prompt.trim().is_empty() {
+                                queued.insert(0, prompt);
+                            }
+                            emit(
+                                sink,
+                                ModelStreamEvent::ReasoningDelta {
+                                    text: format!(
+                                        "  ? {tool} waits for approval, asked after the last turn\n"
+                                    ),
+                                },
+                            )?;
+                            self.ask_for_approval(
+                                request,
+                                sink,
+                                (tool.clone(), input.clone()),
+                                tool_use_id,
+                            )?;
+                            live.queued = queued;
+                            self.keep(
+                                key,
+                                live,
+                                request,
+                                Some(live::Pending {
+                                    request_id,
+                                    tool,
+                                    input,
+                                }),
+                            );
+                            return Ok(());
                         }
                         let (prompt, _) = self.next_prompt(request);
                         queued.insert(0, prompt);

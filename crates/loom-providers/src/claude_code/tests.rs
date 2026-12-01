@@ -1402,3 +1402,172 @@ fn discovery_reports_the_declared_aliases_without_an_endpoint() {
         .unwrap();
     assert_eq!(found, declared);
 }
+
+#[test]
+fn only_a_permission_request_the_cli_still_waits_on_is_open() {
+    let ask = |id: &str| ClaudeEvent::PermissionRequest {
+        request_id: id.to_owned(),
+        tool_name: "Bash".to_owned(),
+        input: json!({"command": id}),
+        description: None,
+    };
+    let cancel = |id: &str| ClaudeEvent::PermissionCancelled {
+        request_id: id.to_owned(),
+    };
+    let call = |id: &str, command: &str| ClaudeEvent::ToolUse {
+        id: id.to_owned(),
+        name: "Bash".to_owned(),
+        input: json!({"command": command}),
+        parent_tool_use_id: None,
+    };
+    assert_eq!(unanswered_permission(Vec::new()), None);
+    assert_eq!(unanswered_permission(vec![ask("r1"), cancel("r1")]), None);
+    assert_eq!(
+        unanswered_permission(vec![ask("r1"), cancel("r0")]).map(|open| open.request_id),
+        Some("r1".to_owned())
+    );
+    assert_eq!(
+        unanswered_permission(vec![
+            call("toolu_1", "r1"),
+            ask("r1"),
+            cancel("r1"),
+            call("toolu_other", "else"),
+            call("toolu_2", "r2"),
+            ask("r2"),
+        ]),
+        Some(OpenRequest {
+            request_id: "r2".to_owned(),
+            tool: "Bash".to_owned(),
+            input: json!({"command": "r2"}),
+            tool_use_id: Some("toolu_2".to_owned()),
+        })
+    );
+    assert_eq!(
+        unanswered_permission(vec![ask("r3")]).and_then(|open| open.tool_use_id),
+        None
+    );
+}
+
+/// A background command can finish after a turn, and the CLI then starts a
+/// turn of its own that asks for a tool while no Loom turn is reading. That
+/// request used to be dropped with the rest of the output between turns, so
+/// the CLI waited for an answer forever and the next turn never ended. It
+/// must become the next turn's approval, with the new message sent after.
+#[cfg(unix)]
+#[test]
+fn a_tool_the_cli_asks_for_between_turns_is_put_to_the_person() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("loom-claude-between-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let seen = dir.join("seen.txt");
+    let asked = dir.join("asked");
+    let script = dir.join("claude");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+read first
+printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s-9","tools":[]}}'
+printf '%s\n' '{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"started"}}}}}}'
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"started","session_id":"s-9","usage":{{}}}}'
+printf '%s\n' '{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"toolu_9","name":"Bash","input":{{"command":"wait-for-ci"}}}}]}}}}'
+printf '%s\n' '{{"type":"control_request","request_id":"r9","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"wait-for-ci"}}}}}}'
+touch '{asked}'
+while read line; do
+  case "$line" in
+    *'"behavior":"allow"'*)
+      printf '%s\n' '{{"type":"user","message":{{"content":[{{"tool_use_id":"toolu_9","type":"tool_result","content":"ci: done"}}]}}}}'
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"ci is done","session_id":"s-9","usage":{{}}}}'
+      read next
+      echo "$next" >> '{seen}'
+      printf '%s\n' '{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"all good"}}}}}}'
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"all good","session_id":"s-9","usage":{{}}}}'
+      exit 0;;
+    *) echo "$line" >> '{seen}';;
+  esac
+done
+"#,
+            seen = seen.display(),
+            asked = asked.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut provider = ClaudeCodeProvider::new(descriptor("sonnet"), &script);
+    provider.bind_workspace(&dir);
+    let start = message(MessageRole::User, "release it");
+    let mut sink = loom_model::CollectingSink::default();
+    provider
+        .stream(
+            &request(vec![start.clone()]),
+            &CancellationToken::default(),
+            &mut sink,
+        )
+        .unwrap();
+    // The CLI's own turn asks for the tool after this one ended.
+    for _ in 0..500 {
+        if asked.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(asked.exists(), "the fake CLI never asked");
+    // The request is written just before the marker; let the reader take it.
+    std::thread::sleep(Duration::from_millis(50));
+
+    let reply = message(MessageRole::Assistant, "started");
+    let status = message(MessageRole::User, "status?");
+    let mut sink = loom_model::CollectingSink::default();
+    provider
+        .stream(
+            &request(vec![start.clone(), reply.clone(), status.clone()]),
+            &CancellationToken::default(),
+            &mut sink,
+        )
+        .unwrap();
+    let call = sink
+        .events
+        .iter()
+        .find_map(|event| match event {
+            ModelStreamEvent::ToolCallDelta { call } => Some(call.clone()),
+            _ => None,
+        })
+        .expect("the waiting request is put to the person");
+    assert_eq!(call.arguments["input"], json!({"command": "wait-for-ci"}));
+    assert_eq!(
+        sink.events.last(),
+        Some(&ModelStreamEvent::Completed {
+            reason: FinishReason::ToolCall
+        })
+    );
+
+    // Approved: the CLI finishes its own turn, then answers the new message.
+    let mut asked = message(MessageRole::Assistant, "");
+    asked.tool_calls = vec![call.clone()];
+    let mut answer = message(MessageRole::Tool, CLAUDE_CODE_PERMISSION_APPROVED);
+    answer.name = Some(CLAUDE_CODE_PERMISSION_TOOL.to_owned());
+    answer.tool_call_id = Some(call.id);
+    let mut sink = loom_model::CollectingSink::default();
+    provider
+        .stream(
+            &request(vec![start, reply, status, asked, answer]),
+            &CancellationToken::default(),
+            &mut sink,
+        )
+        .unwrap();
+    let text: String = sink
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            ModelStreamEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(text.contains("all good"), "{text}");
+    let seen = std::fs::read_to_string(&seen).unwrap();
+    assert!(seen.contains("status?"), "{seen}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
