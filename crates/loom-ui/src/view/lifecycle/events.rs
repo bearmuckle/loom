@@ -792,12 +792,15 @@ impl LoomView {
                 if self.active_run_id.is_none_or(|id| id == *run_id) {
                     self.pending_input = None;
                 }
-                if self
+                // Match the oldest optimistic copy of this text, not only the
+                // head: an earlier entry whose event never matched must not
+                // make every later message show twice.
+                if let Some(index) = self
                     .optimistic_messages
-                    .first()
-                    .is_some_and(|pending| pending == text)
+                    .iter()
+                    .position(|pending| pending == text)
                 {
-                    self.optimistic_messages.remove(0);
+                    self.optimistic_messages.remove(index);
                 } else {
                     self.timeline.push(TimelineItem::User(text.clone()));
                 }

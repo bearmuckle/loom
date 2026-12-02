@@ -1162,3 +1162,35 @@ fn a_poll_drains_every_bounded_event_page(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// An optimistic entry that no event ever matched must not make a later
+/// message show twice.
+#[gpui_kit::test]
+fn a_stale_optimistic_entry_does_not_duplicate_a_later_message(cx: &mut TestAppContext) {
+    let view = cx.new(|cx| LoomView::new_for_test(cx.focus_handle()));
+    view.update(cx, |view, _cx| {
+        let session_id = view.active_session.id;
+        view.optimistic_messages.push("stale".to_owned());
+        view.optimistic_messages.push("fresh".to_owned());
+        view.timeline.push(TimelineItem::User("fresh".to_owned()));
+        let event = agent_envelope(
+            1,
+            session_id,
+            AgentEvent::UserMessage {
+                run_id: RunId::new(),
+                attempt_id: loom_core::RunAttemptId::new(),
+                control_revision: 1,
+                interaction_id: None,
+                text: "fresh".to_owned(),
+            },
+        );
+        assert_eq!(view.apply_event_batch(vec![event], None), 1);
+        let shown = view
+            .timeline
+            .iter()
+            .filter(|item| matches!(item, TimelineItem::User(text) if text == "fresh"))
+            .count();
+        assert_eq!(shown, 1, "timeline: {:?}", view.timeline);
+        assert_eq!(view.optimistic_messages, vec!["stale".to_owned()]);
+    });
+}
