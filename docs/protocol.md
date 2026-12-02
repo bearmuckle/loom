@@ -19,7 +19,10 @@ initial JSON WebSocket adapter through `loom-server::WebSocketTransport`;
 in-process clients continue to use the same typed envelopes. JSON is
 intentionally retained as the inspectable contract until payload benchmarks
 settle a MessagePack/CBOR migration. A future codec can sit behind the same
-transport boundary without changing request IDs or event sequences.
+transport boundary without changing request IDs or event sequences. The
+[wire optimization plan](wire-optimization-plan.md) records what today's
+payloads cost, the structural reductions that come before a codec change, and
+the benchmark gate a binary encoding has to pass.
 
 ## Protocol requirements
 
