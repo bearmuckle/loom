@@ -4,7 +4,12 @@ Status: plan. Phase 0 shipped in `8017adf`; phases 1-5 are not started.
 Measurements below come from one worker's persisted event journal (20,286
 events, 21.2 MB of decompressed JSON) recorded before Phase 0, and from a
 simulation of Phase 0 over the same rows. They are a corpus, not a benchmark:
-Phase 3 has to produce the benchmark before any encoding becomes the default.
+Phase 3 has to produce the benchmark before the encoding changes.
+
+Compatibility: breaking. Loom keeps no old-client or old-worker compatibility,
+and a worker already refuses an incompatible major with `unsupported_protocol`,
+so this plan drops the dual-format window: one wire format at a time, and the
+major version rises with it.
 
 ## Summary
 
@@ -16,9 +21,10 @@ Phase 3 has to produce the benchmark before any encoding becomes the default.
 - A binary encoding is worth doing, but it should follow the structural
   reductions, not replace them: encoding a redundant field still costs bytes,
   just fewer. Phase 1 and Phase 2 shrink the payload that Phase 3 encodes.
-- The codec belongs behind the transport boundary, negotiated per connection,
-  with JSON kept as the inspectable default until every first-party client
-  speaks the binary form and a measured gate passes.
+- The codec belongs behind the transport boundary, but not behind a
+  compatibility window: the binary migration is a breaking major change, so the
+  JSON shape may change freely on the way, the new format can be compact from
+  the start, and no reader has to decode both.
 
 ## Method
 
@@ -70,8 +76,10 @@ with the same typed content for every client that applies it.
 - Drop empty optional fields that are already skipped and audit the rest for
   the same treatment.
 - Estimated saving: about 1.9 MB of 5.8 MB, roughly 9% of the original corpus.
-- Compatibility: additive and forward-compatible. A reader that lacks the field
-  falls back to the frame or connection value; no major version change.
+- Compatibility: breaking. The protocol major rises with this phase, and no
+  reader keeps a fallback for the old shape. That also frees the frame to drop
+  `protocol_version` entirely once negotiation has fixed it, and to flatten the
+  nested `type`/`data` pairs where that is smaller.
 
 ### Phase 2 - payload shape, no codec change
 
@@ -86,6 +94,8 @@ with the same typed content for every client that applies it.
 - Emit `ContextInspected` only when the totals move by a visible step or a
   compaction happens, and leave the rest to `InspectAgentContext`.
 - Each item stands alone and can ship in any order; none changes the codec.
+  With the breaking change accepted, they can land in the same major as
+  Phase 1 and Phase 3, and no field has to be kept for an older reader.
 
 ### Phase 3 - binary encoding
 
@@ -98,33 +108,35 @@ strings, or the in-process API.
    `decode_server_frame`, `encode_request`, `encode_response` and
    `encode_event`. Add a `WireCodec` beside them and make the transport pass it
    through; no call site changes shape.
-2. **Negotiation.** A WebSocket client lists a binary subprotocol next to its
-   `loom.bearer.<token>` entry; the server picks it, so the first frame can
-   already be binary. A connection that negotiates neither keeps JSON. An
-   unknown subprotocol is refused rather than silently downgraded. Protocol
-   minor records the capability; a major bump is only needed if the JSON shape
-   changes incompatibly, which Phase 1 avoids.
-3. **Format choice, measured not assumed.** Compare at least MessagePack
+2. **Negotiation.** A WebSocket client lists the binary subprotocol next to
+   its `loom.bearer.<token>` entry; the server picks it, so the first frame is
+   already binary. A client that does not announce it is refused with
+   `unsupported_protocol`, exactly as an incompatible major is refused today.
+   There is no dual-encoding window and no JSON fallback on the wire.
+3. **Format choice, measured not assumed.** Compare MessagePack
    (`rmp-serde`), CBOR (`ciborium`) and a schema codec such as `postcard` on the
-   recorded corpus, in both self-describing and integer-key form. The default
-   candidate is a self-describing format first: field names keep the payload
-   inspectable and tolerate added fields through `#[serde(default)]`. Integer
-   keys or positional fields are a later, breaking step that needs a published
-   schema and a version field per frame.
-4. **What stays JSON.** Debugging tools, `loom-cli` output, logs, and the
-   stored `feed_events` payloads. A worker may keep a `--wire-json` switch to
-   force JSON for inspection; the choice is per connection, not per release.
+   recorded corpus. Without an old-reader constraint, the compact forms are
+   eligible from the start: integer keys or positional fields, a published
+   schema, and a format version in the frame. Prefer the smallest encoding that
+   still decodes with bounded allocation and has a maintained Rust
+   implementation; self-describing field names are optional, not required.
+4. **What stays text.** `loom-cli` output, logs, and the stored
+   `feed_events` payloads (Phase 5). A captured frame is rendered as JSON by a
+   `loom-cli wire dump` for debugging; the wire itself has no JSON mode, so
+   there is no second decoder to keep correct.
 5. **Binary safety.** Send binary frames as WebSocket binary messages, never
    base64 inside JSON. Keep the 4 MiB frame limit on the decoded bytes on both
    sides. Browser clients need an `ArrayBuffer` path in `loom-ui/src/browser.rs`
    and a decode test in the `browser-entry` job.
-6. **Conformance.** One corpus of recorded frames decoded by both codecs must
-   produce identical typed values; add it to `loom-protocol` tests so a codec
-   change cannot drift.
-7. **Gate.** Binary becomes the default only after: at least 30% fewer wire
-   bytes on the corpus than post-Phase-2 JSON, encode+decode CPU within 1.2x of
-   JSON on the same corpus, no p95 latency regression in a live browser
-   session, and both first-party clients negotiating it in CI.
+6. **Conformance.** A recorded typed corpus round-trips through the codec, and
+   a checked-in fixture set fails the build when a schema change alters the
+   encoding of an existing event. Both live in `loom-protocol` tests.
+7. **Gate.** The encoding ships only after: at least 30% fewer wire bytes on
+   the corpus than post-Phase-2 JSON, encode+decode CPU within 1.2x of JSON on
+   the same corpus, no p95 latency regression in a live browser session, and
+   both first-party clients updated and passing their protocol tests in the
+   same release. With no fallback format left working, the gate is the only
+   protection.
 
 ### Phase 4 - per-frame compression
 
@@ -143,6 +155,15 @@ strings, or the in-process API.
 - Revisit after the wire codec has run in production, so the stored form
   inherits a codec that is already proven by the conformance corpus.
 
+## Compatibility
+
+Old-client and old-worker compatibility is explicitly dropped. The first
+breaking phase raises the protocol major; a worker refuses an older client at
+negotiation with `unsupported_protocol`, which already exists, and a client
+refuses a worker whose major differs. Upgrading a worker therefore requires
+upgrading its clients, and the release notes name the minimum client version.
+No phase maintains a reader for the previous wire shape.
+
 ## Acceptance criteria
 
 - Phase 1 and Phase 2 each ship behind tests that show the same typed content
@@ -150,18 +171,25 @@ strings, or the in-process API.
 - Phase 3 ships with a benchmark binary under `cargo bench -p loom-protocol`
   that replays the corpus through every candidate codec; CI compiles it but
   does not run it, matching the other benchmarks.
-- No phase changes what a client can observe beyond bytes: the same events,
-  the same cursors, the same errors, and the same capabilities.
+- The major bump lands with the first breaking phase, and `docs/protocol.md`
+  records the new version and what it changed.
+- No phase changes what a client can observe beyond the encoding: the same
+  events, the same cursors, the same errors, and the same capabilities.
 
 ## Risks
 
-- **Two decode paths.** A codec bug shows up only on one side. Mitigation: the
-  shared conformance corpus and identical typed values.
-- **Integer keys or positional fields** bind old clients to an old schema.
-  Mitigation: self-describing format first, `#[serde(default)]` for new fields,
-  and a per-frame schema version before any compaction of keys.
-- **Browser support.** A binary path in wasm needs its own test; the JSON path
-  stays as the fallback.
+- **Mixed deployments.** A worker and a client must ship together; a major bump
+  turns a mismatch into an explicit refusal instead of a decode failure.
+  Mitigation: bump with the first breaking phase and state the minimum client
+  version in the release notes.
+- **No fallback codec.** A defect in the only encoder or decoder stops a
+  client, with no JSON path to fall back to. Mitigation: the fixture corpus,
+  the benchmark, and the previous release's binary kept available for a
+  downgrade.
+- **Debuggability.** A binary frame is not readable in a log. Mitigation: the
+  `wire dump` command and captured fixtures.
+- **Browser support.** A binary path in wasm needs its own test in the
+  `browser-entry` job.
 - **Paying for structure twice.** Encoding before Phase 1 and Phase 2 would
   spend effort compressing redundancy. The order above avoids that.
 

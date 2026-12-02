@@ -16,13 +16,15 @@ Use a transport abstraction with these initial implementations:
 
 The protocol payload is independent of the transport. M4 implements the
 initial JSON WebSocket adapter through `loom-server::WebSocketTransport`;
-in-process clients continue to use the same typed envelopes. JSON is
-intentionally retained as the inspectable contract until payload benchmarks
-settle a MessagePack/CBOR migration. A future codec can sit behind the same
-transport boundary without changing request IDs or event sequences. The
+in-process clients continue to use the same typed envelopes. JSON is today's
+contract, and the planned migration to a binary encoding is a breaking
+major-version change: one wire format at a time, no dual-format window, and a
+client that does not speak the current format is refused at negotiation. The
+codec sits behind the same transport boundary, so request IDs and event
+sequences do not change. The
 [wire optimization plan](wire-optimization-plan.md) records what today's
 payloads cost, the structural reductions that come before a codec change, and
-the benchmark gate a binary encoding has to pass.
+the gate the binary encoding has to pass.
 
 ## Protocol requirements
 
@@ -73,7 +75,9 @@ and repository IDs. The contract includes `DiscoverCapabilities`,
 Version compatibility is major-version based: a client may negotiate a newer
 minor version within the same major, while an incompatible major returns the
 existing `unsupported_protocol` error. Deployments must ensure or force clients
-to upgrade; old-client forward compatibility is not supported.
+to upgrade; old-client forward compatibility is not supported. The planned
+binary wire change raises the major version for that reason, so no release has
+to decode the previous format.
 
 Approval policies are scoped to an agent session. Session snapshots
 include the effective approval policy and the session's `auto_approve_actions`
