@@ -14,10 +14,12 @@ use futures_channel::oneshot;
 use loom_core::{ErrorCode, LoomError, RequestId};
 use loom_model::ModelId;
 use loom_protocol::{
-    RequestEnvelope, ResponseEnvelope, decode_event, decode_response, encode_request,
+    ClientFrame, EVENT_SUBSCRIPTION_MINOR, RequestEnvelope, ResponseEnvelope, decode_event,
+    decode_response, encode_client_frame, encode_request,
 };
 use wasm_bindgen::{JsCast, prelude::*};
 
+use crate::backend_host::EventStream;
 use crate::request_gate::RequestGate;
 use web_sys::{CloseEvent, MessageEvent, Storage, UrlSearchParams, WebSocket};
 
@@ -298,6 +300,32 @@ struct SocketState {
     closed: Option<String>,
     pending: HashMap<RequestId, oneshot::Sender<ResponseEnvelope>>,
     outbox: Vec<String>,
+    /// Whether the worker has shown a protocol version that accepts event
+    /// subscriptions.
+    pushes_events: bool,
+    streams: HashMap<RequestId, futures_channel::mpsc::UnboundedSender<ResponseEnvelope>>,
+}
+
+/// Ends one event subscription when dropped.
+pub(crate) struct Subscription {
+    state: Rc<RefCell<SocketState>>,
+    request_id: RequestId,
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let mut state = self.state.borrow_mut();
+        state.streams.remove(&self.request_id);
+        if state.closed.is_some() {
+            return;
+        }
+        let cancel = ClientFrame::Cancel {
+            request_id: self.request_id,
+        };
+        if let Ok(Ok(frame)) = encode_client_frame(&cancel).map(String::from_utf8) {
+            let _ = state.socket.send_with_str(&frame);
+        }
+    }
 }
 
 fn fail_all(state: &Rc<RefCell<SocketState>>, reason: &str) {
@@ -309,6 +337,7 @@ fn fail_all(state: &Rc<RefCell<SocketState>>, reason: &str) {
         state.closed = Some(reason.to_owned());
     }
     state.outbox.clear();
+    state.streams.clear();
     for (request_id, sender) in state.pending.drain() {
         let _ = sender.send(ResponseEnvelope::failure(
             request_id,
@@ -353,6 +382,8 @@ impl BrowserConnection {
             closed: None,
             pending: HashMap::new(),
             outbox: Vec::new(),
+            pushes_events: false,
+            streams: HashMap::new(),
         }));
 
         let open_state = state.clone();
@@ -372,11 +403,13 @@ impl BrowserConnection {
                 return;
             };
             if let Ok(response) = decode_response(text.as_bytes()) {
-                if let Some(sender) = message_state
-                    .borrow_mut()
-                    .pending
-                    .remove(&response.request_id)
-                {
+                let mut state = message_state.borrow_mut();
+                state.pushes_events |= response.protocol_version.minor >= EVENT_SUBSCRIPTION_MINOR;
+                if let Some(stream) = state.streams.get(&response.request_id) {
+                    let _ = stream.unbounded_send(response);
+                    return;
+                }
+                if let Some(sender) = state.pending.remove(&response.request_id) {
                     let _ = sender.send(response);
                 }
                 return;
@@ -484,6 +517,27 @@ impl BrowserConnection {
                 _ => return response,
             }
         }
+    }
+
+    /// Subscribes to an events request on a worker that can push its answers.
+    pub(crate) fn subscribe(&self, request: RequestEnvelope) -> Option<EventStream> {
+        let request_id = request.request_id;
+        let mut state = self.state.borrow_mut();
+        if !state.pushes_events || !state.ready || state.closed.is_some() {
+            return None;
+        }
+        let frame = encode_client_frame(&ClientFrame::Subscribe(Box::new(request))).ok()?;
+        let frame = String::from_utf8(frame).ok()?;
+        let (sender, answers) = futures_channel::mpsc::unbounded();
+        state.socket.send_with_str(&frame).ok()?;
+        state.streams.insert(request_id, sender);
+        Some(EventStream {
+            answers,
+            _subscription: Subscription {
+                state: self.state.clone(),
+                request_id,
+            },
+        })
     }
 
     /// Sends one encoded request and awaits its answer or its deadline.

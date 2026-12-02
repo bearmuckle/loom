@@ -218,6 +218,8 @@ impl LoomView {
         self.active_run_id = None;
         self.context_inspection = None;
         self.run_state = None;
+        // A subscription continues from the cursor this clears.
+        self.event_push.session = None;
         self.after_sequence = None;
     }
 

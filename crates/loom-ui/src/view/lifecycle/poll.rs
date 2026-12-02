@@ -102,7 +102,10 @@ impl LoomView {
     /// base cadence once it is shown again.
     pub(crate) fn set_page_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
         self.page_hidden = hidden;
-        if !hidden {
+        if hidden {
+            // Nothing is drawn while hidden, so the render path cannot end these.
+            self.event_push.end_all();
+        } else {
             self.wake_session_poll();
             self.wake_workspace_feed_poll();
             cx.notify();
@@ -169,10 +172,11 @@ impl LoomView {
     /// session's own event stream, and each poll applies what changed. The
     /// single-flight flag makes repeated calls from the render path free.
     pub(crate) fn schedule_workspace_feed_poll(&mut self, cx: &mut Context<Self>) {
-        if self.workspace_feed_poll_scheduled
-            || self.page_hidden
-            || !self.workspace_feed_should_poll()
-        {
+        if self.page_hidden || !self.workspace_feed_should_poll() {
+            self.event_push.workspace = None;
+            return;
+        }
+        if self.follow_workspace_feed(cx) || self.workspace_feed_poll_scheduled {
             return;
         }
         self.workspace_feed_poll_scheduled = true;
@@ -235,89 +239,13 @@ impl LoomView {
                 stream_epoch,
             }),
             move |view, response, cx| {
-                // Read before the response is consumed, so the next page is
-                // followed from the cursor this poll asked on.
-                let continuation = workspace_lifecycle_page_continuation(&response, request_cursor);
-                // A page that named one is drained before the cadence waits
-                // again; the head sequence carries the cursor otherwise.
-                let next_page = continuation.map(|(next, _)| next);
-                match response.result {
-                    Ok(ServerResponse::Events(EventsResponse::WorkspaceSessionEvents {
-                        workspace_id: response_workspace,
-                        events,
-                        sessions,
-                        latest_sequence,
-                        stream_epoch,
-                        ..
-                    })) if response_workspace == workspace_id => {
-                        view.workspace_feed_epoch = stream_epoch;
-                        view.workspace_feed_poll
-                            .answered(!events.is_empty() || sessions.is_some());
-                        // News about the open session ends its quiet backoff.
-                        if events
-                            .iter()
-                            .any(|event| event.session_id == view.active_session.id)
-                        {
-                            view.wake_session_poll();
-                            view.schedule_run_poll(cx);
-                        }
-                        let reload = view.apply_workspace_lifecycle_events(&node_id, events, cx);
-                        // A catalog in the answer means this client cannot be
-                        // brought up to date from events alone, so it is applied
-                        // after the batch: the catalog is the state the workspace
-                        // is in now, and an event retained from before it must not
-                        // win over that.
-                        if let Some(catalog) = sessions
-                            && view.apply_workspace_session_catalog(&node_id, workspace_id, catalog)
-                        {
-                            // A session this client has never listed may belong
-                            // to a project, so read the ones no known project
-                            // covers yet; a delegated child has to nest under
-                            // the project that delegated it.
-                            view.refresh_missing_project_snapshots(cx);
-                        }
-                        // The head of the feed carries the cursor past the
-                        // events this subscription filtered out; a page that
-                        // named a continuation advances to that instead.
-                        view.advance_workspace_feed_cursor(latest_sequence, next_page);
-                        if reload {
-                            // A restored session carries no snapshot in its
-                            // event, so the list is read again.
-                            view.reload_sessions(cx);
-                        }
-                    }
-                    Err(error) => view.record_backend_error("workspace event stream", error),
-                    Ok(response) => view.record_backend_error(
-                        "workspace event stream",
-                        unexpected_response("workspace event stream", response),
-                    ),
-                }
-                // The open project's snapshot is the only place a delegated
-                // agent's record is rendered from, so an event that invalidated
-                // it is read back as a fresh snapshot.
-                if view.project_snapshot_stale {
-                    view.refresh_active_project_snapshot(cx);
-                }
-                // A manager that ended its turn while children still run is
-                // woken by the server. Keep consuming the root session's events
-                // alongside the feed so that wake becomes visible.
-                if view.project_root_is_active()
-                    && view.project_has_live_children()
-                    && !view.run_is_active()
-                {
-                    // Share the session poll's single-flight flag: a feed poll
-                    // must not dispatch a second session poll while one is
-                    // already in flight, because both would apply the same
-                    // event batch.
-                    view.start_run_poll_if_idle(cx);
-                }
-                // A poll for a workspace the client has since left is the last
-                // one that workspace answers: the next poll starts from its new
-                // cursor.
-                if view.active_session.workspace_id != workspace_id {
-                    view.workspace_feed_after_sequence = None;
-                    view.workspace_feed_epoch = None;
-                }
+                let next_page = view.apply_workspace_feed_response(
+                    &node_id,
+                    workspace_id,
+                    request_cursor,
+                    response,
+                    cx,
+                );
                 match next_page {
                     // Keep draining the pages the backend named without waiting
                     // out the poll cadence; every answer advances the cursor, so
@@ -330,6 +258,104 @@ impl LoomView {
                 }
             },
         );
+    }
+
+    /// Applies one answer of the workspace session lifecycle feed, polled or
+    /// pushed, and returns the page it said comes next.
+    pub(crate) fn apply_workspace_feed_response(
+        &mut self,
+        node_id: &str,
+        workspace_id: WorkspaceId,
+        request_cursor: Option<EventSequence>,
+        response: ResponseEnvelope,
+        cx: &mut Context<Self>,
+    ) -> Option<EventSequence> {
+        // Read before the response is consumed, so the next page is
+        // followed from the cursor this poll asked on.
+        let continuation = workspace_lifecycle_page_continuation(&response, request_cursor);
+        // A page that named one is drained before the cadence waits
+        // again; the head sequence carries the cursor otherwise.
+        let next_page = continuation.map(|(next, _)| next);
+        match response.result {
+            Ok(ServerResponse::Events(EventsResponse::WorkspaceSessionEvents {
+                workspace_id: response_workspace,
+                events,
+                sessions,
+                latest_sequence,
+                stream_epoch,
+                ..
+            })) if response_workspace == workspace_id => {
+                self.workspace_feed_epoch = stream_epoch;
+                self.event_push.workspace_broken = false;
+                self.workspace_feed_poll
+                    .answered(!events.is_empty() || sessions.is_some());
+                // News about the open session ends its quiet backoff.
+                if events
+                    .iter()
+                    .any(|event| event.session_id == self.active_session.id)
+                {
+                    self.wake_session_poll();
+                    self.schedule_run_poll(cx);
+                }
+                let reload = self.apply_workspace_lifecycle_events(node_id, events, cx);
+                // A catalog in the answer means this client cannot be
+                // brought up to date from events alone, so it is applied
+                // after the batch: the catalog is the state the workspace
+                // is in now, and an event retained from before it must not
+                // win over that.
+                if let Some(catalog) = sessions
+                    && self.apply_workspace_session_catalog(node_id, workspace_id, catalog)
+                {
+                    // A session this client has never listed may belong
+                    // to a project, so read the ones no known project
+                    // covers yet; a delegated child has to nest under
+                    // the project that delegated it.
+                    self.refresh_missing_project_snapshots(cx);
+                }
+                // The head of the feed carries the cursor past the
+                // events this subscription filtered out; a page that
+                // named a continuation advances to that instead.
+                self.advance_workspace_feed_cursor(latest_sequence, next_page);
+                if reload {
+                    // A restored session carries no snapshot in its
+                    // event, so the list is read again.
+                    self.reload_sessions(cx);
+                }
+            }
+            Err(error) => self.record_backend_error("workspace event stream", error),
+            Ok(response) => self.record_backend_error(
+                "workspace event stream",
+                unexpected_response("workspace event stream", response),
+            ),
+        }
+        // The open project's snapshot is the only place a delegated
+        // agent's record is rendered from, so an event that invalidated
+        // it is read back as a fresh snapshot.
+        if self.project_snapshot_stale {
+            self.refresh_active_project_snapshot(cx);
+        }
+        // A manager that ended its turn while children still run is
+        // woken by the server. Keep consuming the root session's events
+        // alongside the feed so that wake becomes visible.
+        if self.project_root_is_active()
+            && self.project_has_live_children()
+            && !self.run_is_active()
+            && self.event_push.session.is_none()
+        {
+            // Share the session poll's single-flight flag: a feed poll
+            // must not dispatch a second session poll while one is
+            // already in flight, because both would apply the same
+            // event batch.
+            self.start_run_poll_if_idle(cx);
+        }
+        // A poll for a workspace the client has since left is the last
+        // one that workspace answers: the next poll starts from its new
+        // cursor.
+        if self.active_session.workspace_id != workspace_id {
+            self.workspace_feed_after_sequence = None;
+            self.workspace_feed_epoch = None;
+        }
+        next_page
     }
 
     /// Advances the feed cursor to the highest sequence the answer established.
@@ -368,51 +394,7 @@ impl LoomView {
                 stream_epoch: self.event_stream_epoch.clone(),
             }),
             move |view, response, cx| {
-                // Read before the response is consumed, so the page the backend
-                // names is followed on the cursor this poll answered.
-                let continuation = events_page_continuation(&response, request_cursor);
-                match response.result {
-                    Ok(ServerResponse::Events(EventsResponse::SessionEvents {
-                        events,
-                        stream_epoch,
-                        ..
-                    })) => {
-                        view.event_stream_epoch = stream_epoch;
-                        // Applying by sequence makes the incremental poll
-                        // idempotent: a re-delivered or overlapping batch
-                        // contributes nothing because every event at or below
-                        // the cursor has already been consumed.
-                        let applied = view.apply_event_batch(events, None);
-                        view.session_poll.answered(applied > 0);
-                    }
-                    Ok(ServerResponse::Events(EventsResponse::SessionEventsSnapshot {
-                        session,
-                        stream_epoch,
-                        ..
-                    })) => {
-                        // The snapshot's window can be a partial tail of the
-                        // journal: `oldest_sequence` says how much older
-                        // history the response left out. The incremental cursor
-                        // is therefore no longer trustworthy, so rebuild the
-                        // conversation from durable state exactly like an
-                        // interactive session load (the run projection and the
-                        // events after its cursor, then the newest transcript
-                        // page) instead of replaying the tail over a cleared
-                        // projection, which used to collapse the conversation
-                        // to whatever the snapshot happened to carry.
-                        view.reset_for_poll_resync(session, stream_epoch);
-                        let session_id = view.active_session.id;
-                        view.begin_session_data_load(session_id, cx);
-                    }
-                    Err(error) => view.record_backend_error("session event stream", error),
-                    Ok(response) => view.record_backend_error(
-                        "session event stream",
-                        unexpected_response("session event stream", response),
-                    ),
-                }
-                if view.project_snapshot_stale {
-                    view.refresh_active_project_snapshot(cx);
-                }
+                let continuation = view.apply_session_events_response(request_cursor, response, cx);
                 match continuation {
                     // Keep draining the pages the backend named without waiting
                     // for the next poll cadence; each answer advances the cursor,
@@ -428,6 +410,63 @@ impl LoomView {
                 }
             },
         );
+    }
+
+    /// Applies one answer of the open session's event stream, polled or
+    /// pushed, and returns the page it said comes next.
+    pub(crate) fn apply_session_events_response(
+        &mut self,
+        request_cursor: Option<EventSequence>,
+        response: ResponseEnvelope,
+        cx: &mut Context<Self>,
+    ) -> Option<(EventSequence, Option<String>)> {
+        // Read before the response is consumed, so the page the backend
+        // names is followed on the cursor this poll answered.
+        let continuation = events_page_continuation(&response, request_cursor);
+        match response.result {
+            Ok(ServerResponse::Events(EventsResponse::SessionEvents {
+                events,
+                stream_epoch,
+                ..
+            })) => {
+                self.event_stream_epoch = stream_epoch;
+                // Applying by sequence makes the incremental poll
+                // idempotent: a re-delivered or overlapping batch
+                // contributes nothing because every event at or below
+                // the cursor has already been consumed.
+                let applied = self.apply_event_batch(events, None);
+                self.session_poll.answered(applied > 0);
+                self.event_push.session_broken = false;
+            }
+            Ok(ServerResponse::Events(EventsResponse::SessionEventsSnapshot {
+                session,
+                stream_epoch,
+                ..
+            })) => {
+                // The snapshot's window can be a partial tail of the
+                // journal: `oldest_sequence` says how much older
+                // history the response left out. The incremental cursor
+                // is therefore no longer trustworthy, so rebuild the
+                // conversation from durable state exactly like an
+                // interactive session load (the run projection and the
+                // events after its cursor, then the newest transcript
+                // page) instead of replaying the tail over a cleared
+                // projection, which used to collapse the conversation
+                // to whatever the snapshot happened to carry.
+                self.reset_for_poll_resync(session, stream_epoch);
+                let session_id = self.active_session.id;
+                self.begin_session_data_load(session_id, cx);
+            }
+            Err(error) => self.record_backend_error("session event stream", error),
+            Ok(response) => self.record_backend_error(
+                "session event stream",
+                unexpected_response("session event stream", response),
+            ),
+        }
+        if self.project_snapshot_stale {
+            self.refresh_active_project_snapshot(cx);
+        }
+        continuation
     }
 
     /// Resets the current run projection when a poll response falls back to a
@@ -522,7 +561,11 @@ impl LoomView {
     }
 
     pub(crate) fn schedule_run_poll(&mut self, cx: &mut Context<Self>) {
-        if self.run_poll_scheduled || self.page_hidden || !self.session_events_should_poll() {
+        if self.page_hidden || !self.session_events_should_poll() {
+            self.event_push.session = None;
+            return;
+        }
+        if self.follow_session_events(cx) || self.run_poll_scheduled {
             return;
         }
         self.run_poll_scheduled = true;
@@ -876,6 +919,10 @@ impl LoomView {
                             update_worker_node_status(&mut view.worker_nodes, id, status)
                         }
                         Err(_) => {
+                            if view.worker_nodes[node_index].status.node_id == view.active_node_id()
+                            {
+                                view.distrust_event_push();
+                            }
                             let node = &mut view.worker_nodes[node_index];
                             node.severe_load_streak = 0;
                             if node.status.online {

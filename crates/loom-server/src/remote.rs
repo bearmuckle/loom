@@ -212,6 +212,7 @@ enum OversizedFrameAction {
 
 mod client;
 mod server;
+mod subscription;
 #[cfg(test)]
 mod tests;
 mod tls;

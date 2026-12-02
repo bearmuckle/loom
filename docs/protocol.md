@@ -639,7 +639,8 @@ manager landed itself and reports `landed_by` on the worktree; 11.20 adds the
 file scope a code delegation declared for its child's commit and the override
 recorded when a commit outside it lands, both reported on the project child
 worktree record; 11.21 adds the `rebase` project child control action and the
-optional `onto` target it replays a finished child's own commits onto. Every
+optional `onto` target it replays a finished child's own commits onto; 11.22
+adds event subscriptions. Every
 addition is a new enum
 variant, a capability, or a field with a compatible default (an omitted field
 keeps the older behavior), so clients of an older 11.x minor keep working; they
@@ -880,6 +881,22 @@ a missing session.
   request was approved, denied, or withdrawn. Delivered to the owners and the
   requester (the requester sees it on the cross-session stream even before
   holding a grant).
+
+## Event subscriptions
+
+A WebSocket listener speaking 11.22 or later accepts a `subscribe` client frame
+carrying an ordinary request envelope for `GetSessionEvents` (with a
+`session_id`) or `GetWorkspaceSessionEvents`. It answers immediately, then
+again under the same `request_id` whenever the same read has something new,
+advancing the cursor itself. Reads are authorized and filtered exactly as
+requests are, at most four times a second per session subscription and once a
+second per workspace subscription. An error or a resynchronizing snapshot ends
+the subscription, as does a `cancel` frame for the `request_id`. A connection
+holds at most 8 subscriptions, counted apart from requests in flight.
+
+A client sends the frame only after a response has carried a `protocol_version`
+of 11.22 or later, and polls otherwise. The browser client subscribes; the
+native clients poll.
 
 ## Headless polling client
 

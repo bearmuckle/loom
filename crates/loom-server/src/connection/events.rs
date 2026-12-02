@@ -265,6 +265,18 @@ impl InProcessConnection {
         bound_batch(events, self.max_response_bytes, BatchEdge::Newest)
     }
 
+    /// Subscribes to journal appends.
+    pub(crate) fn watch_journal(&self) -> Result<tokio::sync::watch::Receiver<()>> {
+        Ok(self.backend.journal()?.subscribe_changes())
+    }
+
+    pub(crate) fn session_marker(
+        &self,
+        session_id: AgentSessionId,
+    ) -> Result<(Option<EventSequence>, Option<EventSequence>)> {
+        Ok(self.backend.journal()?.session_marker(session_id))
+    }
+
     pub(crate) fn session_events_since(
         &self,
         session_id: Option<AgentSessionId>,

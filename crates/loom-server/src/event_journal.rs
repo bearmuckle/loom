@@ -1,6 +1,32 @@
 use super::*;
 
+/// Tells subscribers that the journal gained something to read.
+#[derive(Clone, Debug)]
+pub(crate) struct ChangeSignal(tokio::sync::watch::Sender<()>);
+
+impl Default for ChangeSignal {
+    fn default() -> Self {
+        Self(tokio::sync::watch::Sender::new(()))
+    }
+}
+
 impl EventJournal {
+    /// A receiver that reports every append made after this call.
+    pub(crate) fn subscribe_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.changes.0.subscribe()
+    }
+
+    /// The newest history and roster sequences of one session.
+    pub(crate) fn session_marker(
+        &self,
+        session_id: AgentSessionId,
+    ) -> (Option<EventSequence>, Option<EventSequence>) {
+        (
+            self.session_latest(session_id).map(|event| event.sequence),
+            self.rosters.get(&session_id).map(|event| event.sequence),
+        )
+    }
+
     /// Capture only the pending session rows owned by one run checkpoint. The
     /// workspace feed is committed by full-state saves, never worker saves.
     pub(crate) fn capture_session_feed(
@@ -82,6 +108,7 @@ impl EventJournal {
             // is never written to the durable feed. It therefore never evicts
             // a history event; `GetSessionRoster` reads the same state.
             self.rosters.insert(session_id, envelope);
+            self.changes.0.send_replace(());
             return sequence;
         }
         self.append_event(envelope);
@@ -107,6 +134,7 @@ impl EventJournal {
             .push_back(event);
         self.prune_events();
         Self::prune_pending_events(&mut self.pending_events, self.retention_limit);
+        self.changes.0.send_replace(());
     }
 
     pub(crate) fn append_workspace(
@@ -125,6 +153,7 @@ impl EventJournal {
         self.pending_workspace_events.push(envelope);
         Self::prune_workspace_events(&mut self.workspace_events, self.retention_limit);
         Self::prune_workspace_events(&mut self.pending_workspace_events, self.retention_limit);
+        self.changes.0.send_replace(());
         sequence
     }
 

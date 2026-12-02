@@ -36,6 +36,22 @@ impl PendingResponse {
     }
 }
 
+/// The pushed answers to one subscribed events request. Dropping it ends the
+/// subscription.
+pub(crate) struct EventStream {
+    pub(crate) answers: futures_channel::mpsc::UnboundedReceiver<ResponseEnvelope>,
+    /// Tells the worker to stop, on a transport that subscribed with it.
+    #[cfg(target_family = "wasm")]
+    pub(crate) _subscription: crate::browser::Subscription,
+}
+
+/// A subscription a test answers itself.
+#[cfg(all(not(target_family = "wasm"), test))]
+pub(crate) struct TestSubscription {
+    pub(crate) request: RequestEnvelope,
+    pub(crate) answers: futures_channel::mpsc::UnboundedSender<ResponseEnvelope>,
+}
+
 /// Owns the protocol connection.
 ///
 /// Natively, a dedicated worker thread executes requests in submission
@@ -53,6 +69,8 @@ pub(crate) struct BackendWorker {
     jobs: Sender<Job>,
     #[cfg(all(not(target_family = "wasm"), test))]
     test_connection: Option<ClientConnection>,
+    #[cfg(all(not(target_family = "wasm"), test))]
+    test_subscriptions: Option<mpsc::Sender<TestSubscription>>,
     #[cfg(target_family = "wasm")]
     connection: ClientConnection,
     secure_for_secrets: bool,
@@ -75,10 +93,21 @@ impl BackendWorker {
             Self {
                 jobs,
                 test_connection: None,
+                test_subscriptions: None,
                 secure_for_secrets: true,
             },
             incoming,
         )
+    }
+
+    /// A deferred backend whose worker also pushes events.
+    #[cfg(all(not(target_family = "wasm"), test))]
+    pub(crate) fn pushing_for_test() -> (Self, mpsc::Receiver<Job>, mpsc::Receiver<TestSubscription>)
+    {
+        let (mut worker, jobs) = Self::deferred_for_test();
+        let (subscriptions, incoming) = mpsc::channel();
+        worker.test_subscriptions = Some(subscriptions);
+        (worker, jobs, incoming)
     }
 
     #[cfg(all(not(target_family = "wasm"), test))]
@@ -88,6 +117,7 @@ impl BackendWorker {
         Self {
             jobs,
             test_connection: Some(connection),
+            test_subscriptions: None,
             secure_for_secrets,
         }
     }
@@ -131,6 +161,28 @@ impl BackendWorker {
     #[cfg(target_family = "wasm")]
     pub(crate) fn connection_closed_reason(&self) -> Option<String> {
         self.connection.closed_reason()
+    }
+
+    /// Asks the worker to push the answers to an events request, if this
+    /// transport and that worker can. The native transport carries one request
+    /// at a time and keeps polling.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn subscribe(&self, request: RequestEnvelope) -> Option<EventStream> {
+        #[cfg(test)]
+        if let Some(subscriptions) = &self.test_subscriptions {
+            let (answers, receiver) = futures_channel::mpsc::unbounded();
+            subscriptions
+                .send(TestSubscription { request, answers })
+                .ok()?;
+            return Some(EventStream { answers: receiver });
+        }
+        let _ = request;
+        None
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn subscribe(&self, request: RequestEnvelope) -> Option<EventStream> {
+        self.connection.subscribe(request)
     }
 
     #[cfg(not(target_family = "wasm"))]

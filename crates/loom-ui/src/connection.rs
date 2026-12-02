@@ -240,6 +240,17 @@ impl ClientConnection {
     }
 
     #[cfg(target_family = "wasm")]
+    pub(crate) fn subscribe(
+        &self,
+        request: RequestEnvelope,
+    ) -> Option<crate::backend_host::EventStream> {
+        match self {
+            Self::Browser(connection) => connection.subscribe(request),
+            Self::Disconnected => None,
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
     pub(crate) fn browser(url: &str, token: &str) -> Result<Self, LoomError> {
         Ok(Self::Browser(BrowserConnection::connect(url, token)?))
     }

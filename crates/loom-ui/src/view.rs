@@ -576,6 +576,7 @@ pub(crate) struct LoomView {
     workspace_feed_poll_scheduled: bool,
     workspace_feed_poll: lifecycle::poll::PollPace,
     session_poll: lifecycle::poll::PollPace,
+    event_push: lifecycle::push::EventPush,
     /// Whether nothing of the window is shown, which stops the recurring polls.
     page_hidden: bool,
     /// The left pane's project list: one row per project, in one scrolling
@@ -2205,6 +2206,7 @@ impl LoomView {
             workspace_feed_poll_scheduled: false,
             workspace_feed_poll: Default::default(),
             session_poll: Default::default(),
+            event_push: Default::default(),
             page_hidden: false,
             visibility_subscription: None,
             project_list: None,

@@ -10,6 +10,7 @@ impl LoomView {
         if workspace_changed {
             self.workspace_feed_after_sequence = None;
             self.workspace_feed_epoch = None;
+            self.event_push.workspace = None;
             self.wake_workspace_feed_poll();
             self.workspace_feed_poll_scheduled = false;
         }
@@ -493,6 +494,7 @@ impl LoomView {
             self.project_snapshot = None;
             self.project_snapshot_stale = false;
             self.workspace_feed_after_sequence = None;
+            self.event_push.workspace = None;
             self.wake_workspace_feed_poll();
             self.workspace_feed_poll_scheduled = false;
         } else if let Some(project) = self.project_snapshot.as_mut() {

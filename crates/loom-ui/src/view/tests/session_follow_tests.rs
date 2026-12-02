@@ -379,3 +379,169 @@ fn a_woken_poll_ignores_the_timer_it_replaced(cx: &mut TestAppContext) {
     assert!(requests.try_recv().is_ok());
     assert!(requests.try_recv().is_err(), "only one poll is dispatched");
 }
+
+fn pushing_view(
+    cx: &mut TestAppContext,
+) -> (
+    gpui_kit::Entity<LoomView>,
+    std::sync::mpsc::Receiver<crate::backend_host::Job>,
+    std::sync::mpsc::Receiver<crate::backend_host::TestSubscription>,
+) {
+    let (backend, requests, subscriptions) = crate::backend_host::BackendWorker::pushing_for_test();
+    let view = cx.new(|cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        view.backend = backend.clone();
+        view.node_backends
+            .insert(view.default_backend_node_id.clone(), backend);
+        view.backend_endpoint = Some("ws://worker.example:8765".to_owned());
+        view.sessions = vec![view.active_session.clone()];
+        view.session_node_ids
+            .insert(view.active_session.id, view.default_backend_node_id.clone());
+        view
+    });
+    (view, requests, subscriptions)
+}
+
+fn session_push(next: Option<u64>) -> ServerResponse {
+    ServerResponse::Events(EventsResponse::SessionEvents {
+        events: Vec::new(),
+        stream_epoch: Some("pushed-epoch".to_owned()),
+        next_after_sequence: next.map(loom_core::EventSequence::new),
+    })
+}
+
+/// A worker that pushes is subscribed to once and then asked for nothing.
+#[gpui_kit::test]
+fn a_pushing_worker_replaces_the_timed_polls(cx: &mut TestAppContext) {
+    let (view, requests, subscriptions) = pushing_view(cx);
+    view.update(cx, |view, cx| {
+        view.schedule_run_poll(cx);
+        view.schedule_workspace_feed_poll(cx);
+        view.schedule_run_poll(cx);
+        view.schedule_workspace_feed_poll(cx);
+        assert!(!view.run_poll_scheduled);
+    });
+    let session = subscriptions.try_recv().expect("session subscription");
+    let workspace = subscriptions.try_recv().expect("workspace subscription");
+    assert!(subscriptions.try_recv().is_err(), "one subscription each");
+    assert!(matches!(
+        session.request.request,
+        ClientRequest::Events(EventsRequest::GetSessionEvents { .. })
+    ));
+
+    session
+        .answers
+        .unbounded_send(ResponseEnvelope::success(
+            session.request.request_id,
+            session_push(Some(7)),
+        ))
+        .unwrap();
+    workspace
+        .answers
+        .unbounded_send(ResponseEnvelope::success(
+            workspace.request.request_id,
+            ServerResponse::Events(EventsResponse::WorkspaceSessionEvents {
+                workspace_id: view.read_with(cx, |view, _| view.active_session.workspace_id),
+                events: Vec::new(),
+                sessions: None,
+                latest_sequence: loom_core::EventSequence::new(9),
+                next_after_sequence: None,
+                stream_epoch: Some("pushed-epoch".to_owned()),
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.event_stream_epoch.as_deref(), Some("pushed-epoch"));
+        assert_eq!(view.after_sequence, Some(loom_core::EventSequence::new(7)));
+    });
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_secs(60));
+    cx.run_until_parked();
+    assert!(requests.try_recv().is_err(), "nothing is polled");
+
+    // A hidden window ends both subscriptions.
+    view.update(cx, |view, cx| view.set_page_hidden(true, cx));
+    cx.run_until_parked();
+    assert!(session.answers.is_closed());
+    assert!(workspace.answers.is_closed());
+}
+
+/// A subscription that fails or ends falls back to polling, and an answered
+/// poll allows another subscription.
+#[gpui_kit::test]
+fn a_failed_subscription_falls_back_to_polling(cx: &mut TestAppContext) {
+    for ends_with_error in [true, false] {
+        let (view, requests, subscriptions) = pushing_view(cx);
+        view.update(cx, |view, cx| {
+            view.schedule_run_poll(cx);
+            view.schedule_workspace_feed_poll(cx);
+        });
+        for _ in 0..2 {
+            let subscription = subscriptions.try_recv().expect("subscription");
+            if ends_with_error {
+                subscription
+                    .answers
+                    .unbounded_send(ResponseEnvelope::failure(
+                        subscription.request.request_id,
+                        loom_core::LoomError::invalid_request("refused"),
+                    ))
+                    .unwrap();
+            }
+        }
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(view.run_poll_scheduled, "the timed poll takes over");
+            assert!(view.event_push.session.is_none());
+        });
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        let polls = std::iter::from_fn(|| requests.try_recv().ok()).collect::<Vec<_>>();
+        assert_eq!(polls.len(), 2);
+        let workspace_id = view.read_with(cx, |view, _| view.active_session.workspace_id);
+        for poll in polls {
+            let answer = match poll.request.request {
+                ClientRequest::Events(EventsRequest::GetSessionEvents { .. }) => session_push(None),
+                _ => ServerResponse::Events(EventsResponse::WorkspaceSessionEvents {
+                    workspace_id,
+                    events: Vec::new(),
+                    sessions: None,
+                    latest_sequence: loom_core::EventSequence::new(1),
+                    next_after_sequence: None,
+                    stream_epoch: None,
+                }),
+            };
+            poll.reply
+                .send(ResponseEnvelope::success(poll.request.request_id, answer))
+                .unwrap();
+        }
+        cx.run_until_parked();
+        assert!(subscriptions.try_recv().is_ok(), "subscribed again");
+    }
+}
+
+/// A projection reset clears the cursor, so the subscription is replaced.
+#[gpui_kit::test]
+fn resetting_the_projection_replaces_the_subscription(cx: &mut TestAppContext) {
+    let (view, _requests, subscriptions) = pushing_view(cx);
+    view.update(cx, |view, cx| view.schedule_run_poll(cx));
+    let first = subscriptions.try_recv().expect("subscription");
+    view.update(cx, |view, cx| {
+        view.reset_projection();
+        view.schedule_run_poll(cx);
+    });
+    cx.run_until_parked();
+    assert!(first.answers.is_closed());
+    let second = subscriptions.try_recv().expect("subscription");
+
+    // A worker that stops answering its status is polled again.
+    view.update(cx, |view, cx| {
+        view.distrust_event_push();
+        view.schedule_run_poll(cx);
+        assert!(view.run_poll_scheduled);
+    });
+    cx.run_until_parked();
+    assert!(second.answers.is_closed());
+    assert!(subscriptions.try_recv().is_err());
+}

@@ -570,6 +570,9 @@ pub(super) struct ConnectionLimits {
     /// How long a request may wait for its blocking operation.
     pub(super) request_timeout: Duration,
     pub(super) in_flight: InFlightLimits,
+    /// Event subscriptions are parked rather than working, so they are counted
+    /// apart from requests in flight.
+    pub(super) subscriptions: Arc<Semaphore>,
 }
 
 impl ConnectionLimits {
@@ -581,6 +584,7 @@ impl ConnectionLimits {
                 config.max_in_flight_requests,
                 config.max_in_flight_control_requests,
             ),
+            subscriptions: Arc::new(Semaphore::new(subscription::MAX_SUBSCRIPTIONS)),
         }
     }
 }
@@ -856,6 +860,10 @@ pub(super) async fn process_text(
                 let _ = try_send_response(outgoing, response, control);
                 return None;
             }
+            Ok(ClientFrame::Subscribe(request)) => {
+                subscription::start(*request, connection, outgoing, control, pending, limits);
+                return None;
+            }
             Err(_) => {
                 let response = ResponseEnvelope::failure(
                     RequestId::new(),
@@ -907,6 +915,7 @@ pub(super) fn frame_request_id(bytes: &[u8]) -> Option<RequestId> {
     match decode_client_frame(bytes) {
         Ok(ClientFrame::Request(request)) => Some(request.request_id),
         Ok(ClientFrame::Cancel { request_id }) => Some(request_id),
+        Ok(ClientFrame::Subscribe(request)) => Some(request.request_id),
         Err(_) => None,
     }
 }

@@ -644,6 +644,7 @@ impl LoomView {
             workspace_feed_poll_scheduled: false,
             workspace_feed_poll: Default::default(),
             session_poll: Default::default(),
+            event_push: Default::default(),
             page_hidden: false,
             visibility_subscription: None,
             project_list: None,
@@ -1050,6 +1051,7 @@ impl LoomView {
             workspace_feed_poll_scheduled: false,
             workspace_feed_poll: Default::default(),
             session_poll: Default::default(),
+            event_push: Default::default(),
             page_hidden: false,
             visibility_subscription: None,
             project_list: None,
@@ -1318,6 +1320,7 @@ impl LoomView {
             workspace_feed_poll_scheduled: false,
             workspace_feed_poll: Default::default(),
             session_poll: Default::default(),
+            event_push: Default::default(),
             page_hidden: false,
             visibility_subscription: None,
             project_list: None,
@@ -1735,6 +1738,7 @@ impl LoomView {
             workspace_feed_poll_scheduled: false,
             workspace_feed_poll: Default::default(),
             session_poll: Default::default(),
+            event_push: Default::default(),
             page_hidden: false,
             visibility_subscription: None,
             project_list: None,
@@ -2621,6 +2625,7 @@ impl LoomView {
             "[loom-ui] worker connection lost ({reason}); showing the reconnect screen and reconnecting automatically"
         );
         self.browser_connection_lost = Some(reason);
+        self.event_push.end_all();
         self.wake_session_poll();
         self.wake_workspace_feed_poll();
         self.run_poll_scheduled = false;

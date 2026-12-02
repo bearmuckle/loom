@@ -415,6 +415,7 @@ impl InProcessBackend {
                     pending_workspace_events: Vec::new(),
                     rosters: BTreeMap::new(),
                     retention_limit: feed.retention_limit,
+                    changes: Default::default(),
                 })
                 .unwrap_or_default(),
             session_policies: session_settings.approval_policies,

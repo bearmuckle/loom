@@ -255,6 +255,9 @@ struct EventJournal {
     rosters: BTreeMap<AgentSessionId, ServerEventEnvelope>,
     #[serde(default = "default_event_retention")]
     retention_limit: usize,
+    /// Wakes event subscriptions after an append.
+    #[serde(skip)]
+    changes: event_journal::ChangeSignal,
 }
 
 #[derive(Clone, Debug)]

@@ -1289,8 +1289,19 @@ pub struct NegotiationResult {
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum ClientFrame {
     Request(Box<RequestEnvelope>),
-    Cancel { request_id: RequestId },
+    Cancel {
+        request_id: RequestId,
+    },
+    /// Follows an events read: the listener answers it at once and then again,
+    /// under the same request id, whenever there are new events. Only a worker
+    /// speaking [`EVENT_SUBSCRIPTION_MINOR`] or later understands the frame. A
+    /// `Cancel` for the request id ends it, and so does any answer that is an
+    /// error or a resynchronizing snapshot.
+    Subscribe(Box<RequestEnvelope>),
 }
+
+/// First protocol minor version whose listeners accept [`ClientFrame::Subscribe`].
+pub const EVENT_SUBSCRIPTION_MINOR: u16 = 22;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
@@ -1650,7 +1661,7 @@ mod run_message_protocol_tests {
 
     #[test]
     fn project_snapshot_request_uses_project_capability_and_round_trips() {
-        assert_eq!(CURRENT_PROTOCOL_VERSION, ProtocolVersion::new(11, 21));
+        assert_eq!(CURRENT_PROTOCOL_VERSION, ProtocolVersion::new(11, 22));
         let project_id = ProjectId::new();
         let request = ClientRequest::Project(ProjectRequest::GetProjectSnapshot { project_id });
         assert_eq!(request.required_capability(), Some(Capability::ReadProject));

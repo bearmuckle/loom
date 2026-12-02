@@ -45,7 +45,7 @@ use tokio::{
 use tokio_tungstenite::tungstenite::Error as TungsteniteError;
 
 use super::super::AuthorizationScope;
-use super::{AuthTokenStore, GitHubSignInConfig, InProcessBackend};
+use super::{AuthTokenStore, GitHubSignInConfig, InProcessBackend, InProcessConnection};
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{Error as TungsteniteClientError, error::UrlError, http::StatusCode},
@@ -80,6 +80,7 @@ fn test_limits(max_frame_bytes: usize) -> ConnectionLimits {
             DEFAULT_MAX_IN_FLIGHT_REQUESTS,
             DEFAULT_MAX_IN_FLIGHT_CONTROL_REQUESTS,
         ),
+        subscriptions: Arc::new(Semaphore::new(1)),
     }
 }
 
@@ -797,6 +798,7 @@ async fn requests_past_the_in_flight_limit_are_refused_and_never_silently_droppe
     let limits = ConnectionLimits {
         max_frame_bytes: 4096,
         request_timeout: Duration::from_secs(1),
+        subscriptions: Arc::new(Semaphore::new(1)),
         in_flight: InFlightLimits::new(1, 1),
     };
     // An in-flight ordinary request holds the connection's only ordinary
@@ -1449,4 +1451,193 @@ fn only_a_request_past_its_deadline_is_logged_as_slow() {
         Duration::from_secs(1),
         deadline,
     );
+}
+
+fn subscribable_session() -> (InProcessConnection, loom_core::WorkspaceId, AgentSessionId) {
+    let backend = InProcessBackend::new();
+    let connection = backend.connect();
+    connection
+        .request(RequestEnvelope::new(ClientRequest::Control(
+            ControlRequest::Negotiate {
+                client_version: loom_core::CURRENT_PROTOCOL_VERSION,
+                capabilities: backend.supported_capabilities.clone(),
+            },
+        )))
+        .result
+        .unwrap();
+    let Ok(ServerResponse::Workspace(loom_protocol::WorkspaceResponse::WorkspaceCreated(
+        workspace,
+    ))) = connection
+        .request(RequestEnvelope::new(ClientRequest::Workspace(
+            WorkspaceRequest::CreateWorkspace {
+                name: "push workspace".to_owned(),
+            },
+        )))
+        .result
+    else {
+        panic!("expected a workspace");
+    };
+    let Ok(ServerResponse::Session(loom_protocol::SessionResponse::AgentSessionCreated(session))) =
+        connection
+            .request(RequestEnvelope::new(ClientRequest::Workspace(
+                WorkspaceRequest::CreateAgentSessionInWorkspace {
+                    workspace_id: workspace.id,
+                    name: "push session".to_owned(),
+                },
+            )))
+            .result
+    else {
+        panic!("expected a session");
+    };
+    (connection, workspace.id, session.id)
+}
+
+fn rename(connection: &InProcessConnection, session_id: AgentSessionId, name: &str) {
+    connection
+        .request(RequestEnvelope::new(ClientRequest::Session(
+            loom_protocol::SessionRequest::RenameAgentSession {
+                session_id,
+                name: name.to_owned(),
+            },
+        )))
+        .result
+        .unwrap();
+}
+
+async fn next_response(received: &mut mpsc::Receiver<Message>) -> ResponseEnvelope {
+    let message = tokio::time::timeout(Duration::from_secs(10), received.recv())
+        .await
+        .expect("a frame should arrive");
+    let Some(Message::Text(text)) = message else {
+        panic!("expected a response frame")
+    };
+    decode_response(text.as_bytes()).unwrap()
+}
+
+fn event_count(response: &ResponseEnvelope) -> usize {
+    match &response.result {
+        Ok(ServerResponse::Events(loom_protocol::EventsResponse::SessionEvents {
+            events, ..
+        })) => events.len(),
+        Ok(ServerResponse::Events(loom_protocol::EventsResponse::WorkspaceSessionEvents {
+            events,
+            ..
+        })) => events.len(),
+        other => panic!("unexpected subscription answer: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_subscription_answers_once_and_then_pushes_only_news() {
+    let (connection, workspace_id, session_id) = subscribable_session();
+    let requests = [
+        ClientRequest::Events(loom_protocol::EventsRequest::GetSessionEvents {
+            activity_detail: loom_protocol::ActivityDetail::Full,
+            session_id: Some(session_id),
+            workspace_id: None,
+            after_sequence: None,
+            stream_epoch: None,
+        }),
+        ClientRequest::Events(loom_protocol::EventsRequest::GetWorkspaceSessionEvents {
+            workspace_id,
+            after_sequence: None,
+            stream_epoch: None,
+        }),
+    ];
+    for request in requests {
+        let (outgoing, mut received) = mpsc::channel(8);
+        let (control, _control_receiver) = mpsc::channel(1);
+        let mut pending = HashMap::new();
+        let limits = test_limits(4096);
+        let envelope = RequestEnvelope::new(request);
+        let request_id = envelope.request_id;
+        let frame =
+            encode_client_frame(&ClientFrame::Subscribe(Box::new(envelope.clone()))).unwrap();
+        assert_eq!(frame_request_id(&frame), Some(request_id));
+        process_text(
+            &frame,
+            &connection,
+            &outgoing,
+            &control,
+            &mut pending,
+            &limits,
+        )
+        .await;
+
+        let first = next_response(&mut received).await;
+        assert_eq!(first.request_id, request_id);
+        event_count(&first);
+        // Nothing happened, so nothing more is sent.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1_500), received.recv())
+                .await
+                .is_err()
+        );
+
+        rename(&connection, session_id, &format!("renamed {request_id}"));
+        let pushed = next_response(&mut received).await;
+        assert_eq!(pushed.request_id, request_id);
+        assert_eq!(event_count(&pushed), 1, "only the new event is pushed");
+
+        // The limit is counted apart from requests, and a second one is refused.
+        let other = RequestEnvelope::new(envelope.request.clone());
+        let refused = encode_client_frame(&ClientFrame::Subscribe(Box::new(other))).unwrap();
+        process_text(
+            &refused,
+            &connection,
+            &outgoing,
+            &control,
+            &mut pending,
+            &limits,
+        )
+        .await;
+        let refusal = next_response(&mut received).await;
+        assert_eq!(refusal.result.unwrap_err().code, ErrorCode::Backpressure);
+
+        let cancel = encode_client_frame(&ClientFrame::Cancel { request_id }).unwrap();
+        process_text(
+            &cancel,
+            &connection,
+            &outgoing,
+            &control,
+            &mut pending,
+            &limits,
+        )
+        .await;
+        assert!(next_response(&mut received).await.result.is_err());
+        assert!(pending.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_subscription_ends_on_an_error_and_only_follows_event_reads() {
+    let (connection, _, _) = subscribable_session();
+    let (outgoing, mut received) = mpsc::channel(8);
+    let (control, _control_receiver) = mpsc::channel(1);
+    let mut pending = HashMap::new();
+    let limits = test_limits(4096);
+    for request in [
+        ClientRequest::Control(ControlRequest::DiscoverCapabilities),
+        // A session that does not exist ends its subscription with the error.
+        ClientRequest::Events(loom_protocol::EventsRequest::GetSessionEvents {
+            activity_detail: loom_protocol::ActivityDetail::Full,
+            session_id: Some(AgentSessionId::new()),
+            workspace_id: None,
+            after_sequence: None,
+            stream_epoch: None,
+        }),
+    ] {
+        let envelope = RequestEnvelope::new(request);
+        let frame = encode_client_frame(&ClientFrame::Subscribe(Box::new(envelope))).unwrap();
+        process_text(
+            &frame,
+            &connection,
+            &outgoing,
+            &control,
+            &mut pending,
+            &limits,
+        )
+        .await;
+        assert!(next_response(&mut received).await.result.is_err());
+    }
 }
