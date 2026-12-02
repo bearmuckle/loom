@@ -25,7 +25,6 @@ impl Render for LoomView {
         if !self.browser_window_initialized {
             self.browser_window_initialized = true;
             self.observe_system_appearance(window, cx);
-            self.observe_browser_visibility(window, cx);
             self.composer_focus_handle.focus(window, cx);
             let theme = self.theme_choice;
             self.select_theme(theme, window, cx);
@@ -360,6 +359,7 @@ impl Render for LoomView {
                 dialog.filter_subscription = Some(subscription);
             }
         }
+        self.observe_page_visibility(window, cx);
         self.schedule_worker_node_poll(cx);
         // Project rows show the source each project was created from, so ask for
         // the ones the client does not know yet. The call is idempotent and

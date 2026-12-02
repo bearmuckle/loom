@@ -281,3 +281,101 @@ fn wait_for_next_run_to_settle(
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
+
+#[test]
+fn a_quiet_poll_slows_down_to_its_cap_and_news_restores_the_base_cadence() {
+    let mut pace = crate::view::lifecycle::poll::PollPace::default();
+    let mut delays = Vec::new();
+    for _ in 0..8 {
+        delays.push(pace.delay_millis(2_000, 10_000));
+        pace.answered(false);
+    }
+    assert_eq!(
+        delays,
+        [2_000, 2_000, 2_000, 2_000, 4_000, 8_000, 10_000, 10_000]
+    );
+    // A cap below the base never speeds a poll up.
+    assert_eq!(pace.delay_millis(2_000, 1_000), 2_000);
+    pace.answered(true);
+    assert_eq!(pace.delay_millis(2_000, 10_000), 2_000);
+}
+
+/// A hidden window asks for nothing, and showing it again resumes the poll.
+#[gpui_kit::test]
+fn a_hidden_window_stops_polling_until_it_is_shown(cx: &mut TestAppContext) {
+    let (backend, requests) = crate::backend_host::BackendWorker::deferred_for_test();
+    let view = cx.new(|cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        view.backend = backend.clone();
+        view.node_backends
+            .insert(view.default_backend_node_id.clone(), backend);
+        view.backend_endpoint = Some("ws://worker.example:8765".to_owned());
+        view.sessions = vec![view.active_session.clone()];
+        view.session_node_ids
+            .insert(view.active_session.id, view.default_backend_node_id.clone());
+        view.schedule_run_poll(cx);
+        view.schedule_workspace_feed_poll(cx);
+        view
+    });
+    view.update(cx, |view, cx| view.set_page_hidden(true, cx));
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_secs(60));
+    cx.run_until_parked();
+    assert!(
+        requests.try_recv().is_err(),
+        "a hidden window must not poll"
+    );
+    view.update(cx, |view, cx| {
+        assert!(!view.run_poll_scheduled);
+        view.schedule_run_poll(cx);
+        view.schedule_workspace_feed_poll(cx);
+        view.schedule_worker_node_poll(cx);
+        assert!(!view.run_poll_scheduled);
+
+        view.set_page_hidden(false, cx);
+        view.schedule_run_poll(cx);
+        assert!(view.run_poll_scheduled);
+    });
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(2_000));
+    cx.run_until_parked();
+    assert!(requests.try_recv().is_ok(), "a shown window polls again");
+}
+
+/// Waking a poll that waits on a timer replaces that timer instead of adding a
+/// second chain beside it.
+#[gpui_kit::test]
+fn a_woken_poll_ignores_the_timer_it_replaced(cx: &mut TestAppContext) {
+    let (backend, requests) = crate::backend_host::BackendWorker::deferred_for_test();
+    let view = cx.new(|cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        view.backend = backend.clone();
+        view.node_backends
+            .insert(view.default_backend_node_id.clone(), backend);
+        view.backend_endpoint = Some("ws://worker.example:8765".to_owned());
+        view.sessions = vec![view.active_session.clone()];
+        view.session_node_ids
+            .insert(view.active_session.id, view.default_backend_node_id.clone());
+        view.schedule_run_poll(cx);
+        view
+    });
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(1_000));
+    view.update(cx, |view, cx| {
+        view.wake_session_poll();
+        assert!(!view.run_poll_scheduled);
+        view.schedule_run_poll(cx);
+    });
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(1_000));
+    cx.run_until_parked();
+    assert!(
+        requests.try_recv().is_err(),
+        "the replaced timer is ignored"
+    );
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(1_000));
+    cx.run_until_parked();
+    assert!(requests.try_recv().is_ok());
+    assert!(requests.try_recv().is_err(), "only one poll is dispatched");
+}

@@ -642,6 +642,10 @@ impl LoomView {
             workspace_feed_after_sequence: None,
             workspace_feed_epoch: None,
             workspace_feed_poll_scheduled: false,
+            workspace_feed_poll: Default::default(),
+            session_poll: Default::default(),
+            page_hidden: false,
+            visibility_subscription: None,
             project_list: None,
             project_list_subscription: None,
             project_list_view: None,
@@ -1044,6 +1048,10 @@ impl LoomView {
             workspace_feed_after_sequence: None,
             workspace_feed_epoch: None,
             workspace_feed_poll_scheduled: false,
+            workspace_feed_poll: Default::default(),
+            session_poll: Default::default(),
+            page_hidden: false,
+            visibility_subscription: None,
             project_list: None,
             project_list_subscription: None,
             project_list_view: None,
@@ -1214,7 +1222,6 @@ impl LoomView {
             browser_model: options.model().cloned(),
             browser_session: options.session().map(str::to_owned),
             browser_window_initialized: true,
-            visibility_subscription: None,
             browser_resume_in_flight: false,
             browser_startup_error: startup_error,
             browser_starting: options.is_configured() && !options.demo(),
@@ -1309,6 +1316,10 @@ impl LoomView {
             workspace_feed_after_sequence: None,
             workspace_feed_epoch: None,
             workspace_feed_poll_scheduled: false,
+            workspace_feed_poll: Default::default(),
+            session_poll: Default::default(),
+            page_hidden: false,
+            visibility_subscription: None,
             project_list: None,
             project_list_subscription: None,
             project_list_view: None,
@@ -1471,8 +1482,6 @@ impl LoomView {
             browser_session: None,
             #[cfg(target_family = "wasm")]
             browser_window_initialized: false,
-            #[cfg(target_family = "wasm")]
-            visibility_subscription: None,
             #[cfg(target_family = "wasm")]
             browser_resume_in_flight: false,
             browser_startup_error: None,
@@ -1724,6 +1733,10 @@ impl LoomView {
             workspace_feed_after_sequence: None,
             workspace_feed_epoch: None,
             workspace_feed_poll_scheduled: false,
+            workspace_feed_poll: Default::default(),
+            session_poll: Default::default(),
+            page_hidden: false,
+            visibility_subscription: None,
             project_list: None,
             project_list_subscription: None,
             project_list_view: None,
@@ -1877,7 +1890,6 @@ impl LoomView {
             browser_model: options.model().cloned(),
             browser_session: options.session().map(str::to_owned),
             browser_window_initialized: false,
-            visibility_subscription: None,
             browser_resume_in_flight: false,
             browser_startup_error: None,
             browser_starting: false,
@@ -2518,25 +2530,23 @@ impl LoomView {
         }
     }
 
-    /// Registers the page-visibility observer that resumes the worker
-    /// connection once the browser tab becomes visible again. Called from the
-    /// wasm-only window-initialization block; a no-op once registered.
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn observe_browser_visibility(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Registers the observer that stops polling while the window is hidden
+    /// and, in the browser, resumes the worker connection once the tab is
+    /// visible again. A no-op once registered.
+    pub(crate) fn observe_page_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.visibility_subscription.is_some() {
             return;
         }
         let view = cx.entity().downgrade();
         self.visibility_subscription = Some(window.observe_window_visibility(
             move |visibility, _window, cx| {
-                if !visibility.is_visible() {
-                    return;
-                }
-                let _ = view.update(cx, |view, cx| view.resume_browser_connection(cx));
+                let _ = view.update(cx, |view, cx| {
+                    view.set_page_hidden(!visibility.is_visible(), cx);
+                    #[cfg(target_family = "wasm")]
+                    if visibility.is_visible() {
+                        view.resume_browser_connection(cx);
+                    }
+                });
             },
         ));
     }
@@ -2611,6 +2621,8 @@ impl LoomView {
             "[loom-ui] worker connection lost ({reason}); showing the reconnect screen and reconnecting automatically"
         );
         self.browser_connection_lost = Some(reason);
+        self.wake_session_poll();
+        self.wake_workspace_feed_poll();
         self.run_poll_scheduled = false;
         self.workspace_feed_poll_scheduled = false;
         self.worker_node_polls_scheduled.clear();

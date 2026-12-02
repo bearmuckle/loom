@@ -3,6 +3,6 @@ use super::*;
 mod events;
 mod init;
 mod models;
-mod poll;
+pub(crate) mod poll;
 mod sessions;
 mod status;

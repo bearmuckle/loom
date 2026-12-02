@@ -34,7 +34,90 @@ const LIVE_PROJECT_POLL_MILLIS: u64 = 1_000;
 /// should move rather than about what a poll costs.
 const WORKSPACE_FEED_POLL_MILLIS: u64 = 2_000;
 
+/// Longest wait between polls of a run that has gone quiet, for example while
+/// a long tool call runs.
+const ACTIVE_RUN_QUIET_POLL_MILLIS: u64 = 1_000;
+const PAUSED_RUN_QUIET_POLL_MILLIS: u64 = 5_000;
+const IDLE_SESSION_QUIET_POLL_MILLIS: u64 = 10_000;
+const LIVE_PROJECT_QUIET_POLL_MILLIS: u64 = 4_000;
+const WORKSPACE_FEED_QUIET_POLL_MILLIS: u64 = 10_000;
+
+/// How often a worker node's status is read.
+const WORKER_NODE_POLL_MILLIS: u64 = 10_000;
+
+/// Empty answers a poll accepts at its base cadence before it slows down.
+const QUIET_POLLS_BEFORE_BACKOFF: u32 = 4;
+
+/// The pacing of one recurring poll: it slows down while its answers are empty,
+/// and only the newest timer it started may dispatch.
+#[derive(Debug, Default)]
+pub(crate) struct PollPace {
+    quiet: u32,
+    timer: Option<u64>,
+    timers_started: u64,
+}
+
+impl PollPace {
+    pub(crate) fn delay_millis(&self, base: u64, cap: u64) -> u64 {
+        let doublings = self.quiet.saturating_sub(QUIET_POLLS_BEFORE_BACKOFF - 1);
+        base.saturating_mul(1 << doublings.min(10))
+            .min(cap.max(base))
+    }
+
+    pub(crate) fn answered(&mut self, changed: bool) {
+        self.quiet = if changed {
+            0
+        } else {
+            self.quiet.saturating_add(1)
+        };
+    }
+
+    fn start_timer(&mut self) -> u64 {
+        self.timers_started += 1;
+        self.timer = Some(self.timers_started);
+        self.timers_started
+    }
+
+    /// Claims an elapsed timer; a superseded one gets `false`.
+    fn fire(&mut self, timer: u64) -> bool {
+        if self.timer != Some(timer) {
+            return false;
+        }
+        self.timer = None;
+        true
+    }
+
+    /// Returns to the base cadence. A poll waiting on a timer is released so it
+    /// can be scheduled afresh; one that is in flight stays scheduled.
+    pub(crate) fn wake(&mut self, scheduled: &mut bool) {
+        self.quiet = 0;
+        if self.timer.take().is_some() {
+            *scheduled = false;
+        }
+    }
+}
+
 impl LoomView {
+    /// Stops polling while nothing of the window is shown, and resumes at the
+    /// base cadence once it is shown again.
+    pub(crate) fn set_page_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        self.page_hidden = hidden;
+        if !hidden {
+            self.wake_session_poll();
+            self.wake_workspace_feed_poll();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn wake_session_poll(&mut self) {
+        self.session_poll.wake(&mut self.run_poll_scheduled);
+    }
+
+    pub(crate) fn wake_workspace_feed_poll(&mut self) {
+        self.workspace_feed_poll
+            .wake(&mut self.workspace_feed_poll_scheduled);
+    }
+
     /// Delays a poll while the worker is unreachable.
     ///
     /// A poll against a healthy worker keeps the caller's cadence, but a poll
@@ -71,11 +154,12 @@ impl LoomView {
 
     /// The cadence of one lifecycle feed poll: the fastest that applies.
     pub(crate) fn workspace_feed_poll_delay_millis(&self) -> u64 {
-        if self.project_root_is_active() && self.project_has_live_children() {
-            LIVE_PROJECT_POLL_MILLIS
+        let (base, cap) = if self.project_root_is_active() && self.project_has_live_children() {
+            (LIVE_PROJECT_POLL_MILLIS, LIVE_PROJECT_QUIET_POLL_MILLIS)
         } else {
-            WORKSPACE_FEED_POLL_MILLIS
-        }
+            (WORKSPACE_FEED_POLL_MILLIS, WORKSPACE_FEED_QUIET_POLL_MILLIS)
+        };
+        self.workspace_feed_poll.delay_millis(base, cap)
     }
 
     /// Follows the active workspace's session catalog.
@@ -85,10 +169,14 @@ impl LoomView {
     /// session's own event stream, and each poll applies what changed. The
     /// single-flight flag makes repeated calls from the render path free.
     pub(crate) fn schedule_workspace_feed_poll(&mut self, cx: &mut Context<Self>) {
-        if self.workspace_feed_poll_scheduled || !self.workspace_feed_should_poll() {
+        if self.workspace_feed_poll_scheduled
+            || self.page_hidden
+            || !self.workspace_feed_should_poll()
+        {
             return;
         }
         self.workspace_feed_poll_scheduled = true;
+        let timer = self.workspace_feed_poll.start_timer();
         let delay = self.poll_delay_millis(self.workspace_feed_poll_delay_millis());
         cx.spawn(async move |view, cx| {
             #[cfg(target_family = "wasm")]
@@ -111,7 +199,10 @@ impl LoomView {
                 .timer(Duration::from_millis(delay))
                 .await;
             view.update(cx, |view, cx| {
-                if view.workspace_feed_should_poll() {
+                if !view.workspace_feed_poll.fire(timer) {
+                    return;
+                }
+                if !view.page_hidden && view.workspace_feed_should_poll() {
                     view.poll_workspace_feed_once(cx);
                 } else {
                     view.workspace_feed_poll_scheduled = false;
@@ -160,6 +251,16 @@ impl LoomView {
                         ..
                     })) if response_workspace == workspace_id => {
                         view.workspace_feed_epoch = stream_epoch;
+                        view.workspace_feed_poll
+                            .answered(!events.is_empty() || sessions.is_some());
+                        // News about the open session ends its quiet backoff.
+                        if events
+                            .iter()
+                            .any(|event| event.session_id == view.active_session.id)
+                        {
+                            view.wake_session_poll();
+                            view.schedule_run_poll(cx);
+                        }
                         let reload = view.apply_workspace_lifecycle_events(&node_id, events, cx);
                         // A catalog in the answer means this client cannot be
                         // brought up to date from events alone, so it is applied
@@ -281,7 +382,8 @@ impl LoomView {
                         // idempotent: a re-delivered or overlapping batch
                         // contributes nothing because every event at or below
                         // the cursor has already been consumed.
-                        view.apply_event_batch(events, None);
+                        let applied = view.apply_event_batch(events, None);
+                        view.session_poll.answered(applied > 0);
                     }
                     Ok(ServerResponse::Events(EventsResponse::SessionEventsSnapshot {
                         session,
@@ -409,20 +511,22 @@ impl LoomView {
 
     /// The cadence of one session event poll: the fastest that applies.
     pub(crate) fn session_poll_delay_millis(&self) -> u64 {
-        if self.run_is_active() {
-            ACTIVE_RUN_POLL_MILLIS
+        let (base, cap) = if self.run_is_active() {
+            (ACTIVE_RUN_POLL_MILLIS, ACTIVE_RUN_QUIET_POLL_MILLIS)
         } else if self.effective_run_state() == Some(AgentRunState::Paused) {
-            PAUSED_RUN_POLL_MILLIS
+            (PAUSED_RUN_POLL_MILLIS, PAUSED_RUN_QUIET_POLL_MILLIS)
         } else {
-            IDLE_SESSION_POLL_MILLIS
-        }
+            (IDLE_SESSION_POLL_MILLIS, IDLE_SESSION_QUIET_POLL_MILLIS)
+        };
+        self.session_poll.delay_millis(base, cap)
     }
 
     pub(crate) fn schedule_run_poll(&mut self, cx: &mut Context<Self>) {
-        if self.run_poll_scheduled || !self.session_events_should_poll() {
+        if self.run_poll_scheduled || self.page_hidden || !self.session_events_should_poll() {
             return;
         }
         self.run_poll_scheduled = true;
+        let timer = self.session_poll.start_timer();
         let delay = self.poll_delay_millis(self.session_poll_delay_millis());
         cx.spawn(async move |view, cx| {
             #[cfg(target_family = "wasm")]
@@ -445,7 +549,10 @@ impl LoomView {
                 .timer(Duration::from_millis(delay))
                 .await;
             view.update(cx, |view, cx| {
-                if !view.session_events_should_poll() {
+                if !view.session_poll.fire(timer) {
+                    return;
+                }
+                if view.page_hidden || !view.session_events_should_poll() {
                     view.run_poll_scheduled = false;
                 } else if view.transcript_loading {
                     // A transcript page rebuild replaces the message portion of
@@ -467,6 +574,8 @@ impl LoomView {
         if self.active_run_id.is_none() {
             return;
         }
+        // This client just acted on the run, so it does not wait out a backoff.
+        self.wake_session_poll();
         self.start_run_poll_if_idle(cx);
     }
 
@@ -484,6 +593,9 @@ impl LoomView {
     }
 
     pub(crate) fn schedule_worker_node_poll(&mut self, cx: &mut Context<Self>) {
+        if self.page_hidden {
+            return;
+        }
         let node_ids = self
             .worker_nodes
             .iter()
@@ -499,10 +611,9 @@ impl LoomView {
                 {
                     let promise = js_sys::Promise::new(&mut |resolve, _reject| {
                         if let Some(window) = web_sys::window() {
-                            // Poll promptly in the browser so a dropped socket
-                            // is noticed while the client is otherwise idle.
                             let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-                                &resolve, 3_000,
+                                &resolve,
+                                WORKER_NODE_POLL_MILLIS as i32,
                             );
                         }
                     });
@@ -510,11 +621,17 @@ impl LoomView {
                 }
                 #[cfg(not(target_family = "wasm"))]
                 cx.background_spawn(async {
-                    std::thread::sleep(Duration::from_secs(10));
+                    std::thread::sleep(Duration::from_millis(WORKER_NODE_POLL_MILLIS));
                 })
                 .await;
-                view.update(cx, |view, cx| view.poll_worker_node_once(id, cx))
-                    .ok();
+                view.update(cx, |view, cx| {
+                    if view.page_hidden {
+                        view.worker_node_polls_scheduled.remove(&id);
+                    } else {
+                        view.poll_worker_node_once(id, cx);
+                    }
+                })
+                .ok();
             })
             .detach();
         }

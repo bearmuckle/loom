@@ -574,6 +574,10 @@ pub(crate) struct LoomView {
     workspace_feed_after_sequence: Option<EventSequence>,
     workspace_feed_epoch: Option<String>,
     workspace_feed_poll_scheduled: bool,
+    workspace_feed_poll: lifecycle::poll::PollPace,
+    session_poll: lifecycle::poll::PollPace,
+    /// Whether nothing of the window is shown, which stops the recurring polls.
+    page_hidden: bool,
     /// The left pane's project list: one row per project, in one scrolling
     /// region shared by every worker section.
     project_list: Option<Entity<ListState<render::sidebar::ProjectListDelegate>>>,
@@ -859,7 +863,6 @@ pub(crate) struct LoomView {
     browser_window_initialized: bool,
     /// Keeps the page-visibility observer alive; a set value also marks the
     /// observer as registered so it is never registered twice.
-    #[cfg(target_family = "wasm")]
     visibility_subscription: Option<Subscription>,
     /// Single-flight guard for the resume probe and the reconnect bootstrap,
     /// so overlapping visibility changes cannot start two of either.
@@ -2200,6 +2203,10 @@ impl LoomView {
             workspace_feed_after_sequence: None,
             workspace_feed_epoch: None,
             workspace_feed_poll_scheduled: false,
+            workspace_feed_poll: Default::default(),
+            session_poll: Default::default(),
+            page_hidden: false,
+            visibility_subscription: None,
             project_list: None,
             project_list_subscription: None,
             project_list_view: None,

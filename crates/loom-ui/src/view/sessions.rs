@@ -4,11 +4,13 @@ impl LoomView {
     pub(crate) fn activate_session(&mut self, session: AgentSessionSnapshot) {
         let workspace_changed = self.active_session.workspace_id != session.workspace_id;
         self.active_session = session;
+        self.wake_session_poll();
         self.project_snapshot = None;
         self.project_snapshot_stale = false;
         if workspace_changed {
             self.workspace_feed_after_sequence = None;
             self.workspace_feed_epoch = None;
+            self.wake_workspace_feed_poll();
             self.workspace_feed_poll_scheduled = false;
         }
         self.session_repositories.clear();
@@ -491,6 +493,7 @@ impl LoomView {
             self.project_snapshot = None;
             self.project_snapshot_stale = false;
             self.workspace_feed_after_sequence = None;
+            self.wake_workspace_feed_poll();
             self.workspace_feed_poll_scheduled = false;
         } else if let Some(project) = self.project_snapshot.as_mut() {
             prune(project);

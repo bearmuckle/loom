@@ -229,10 +229,7 @@ fn start_browser_client(cx: &mut App) {
             .unwrap()
             .update(cx, |view, cx| {
                 view.observe_system_appearance(window, cx);
-                // This view starts with its window-initialization block already
-                // marked done, so the render path never registers the
-                // visibility observer for it.
-                view.observe_browser_visibility(window, cx);
+                view.observe_page_visibility(window, cx);
                 view.composer_focus_handle.focus(window, cx);
                 let theme = view.theme_choice;
                 view.select_theme(theme, window, cx);
