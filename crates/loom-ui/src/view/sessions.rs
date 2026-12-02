@@ -154,8 +154,13 @@ impl LoomView {
                     before_ordinal,
                     activity_detail,
                 };
-                let revision = settled_revision(self.active_run.as_ref(), run_id);
-                let cached = self.transcript_cache.get(&key, revision);
+                let revision = newest_page_revision(
+                    self.after_sequence,
+                    self.event_stream_epoch.clone(),
+                    self.active_run.as_ref(),
+                    run_id,
+                );
+                let cached = self.transcript_cache.get(&key, revision.as_ref());
                 let loaded = match cached {
                     Some(page) => Ok(page),
                     None => {
@@ -166,7 +171,7 @@ impl LoomView {
                             activity_detail,
                         );
                         if let Ok(page) = &loaded {
-                            self.transcript_cache.insert(key, revision, page);
+                            self.transcript_cache.insert(key, revision.clone(), page);
                         }
                         loaded
                     }

@@ -153,3 +153,112 @@ fn transcript_pages_and_messages_update_state(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
         .unwrap();
 }
+
+/// Switching away and back to a session whose run is still working must not
+/// refetch its newest transcript page when nothing was journaled meanwhile.
+#[cfg(not(target_family = "wasm"))]
+#[gpui_kit::test]
+fn reopening_a_working_session_reuses_its_newest_transcript_page(cx: &mut TestAppContext) {
+    use crate::backend_host::BackendWorker;
+
+    cx.update(gpui_kit::init);
+    let (backend, jobs) = BackendWorker::deferred_for_test();
+    let view = cx.new(|cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        view.backend = backend.clone();
+        view.node_backends
+            .insert(view.default_backend_node_id.clone(), backend);
+        view.backend_endpoint = Some("ws://worker.example:8765".to_owned());
+        view.sessions = vec![view.active_session.clone()];
+        view.session_node_ids
+            .insert(view.active_session.id, view.default_backend_node_id.clone());
+        view
+    });
+    let session_id = view.read_with(cx, |view, _| view.active_session.id);
+    let run_id = RunId::new();
+    let working_run = || AgentRunSnapshot {
+        id: run_id,
+        attempt_id: loom_core::RunAttemptId::new(),
+        control_revision: 1,
+        session_id,
+        task: "keep the page".to_owned(),
+        jev: None,
+        model: ModelId::new("deterministic/demo"),
+        state: AgentRunState::Executing,
+        started_at: Timestamp::from_unix_millis(1),
+        updated_at: Timestamp::from_unix_millis(2),
+        completed_at: None,
+        summary: None,
+        evidence: Vec::new(),
+        approval_policy: None,
+    };
+
+    // The first open reads the newest page from the worker.
+    view.update(cx, |view, cx| {
+        view.active_run_id = Some(run_id);
+        view.active_run = Some(working_run());
+        view.run_state = Some(AgentRunState::Executing);
+        view.after_sequence = Some(EventSequence::new(9));
+        view.event_stream_epoch = Some("epoch".to_owned());
+        view.begin_transcript_page(None, cx);
+    });
+    cx.run_until_parked();
+    let job = jobs
+        .try_recv()
+        .expect("the first open asks the worker for the page");
+    assert!(matches!(
+        job.request.request,
+        ClientRequest::Run(RunRequest::GetAgentRunTranscriptPage { .. })
+    ));
+    job.reply
+        .send(ResponseEnvelope::success(
+            job.request.request_id,
+            ServerResponse::Run(RunResponse::AgentRunTranscriptPage {
+                run_id,
+                messages: vec![loom_protocol::AgentRunTranscriptMessage {
+                    ordinal: 7,
+                    timeline_ordinal: 7,
+                    message: ModelMessage::new(MessageRole::User, "cached question"),
+                    content_truncated: false,
+                }],
+                next_before: None,
+                has_older: false,
+            }),
+        ))
+        .ok();
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| assert!(!view.transcript_loading));
+
+    // Opening it again at the same cursor restores the run from the durable
+    // initial state and pages the transcript; the page is already held.
+    view.update(cx, |view, cx| {
+        view.reset_projection();
+        view.active_run_id = Some(run_id);
+        view.active_run = Some(working_run());
+        view.run_state = Some(AgentRunState::Executing);
+        view.after_sequence = Some(EventSequence::new(9));
+        view.event_stream_epoch = Some("epoch".to_owned());
+        view.begin_transcript_page(None, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        jobs.try_recv().is_err(),
+        "the reopened session fetched a page it already held"
+    );
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.transcript_cache.hits(), 1);
+        assert!(
+            view.timeline
+                .iter()
+                .any(|item| matches!(item, TimelineItem::User(text) if text == "cached question")),
+            "the restored conversation is on screen: {:?}",
+            view.timeline
+        );
+    });
+    // Leave no polling behind.
+    view.update(cx, |view, _| {
+        view.active_run_id = None;
+        view.run_state = None;
+        view.active_run = None;
+    });
+}

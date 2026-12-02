@@ -578,7 +578,14 @@ impl LoomView {
         let cursor_before = self.after_sequence;
         let activity_detail = self.output_detail.activity_detail(self.show_reasoning);
         let session_id = self.active_session.id;
-        let revision = settled_revision(self.active_run.as_ref(), run_id);
+        // The cursor names the durable state the newest page is read at, so a
+        // run that keeps working only refetches once its next event lands.
+        let revision = newest_page_revision(
+            self.after_sequence,
+            self.event_stream_epoch.clone(),
+            self.active_run.as_ref(),
+            run_id,
+        );
         self.transcript_loading = true;
         cx.notify();
         cx.spawn(async move |view, cx| {
@@ -591,7 +598,9 @@ impl LoomView {
                     activity_detail,
                 };
                 let cached = view
-                    .update(cx, |view, _| view.transcript_cache.get(&key, revision))
+                    .update(cx, |view, _| {
+                        view.transcript_cache.get(&key, revision.as_ref())
+                    })
                     .ok()
                     .flatten();
                 let result = match cached {
@@ -606,7 +615,7 @@ impl LoomView {
                         .await;
                         if let Ok(page) = &result {
                             view.update(cx, |view, _| {
-                                view.transcript_cache.insert(key, revision, page)
+                                view.transcript_cache.insert(key, revision.clone(), page)
                             })
                             .ok();
                         }
