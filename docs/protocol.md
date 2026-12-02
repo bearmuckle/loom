@@ -148,6 +148,14 @@ latest sequence in the response. Requests with a stable `RequestId` are
 idempotent for retryable mutations; the bounded idempotency cache is persisted
 with durable backend state.
 
+A session events read merges adjacent text and reasoning deltas of one message
+into a single event carrying their concatenated text, under the last
+delta's sequence. The journal still records every delta, so the transcript a
+client rebuilds is identical; a page carries far more text, and a subscription
+sends far fewer frames. A merged event carries at most 16 KiB of text, so one
+event can never outgrow a response frame, and only deltas of the same run,
+message, session, and protocol version merge.
+
 ### Session lifecycle feed
 
 A client that lists a workspace's sessions has to follow another client's
@@ -615,6 +623,12 @@ usage, the plan, and the run summary are likewise returned unchanged.
 
 An omitted field means `full`, so a request that does not carry it (including
 one from an older client) is answered exactly as before.
+
+A live `ContextInspected` event keeps its totals, budget, and compaction note at
+every level, and its per-item breakdown only at `full`. A run journals one per
+step and the breakdown grows with the conversation, while a live display renders
+the totals; a reader that wants the breakdown asks `InspectAgentContext`, which
+returns the whole inspection.
 
 Changing the level re-reads the run: content the client did not fetch cannot be
 shown later, so a level that renders more than the last read has to ask again.

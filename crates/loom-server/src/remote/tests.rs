@@ -1641,3 +1641,109 @@ async fn a_subscription_ends_on_an_error_and_only_follows_event_reads() {
         assert!(next_response(&mut received).await.result.is_err());
     }
 }
+
+/// A run's text arrives one delta at a time. A session events read used to
+/// carry one envelope per delta; it now carries their concatenated text under
+/// the last delta's sequence, which leaves the journal itself unchanged.
+#[test]
+fn a_session_events_read_merges_adjacent_text_deltas() {
+    let backend = InProcessBackend::new();
+    let connection = backend.connect();
+    connection
+        .request(RequestEnvelope::new(ClientRequest::Control(
+            ControlRequest::Negotiate {
+                client_version: loom_core::CURRENT_PROTOCOL_VERSION,
+                capabilities: backend.supported_capabilities.clone(),
+            },
+        )))
+        .result
+        .unwrap();
+    let Ok(ServerResponse::Workspace(loom_protocol::WorkspaceResponse::WorkspaceCreated(
+        workspace,
+    ))) = connection
+        .request(RequestEnvelope::new(ClientRequest::Workspace(
+            WorkspaceRequest::CreateWorkspace {
+                name: "merge workspace".to_owned(),
+            },
+        )))
+        .result
+    else {
+        panic!("expected a workspace");
+    };
+    let Ok(ServerResponse::Session(loom_protocol::SessionResponse::AgentSessionCreated(session))) =
+        connection
+            .request(RequestEnvelope::new(ClientRequest::Workspace(
+                WorkspaceRequest::CreateAgentSessionInWorkspace {
+                    workspace_id: workspace.id,
+                    name: "merge session".to_owned(),
+                },
+            )))
+            .result
+    else {
+        panic!("expected a session");
+    };
+    let session_id = session.id;
+    let run_id = loom_core::RunId::new();
+    for text in ["Hel", "lo ", "there"] {
+        backend
+            .record_agent_event(
+                session_id,
+                loom_model::AgentEvent::AssistantMessageDelta {
+                    run_id,
+                    message_id: 1,
+                    text: text.to_owned(),
+                },
+            )
+            .unwrap();
+    }
+    backend
+        .record_agent_event(
+            session_id,
+            loom_model::AgentEvent::ReasoningDelta {
+                run_id,
+                message_id: 1,
+                text: "think".to_owned(),
+            },
+        )
+        .unwrap();
+
+    let answer = connection
+        .request(RequestEnvelope::new(ClientRequest::Events(
+            loom_protocol::EventsRequest::GetSessionEvents {
+                activity_detail: loom_protocol::ActivityDetail::Full,
+                session_id: Some(session_id),
+                workspace_id: None,
+                after_sequence: None,
+                stream_epoch: None,
+            },
+        )))
+        .result
+        .unwrap();
+    let ServerResponse::Events(loom_protocol::EventsResponse::SessionEvents { events, .. }) =
+        answer
+    else {
+        panic!("expected a session events answer");
+    };
+    let texts = |want_reasoning: bool| {
+        events
+            .iter()
+            .filter_map(|envelope| match &envelope.event {
+                loom_model::ServerEvent::Agent {
+                    event: loom_model::AgentEvent::AssistantMessageDelta { text, .. },
+                } if !want_reasoning => Some(text.clone()),
+                loom_model::ServerEvent::Agent {
+                    event: loom_model::AgentEvent::ReasoningDelta { text, .. },
+                } if want_reasoning => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(texts(false), ["Hello there".to_owned()]);
+    assert_eq!(texts(true), ["think".to_owned()]);
+    let last = events
+        .iter()
+        .find(|envelope| matches!(envelope.event, loom_model::ServerEvent::Agent { .. }))
+        .map(|envelope| envelope.sequence)
+        .unwrap();
+    assert!(last > loom_core::EventSequence::new(0));
+}

@@ -38,8 +38,9 @@ pub use decision::{
 };
 pub use events::{
     MAX_AGENT_RUN_MESSAGE_CONTENT_RANGE_BYTES, MAX_AGENT_RUN_MESSAGE_PAGE_SIZE,
-    MAX_AGENT_RUN_TRANSCRIPT_MESSAGE_BYTES, MAX_AGENT_RUN_TRANSCRIPT_PAGE_SIZE, ServerEvent,
-    ServerEventEnvelope, WorkspaceEvent, WorkspaceEventEnvelope, WorkspaceFeedEvent,
+    MAX_AGENT_RUN_TRANSCRIPT_MESSAGE_BYTES, MAX_AGENT_RUN_TRANSCRIPT_PAGE_SIZE,
+    MAX_MERGED_DELTA_TEXT_BYTES, ServerEvent, ServerEventEnvelope, WorkspaceEvent,
+    WorkspaceEventEnvelope, WorkspaceFeedEvent, merge_adjacent_deltas,
 };
 pub use provider::{
     CancellationToken, CollectingSink, ModelProvider, ModelStreamSink, ProviderDescriptor,

@@ -83,13 +83,14 @@ pub(crate) fn project_activities(activities: &mut [AgentActivityRecord], detail:
 pub(crate) fn project_event(event: &mut AgentEvent, detail: ActivityDetail) {
     match detail {
         ActivityDetail::Full => {}
-        ActivityDetail::Activity => {
-            if let AgentEvent::ReasoningDelta { text, .. } = event {
-                text.clear();
-            }
-        }
+        ActivityDetail::Activity => match event {
+            AgentEvent::ReasoningDelta { text, .. } => text.clear(),
+            AgentEvent::ContextInspected { inspection, .. } => project_inspection(inspection),
+            _ => {}
+        },
         ActivityDetail::Replies => match event {
             AgentEvent::ReasoningDelta { text, .. } => text.clear(),
+            AgentEvent::ContextInspected { inspection, .. } => project_inspection(inspection),
             AgentEvent::ToolOutputChunk { chunk, .. } => chunk.clear(),
             // The completed record stays: it closes the tool part the client
             // already rendered. Only its output is tool content.
@@ -105,6 +106,19 @@ pub(crate) fn project_event(event: &mut AgentEvent, detail: ActivityDetail) {
             _ => {}
         },
     }
+}
+
+/// Drops the per-item context breakdown from a live inspection, keeping the
+/// totals, budget, and compaction note.
+///
+/// A run journals one of these per step, and the item list grows with the
+/// conversation: on a real journal it is the largest event family, about 37 KiB
+/// a step. Every client's live display renders the totals through the same
+/// records either way, and a reader that wants the breakdown asks
+/// `InspectAgentContext`, which returns it whole. `Full` detail keeps it in the
+/// stream as well.
+fn project_inspection(inspection: &mut loom_core::ContextInspection) {
+    inspection.items.clear();
 }
 
 /// Projects a server event, delegating to [`project_event`] for agent events.
@@ -458,5 +472,70 @@ mod tests {
         let mut projected = workspace_event.clone();
         project_workspace_feed_event(&mut projected, ActivityDetail::Replies);
         assert_eq!(projected, workspace_event);
+    }
+
+    fn inspection() -> loom_core::ContextInspection {
+        loom_core::ContextInspection {
+            items: vec![
+                loom_core::ContextItem {
+                    kind: loom_core::ContextItemKind::Task,
+                    label: "task".to_owned(),
+                    estimated_tokens: 5,
+                    included: true,
+                    omission_reason: None,
+                },
+                loom_core::ContextItem {
+                    kind: loom_core::ContextItemKind::Conversation,
+                    label: "turn 3".to_owned(),
+                    estimated_tokens: 9,
+                    included: false,
+                    omission_reason: Some("budget".to_owned()),
+                },
+            ],
+            total_tokens: 14,
+            included_tokens: 5,
+            omitted_tokens: 9,
+            budget: loom_core::ContextBudget {
+                context_window: Some(1_000),
+                requested_input_tokens: None,
+                reserved_output_tokens: 100,
+                effective_input_tokens: Some(900),
+            },
+            compacted: true,
+            summary: None,
+        }
+    }
+
+    /// A run journals an inspection every step and the item list grows with the
+    /// conversation, so the live event keeps the totals a client renders and
+    /// leaves the breakdown to the on-demand read.
+    #[test]
+    fn a_live_context_inspection_keeps_its_totals_but_drops_the_breakdown() {
+        for detail in [ActivityDetail::Activity, ActivityDetail::Replies] {
+            let mut event = AgentEvent::ContextInspected {
+                run_id: RunId::new(),
+                inspection: inspection(),
+            };
+            project_event(&mut event, detail);
+            let AgentEvent::ContextInspected { inspection, .. } = event else {
+                panic!("the event stayed a context inspection");
+            };
+            assert!(inspection.items.is_empty());
+            assert_eq!(inspection.total_tokens, 14);
+            assert_eq!(inspection.included_tokens, 5);
+            assert_eq!(inspection.omitted_tokens, 9);
+            assert_eq!(inspection.budget.effective_input_tokens, Some(900));
+            assert!(inspection.compacted);
+        }
+
+        let mut event = AgentEvent::ContextInspected {
+            run_id: RunId::new(),
+            inspection: inspection(),
+        };
+        project_event(&mut event, ActivityDetail::Full);
+        let AgentEvent::ContextInspected { inspection, .. } = event else {
+            panic!("the event stayed a context inspection");
+        };
+        assert_eq!(inspection.items.len(), 2);
     }
 }

@@ -843,7 +843,8 @@ fn a_running_model_call_can_be_interrupted_without_blocking_the_request() {
     let observer = backend.connect();
     negotiate_m3(&observer);
     // The delta is journaled while the completion is still open, so a second
-    // client sees it before the run ends.
+    // client sees it before the run ends. A read merges adjacent deltas, so the
+    // text an answer carries may run past the first one.
     let mut streamed = false;
     for _ in 0..1_000 {
         let events = observer.request(RequestEnvelope::new(ClientRequest::Events(
@@ -865,7 +866,7 @@ fn a_running_model_call_can_be_interrupted_without_blocking_the_request() {
                 &event.event,
                 ServerEvent::Agent {
                     event: AgentEvent::AssistantMessageDelta { text, .. }
-                } if text == "thinking"
+                } if text.contains("thinking")
             )
         }) {
             streamed = true;

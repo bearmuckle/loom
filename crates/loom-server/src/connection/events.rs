@@ -291,7 +291,13 @@ impl InProcessConnection {
                 .journal()?
                 .events_since(session_id, after_sequence),
         );
-        Ok(deduplicate_events(events))
+        // A run's text arrives one delta at a time, and a page of them is mostly
+        // envelope. Merging adjacent deltas here covers every session read —
+        // polling, push, and the resync snapshot — while the journal keeps each
+        // delta it recorded.
+        Ok(loom_model::merge_adjacent_deltas(deduplicate_events(
+            events,
+        )))
     }
 
     pub(crate) fn workspace_events_since(

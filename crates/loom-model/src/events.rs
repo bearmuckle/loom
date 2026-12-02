@@ -230,3 +230,251 @@ impl ServerEventEnvelope {
         }
     }
 }
+
+/// The most text one merged delta event carries.
+///
+/// A merged event has to stay far below a response frame's budget: an event that
+/// alone exceeds it makes the frame undeliverable, and the reader would be told
+/// to raise its limit instead of receiving the run.
+pub const MAX_MERGED_DELTA_TEXT_BYTES: usize = 16 * 1024;
+
+/// Rewrites each run of adjacent deltas of one message into a single event
+/// carrying their concatenated text.
+///
+/// Every delta is its own journal record, and a page of them is mostly
+/// envelope: on a real journal a delta averages about 280 bytes for about 11
+/// bytes of text. A client appends deltas in order, so merging them at the
+/// response boundary changes nothing it applies, while a page carries far more
+/// text and a subscription sends far fewer frames. The journal itself stays
+/// faithful.
+///
+/// Only deltas of the same session, protocol version, run, and message merge,
+/// and only while the merged text stays within
+/// [`MAX_MERGED_DELTA_TEXT_BYTES`]. A merged event keeps the last
+/// constituent's sequence, so the cursor a client resumes from names the end of
+/// what it received.
+pub fn merge_adjacent_deltas(events: Vec<ServerEventEnvelope>) -> Vec<ServerEventEnvelope> {
+    let mut merged: Vec<ServerEventEnvelope> = Vec::with_capacity(events.len());
+    for event in events {
+        if let Some(previous) = merged.last_mut()
+            && append_delta(previous, &event)
+        {
+            continue;
+        }
+        merged.push(event);
+    }
+    merged
+}
+
+/// Appends `next`'s text to `previous` when they are adjacent deltas of one
+/// message that still fit together, and reports whether it did.
+fn append_delta(previous: &mut ServerEventEnvelope, next: &ServerEventEnvelope) -> bool {
+    if previous.session_id != next.session_id || previous.protocol_version != next.protocol_version
+    {
+        return false;
+    }
+    let Some((kept, text)) = delta_text(&mut previous.event, &next.event) else {
+        return false;
+    };
+    if kept.len().saturating_add(text.len()) > MAX_MERGED_DELTA_TEXT_BYTES {
+        return false;
+    }
+    kept.push_str(text);
+    previous.sequence = next.sequence;
+    true
+}
+
+/// The text `previous` would gain from `next` when both are deltas of the same
+/// message.
+fn delta_text<'a, 'b>(
+    previous: &'a mut ServerEvent,
+    next: &'b ServerEvent,
+) -> Option<(&'a mut String, &'b str)> {
+    match (previous, next) {
+        (
+            ServerEvent::Agent {
+                event:
+                    AgentEvent::AssistantMessageDelta {
+                        run_id,
+                        message_id,
+                        text: kept,
+                    },
+            },
+            ServerEvent::Agent {
+                event:
+                    AgentEvent::AssistantMessageDelta {
+                        run_id: next_run,
+                        message_id: next_message,
+                        text,
+                    },
+            },
+        )
+        | (
+            ServerEvent::Agent {
+                event:
+                    AgentEvent::ReasoningDelta {
+                        run_id,
+                        message_id,
+                        text: kept,
+                    },
+            },
+            ServerEvent::Agent {
+                event:
+                    AgentEvent::ReasoningDelta {
+                        run_id: next_run,
+                        message_id: next_message,
+                        text,
+                    },
+            },
+        ) if run_id == next_run && message_id == next_message => Some((kept, text)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use loom_core::{AgentSessionId, EventSequence, RunId};
+
+    fn message_delta(
+        sequence: u64,
+        session_id: AgentSessionId,
+        run_id: RunId,
+        message_id: u64,
+        text: &str,
+    ) -> ServerEventEnvelope {
+        ServerEventEnvelope::from_agent_event(
+            EventSequence::new(sequence),
+            session_id,
+            AgentEvent::AssistantMessageDelta {
+                run_id,
+                message_id,
+                text: text.to_owned(),
+            },
+        )
+    }
+
+    fn reasoning_delta(
+        sequence: u64,
+        session_id: AgentSessionId,
+        run_id: RunId,
+        message_id: u64,
+        text: &str,
+    ) -> ServerEventEnvelope {
+        ServerEventEnvelope::from_agent_event(
+            EventSequence::new(sequence),
+            session_id,
+            AgentEvent::ReasoningDelta {
+                run_id,
+                message_id,
+                text: text.to_owned(),
+            },
+        )
+    }
+
+    fn other_event(sequence: u64, session_id: AgentSessionId) -> ServerEventEnvelope {
+        ServerEventEnvelope {
+            protocol_version: CURRENT_PROTOCOL_VERSION,
+            sequence: EventSequence::new(sequence),
+            session_id,
+            event: ServerEvent::AgentSessionArchived { session_id },
+        }
+    }
+
+    fn message_text(envelope: &ServerEventEnvelope) -> Option<&str> {
+        match &envelope.event {
+            ServerEvent::Agent {
+                event: AgentEvent::AssistantMessageDelta { text, .. },
+            } => Some(text),
+            _ => None,
+        }
+    }
+
+    /// A page of deltas is mostly envelope; merging keeps the text and the end
+    /// of what the client received.
+    #[test]
+    fn adjacent_deltas_of_one_message_merge_into_the_last_sequence() {
+        let session = AgentSessionId::new();
+        let run = RunId::new();
+        let merged = merge_adjacent_deltas(vec![
+            message_delta(1, session, run, 7, "one "),
+            message_delta(2, session, run, 7, "two "),
+            message_delta(3, session, run, 7, "three"),
+        ]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(message_text(&merged[0]), Some("one two three"));
+        assert_eq!(merged[0].sequence, EventSequence::new(3));
+    }
+
+    #[test]
+    fn deltas_of_another_message_run_kind_or_session_do_not_merge() {
+        let session = AgentSessionId::new();
+        let run = RunId::new();
+        let other_run = RunId::new();
+        let other_session = AgentSessionId::new();
+        let merged = merge_adjacent_deltas(vec![
+            message_delta(1, session, run, 7, "a"),
+            // Another message of the same run.
+            message_delta(2, session, run, 8, "b"),
+            // Reasoning is not the reply.
+            reasoning_delta(3, session, run, 8, "c"),
+            // Another run.
+            message_delta(4, session, other_run, 8, "d"),
+            // Another session.
+            message_delta(5, other_session, run, 8, "e"),
+        ]);
+        assert_eq!(merged.len(), 5);
+        assert!(
+            merged
+                .iter()
+                .all(|envelope| message_text(envelope).is_none_or(|text| text.len() == 1))
+        );
+    }
+
+    #[test]
+    fn another_event_between_deltas_keeps_them_apart() {
+        let session = AgentSessionId::new();
+        let run = RunId::new();
+        let merged = merge_adjacent_deltas(vec![
+            message_delta(1, session, run, 7, "a"),
+            other_event(2, session),
+            message_delta(3, session, run, 7, "b"),
+            reasoning_delta(4, session, run, 7, "c"),
+            reasoning_delta(5, session, run, 7, "d"),
+        ]);
+        assert_eq!(merged.len(), 4);
+        assert_eq!(message_text(&merged[0]), Some("a"));
+        assert_eq!(message_text(&merged[2]), Some("b"));
+        assert_eq!(merged[2].sequence, EventSequence::new(3));
+        match &merged[3].event {
+            ServerEvent::Agent {
+                event: AgentEvent::ReasoningDelta { text, .. },
+            } => assert_eq!(text, "cd"),
+            other => panic!("expected merged reasoning, got {other:?}"),
+        }
+        assert_eq!(merged[3].sequence, EventSequence::new(5));
+    }
+
+    /// A merged event must stay small enough that a frame can carry it, so a
+    /// long stretch of deltas becomes several events.
+    #[test]
+    fn a_merged_event_stays_within_the_text_bound() {
+        let session = AgentSessionId::new();
+        let run = RunId::new();
+        let half = "x".repeat(MAX_MERGED_DELTA_TEXT_BYTES / 2);
+        let merged = merge_adjacent_deltas(
+            (1..=4)
+                .map(|sequence| message_delta(sequence, session, run, 7, &half))
+                .collect(),
+        );
+        assert_eq!(
+            merged.len(),
+            2,
+            "two deltas fit together, the next two do not"
+        );
+        for (index, envelope) in merged.iter().enumerate() {
+            assert_eq!(message_text(envelope).map(str::len), Some(half.len() * 2));
+            assert_eq!(envelope.sequence, EventSequence::new(index as u64 * 2 + 2));
+        }
+    }
+}
