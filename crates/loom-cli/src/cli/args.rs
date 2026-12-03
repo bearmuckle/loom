@@ -116,6 +116,8 @@ Verbs:
                 [--sub-agent <duration>]
                                     store a worker-wide archive-retention
                                     policy; the next sweep applies it
+  wire dump <frame-file>            render one captured binary frame as JSON,
+                                    without a worker
   cache prune [--yes] [--cache-root <path>]
                                     list the per-session build caches of the
                                     connected worker's instance with their
@@ -942,6 +944,10 @@ pub(crate) enum Verb {
         login_id: String,
     },
     /// `jev status`: the key, endpoint, and model a Jev call would use.
+    /// Renders a captured wire frame as JSON.
+    WireDump {
+        path: PathBuf,
+    },
     JevStatus(JevFlags),
     /// `jev ask`: one raw choice question to the decision model.
     JevAsk(Box<JevAskArgs>),
@@ -1109,6 +1115,7 @@ impl Verb {
             | Verb::ProvidersDiscover { .. }
             | Verb::ProvidersLogin(_)
             | Verb::ProvidersLoginStatus { .. }
+            | Verb::WireDump { .. }
             | Verb::JevStatus(_)
             | Verb::JevAsk(_)
             | Verb::JevTriage(_)
@@ -1238,6 +1245,7 @@ pub(crate) fn verb_name(verb: &Verb) -> &'static str {
         Verb::ProvidersDiscover { .. } => "providers discover",
         Verb::ProvidersLogin(_) => "providers login",
         Verb::ProvidersLoginStatus { .. } => "providers login-status",
+        Verb::WireDump { .. } => "wire dump",
         Verb::JevStatus(_) => "jev status",
         Verb::JevAsk(_) => "jev ask",
         Verb::JevTriage(_) => "jev triage",
@@ -1271,11 +1279,14 @@ pub(crate) fn verb_name(verb: &Verb) -> &'static str {
 
 /// Whether a verb answers without a worker connection.
 ///
-/// `jev status` and `jev ask` read the local key file and call the decision
-/// model, so they run on a machine that has no worker and no token. `jev
+/// `wire dump` reads a file. `jev status` and `jev ask` read the local key file
+/// and call the decision model, so they run on a machine that has no worker and no token. `jev
 /// triage` reads one session from the worker and is therefore not local.
 pub(crate) fn is_local(verb: &Verb) -> bool {
-    matches!(verb, Verb::JevStatus(_) | Verb::JevAsk(_))
+    matches!(
+        verb,
+        Verb::JevStatus(_) | Verb::JevAsk(_) | Verb::WireDump { .. }
+    )
 }
 
 /// Whether a verb requires a secure worker connection (`wss://` or loopback
@@ -1321,6 +1332,7 @@ pub(crate) fn named_verb(arguments: &[String]) -> &'static str {
             "cache" => "cache",
             "providers" => "providers",
             "jev" => "jev",
+            "wire" => "wire",
             "models" => "models",
             "delete" => "delete",
             "session" => "session",
@@ -2496,6 +2508,21 @@ Examples:
 "#,
     ),
     (
+        "wire",
+        r#"Usage: loom-cli wire dump <frame-file>
+
+Render one captured binary WebSocket frame as JSON. Runs without a worker.
+
+Flags:
+  --json                      print one JSON envelope instead of text
+Global flags are accepted anywhere; see 'loom-cli --help'.
+
+Examples:
+  loom-cli wire dump frame.bin
+  loom-cli wire dump frame.bin --json
+"#,
+    ),
+    (
         "jev",
         r#"Usage: loom-cli jev status|ask|triage [flags]
 
@@ -3079,6 +3106,7 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Parsed, String> {
         "providers" => parse_providers(&mut flags, rest)?,
         "models" => parse_models(&mut flags, rest)?,
         "jev" => parse_jev(&mut flags, rest)?,
+        "wire" => parse_wire(&mut flags, rest)?,
         "session" => parse_session(&mut flags, rest)?,
         "project" => parse_project(&mut flags, rest)?,
         "delete" => {
@@ -3279,6 +3307,18 @@ fn parse_cache(flags: &mut FlagSet, rest: &[String]) -> Result<Verb, String> {
             }))
         }
         other => Err(format!("unknown cache sub-verb '{other}'; use prune")),
+    }
+}
+
+fn parse_wire(flags: &mut FlagSet, rest: &[String]) -> Result<Verb, String> {
+    match rest {
+        [sub_verb, path] if sub_verb == "dump" => {
+            flags.verb = "wire dump".to_owned();
+            Ok(Verb::WireDump {
+                path: PathBuf::from(path),
+            })
+        }
+        _ => Err("wire requires 'dump <frame-file>'".to_owned()),
     }
 }
 

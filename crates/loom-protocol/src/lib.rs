@@ -1324,6 +1324,8 @@ pub enum CodecError {
     Encode(#[from] rmp_serde::encode::Error),
     #[error("MessagePack decode error: {0}")]
     Decode(#[from] rmp_serde::decode::Error),
+    #[error("the frame body is not a known Loom message")]
+    Unrecognized,
     #[error("wire frame error: {0}")]
     Frame(#[from] wire::FrameError),
 }
@@ -1385,6 +1387,25 @@ pub fn encode_server_frame(frame: &ServerFrame) -> Result<Vec<u8>, CodecError> {
 
 pub fn decode_server_frame(bytes: &[u8]) -> Result<ServerFrame, CodecError> {
     decode(bytes)
+}
+
+/// Renders a captured frame of any kind as JSON, for reading in a debugger or
+/// a log. The wire itself has no JSON form.
+pub fn dump_frame(bytes: &[u8]) -> Result<serde_json::Value, CodecError> {
+    let body = wire::unpack(bytes)?;
+    fn read<T: serde::de::DeserializeOwned + Serialize>(
+        kind: &str,
+        body: &[u8],
+    ) -> Option<serde_json::Value> {
+        let frame = serde_json::to_value(rmp_serde::from_slice::<T>(body).ok()?).ok()?;
+        Some(serde_json::json!({ "kind": kind, "frame": frame }))
+    }
+    read::<ResponseEnvelope>("response", &body)
+        .or_else(|| read::<RequestEnvelope>("request", &body))
+        .or_else(|| read::<ClientFrame>("client_frame", &body))
+        .or_else(|| read::<ServerFrame>("server_frame", &body))
+        .or_else(|| read::<ServerEventEnvelope>("event", &body))
+        .ok_or(CodecError::Unrecognized)
 }
 
 pub fn unsupported_version_error(requested: ProtocolVersion) -> LoomError {
@@ -2403,5 +2424,45 @@ mod run_message_protocol_tests {
         );
         let decoded = decode_response(&encode_response(&response).unwrap()).unwrap();
         assert_eq!(decoded, response);
+    }
+}
+
+#[cfg(test)]
+mod dump_frame_tests {
+    use super::*;
+
+    #[test]
+    fn every_frame_kind_is_named_and_rendered() {
+        let request =
+            RequestEnvelope::new(ClientRequest::Control(ControlRequest::DiscoverCapabilities));
+        let response = ResponseEnvelope::failure(request.request_id, LoomError::not_found("a", 1));
+        let event = ServerEventEnvelope {
+            sequence: EventSequence::new(1),
+            session_id: AgentSessionId::new(),
+            event: ServerEvent::AgentSessionArchived {
+                session_id: AgentSessionId::new(),
+            },
+        };
+        let cancel = ClientFrame::Cancel {
+            request_id: request.request_id,
+        };
+        for (bytes, kind) in [
+            (encode_request(&request).unwrap(), "request"),
+            (encode_response(&response).unwrap(), "response"),
+            (encode_client_frame(&cancel).unwrap(), "client_frame"),
+            (
+                encode_server_frame(&ServerFrame::Event(event.clone())).unwrap(),
+                "server_frame",
+            ),
+            (encode_event(&event).unwrap(), "event"),
+        ] {
+            assert_eq!(dump_frame(&bytes).unwrap()["kind"], kind);
+        }
+        assert!(dump_frame(b"not a frame").is_err());
+        let unknown = wire::pack(&rmp_serde::to_vec_named("text").unwrap()).unwrap();
+        assert!(matches!(
+            dump_frame(&unknown),
+            Err(CodecError::Unrecognized)
+        ));
     }
 }

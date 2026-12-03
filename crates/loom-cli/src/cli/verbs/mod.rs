@@ -28,6 +28,7 @@ mod providers;
 mod query;
 mod run;
 mod supervise;
+mod wire;
 
 use std::io::Write;
 
@@ -320,7 +321,7 @@ pub(crate) fn used_capabilities(verb: &Verb) -> CapabilitySet {
         // `jev status` and `jev ask` are local and send nothing at all; `jev
         // triage` reads the session, its pending approval, and the session
         // root, and approves the call only when `--apply` allows it.
-        Verb::JevStatus(_) | Verb::JevAsk(_) => {}
+        Verb::JevStatus(_) | Verb::JevAsk(_) | Verb::WireDump { .. } => {}
         Verb::JevTriage(args) => {
             capabilities.extend([
                 Capability::ReadAgentSession,
@@ -797,6 +798,7 @@ pub(crate) async fn run<C: Client>(
         Verb::ProvidersLoginStatus { login_id } => {
             providers::login_status(client, invocation, login_id, out).await
         }
+        Verb::WireDump { path } => wire::dump(invocation, path, out),
         Verb::JevStatus(flags) => jev::status(client, invocation, flags, out).await,
         Verb::JevAsk(args) => jev::ask(client, invocation, args, out).await,
         Verb::JevTriage(args) => jev::triage(client, invocation, args, out).await,

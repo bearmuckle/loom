@@ -14002,3 +14002,57 @@ async fn providers_login_negotiates_configure_providers_and_fails_clearly_when_d
     assert_eq!(envelope["ok"], false);
     assert_eq!(envelope["error"]["code"], "capability_denied");
 }
+
+#[tokio::test]
+async fn wire_dump_renders_a_captured_frame_without_a_worker() {
+    let directory = std::env::temp_dir().join(format!("loom-wire-dump-{}", RequestId::new()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("frame.bin");
+    let request = loom_protocol::RequestEnvelope::new(ClientRequest::Control(
+        loom_protocol::ControlRequest::DiscoverCapabilities,
+    ));
+    std::fs::write(&path, loom_protocol::encode_request(&request).unwrap()).unwrap();
+    let file = path.display().to_string();
+    let run = |arguments: Vec<String>| async move {
+        crate::cli::execute(&mut crate::cli::client::Offline, &arguments).await
+    };
+    let text = run(vec!["wire".into(), "dump".into(), file.clone()]).await;
+    assert_eq!(text.exit_code, crate::cli::exit::OK, "{}", text.stderr);
+    assert!(
+        text.stdout.contains("discover_capabilities"),
+        "{}",
+        text.stdout
+    );
+    let json = run(vec![
+        "wire".into(),
+        "dump".into(),
+        file.clone(),
+        "--json".into(),
+    ])
+    .await;
+    assert!(
+        json.stdout.contains("\"kind\":\"request\""),
+        "{}",
+        json.stdout
+    );
+
+    std::fs::write(&path, b"junk").unwrap();
+    assert_ne!(
+        run(vec!["wire".into(), "dump".into(), file])
+            .await
+            .exit_code,
+        crate::cli::exit::OK
+    );
+    let missing = directory.join("missing").display().to_string();
+    assert_ne!(
+        run(vec!["wire".into(), "dump".into(), missing])
+            .await
+            .exit_code,
+        crate::cli::exit::OK
+    );
+    assert_eq!(
+        crate::cli::main(vec!["wire".to_owned()]),
+        crate::cli::exit::USAGE
+    );
+    std::fs::remove_dir_all(directory).unwrap();
+}
