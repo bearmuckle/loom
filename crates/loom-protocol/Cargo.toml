@@ -24,6 +24,15 @@ ruzstd.workspace = true
 ciborium.workspace = true
 postcard.workspace = true
 
+# The `browser_decode` example runs in a WebAssembly engine.
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
+uuid = { workspace = true, features = ["js"] }
+getrandom.workspace = true
+
 [[bench]]
 name = "wire_codecs"
 harness = false
+
+[[example]]
+name = "browser_decode"
+crate-type = ["cdylib"]

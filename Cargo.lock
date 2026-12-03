@@ -4820,6 +4820,7 @@ name = "loom-protocol"
 version = "0.1.0"
 dependencies = [
  "ciborium",
+ "getrandom 0.4.3",
  "loom-core",
  "loom-model",
  "postcard",
@@ -4828,6 +4829,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "uuid",
  "zstd",
 ]
 
