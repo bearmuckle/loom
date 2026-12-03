@@ -9,7 +9,6 @@ use loom_model::{
     ProviderUsageSummary, ToolCall,
 };
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
 pub use loom_core::{
     AccessRequestDecision, AccessRequestId, CredentialId, GitHubSignInStatus,
@@ -410,7 +409,7 @@ pub struct ResponseEnvelope {
 mod requests;
 mod responses;
 mod session_frame;
-pub mod wire;
+pub use loom_model::wire::{self, CodecError};
 
 pub use requests::*;
 pub use responses::*;
@@ -1318,30 +1317,7 @@ pub enum ServerFrame {
     Event(ServerEventEnvelope),
 }
 
-#[derive(Debug, Error)]
-pub enum CodecError {
-    #[error("MessagePack encode error: {0}")]
-    Encode(#[from] rmp_serde::encode::Error),
-    #[error("MessagePack decode error: {0}")]
-    Decode(#[from] rmp_serde::decode::Error),
-    #[error("the frame body is not a known Loom message")]
-    Unrecognized,
-    #[error("wire frame error: {0}")]
-    Frame(#[from] wire::FrameError),
-}
-
-// The body is MessagePack with named maps: named rather than positional so a
-// field added in a later minor decodes through `#[serde(default)]` instead of
-// shifting every following field. [`wire`] frames it and writes repeated
-// strings once.
-
-fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, CodecError> {
-    Ok(wire::pack(&rmp_serde::to_vec_named(value)?)?)
-}
-
-fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, CodecError> {
-    Ok(rmp_serde::from_slice(&wire::unpack(bytes)?)?)
-}
+use wire::{decode, encode};
 
 /// The size a transport's frame limit applies to: the decoded body a frame
 /// declares, or the received length for bytes that are not a frame.

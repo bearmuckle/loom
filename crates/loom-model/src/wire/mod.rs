@@ -1,5 +1,9 @@
 //! The binary frame format: MessagePack with named fields, in which repeated
-//! strings are written once.
+//! strings are written once. It lives in the neutral domain layer because the
+//! protocol sends it and the event journal stores it.
+//!
+//! Stored frames outlive the build that wrote them: a later format version must
+//! keep reading version 1.
 //!
 //! ```text
 //! byte 0     format version
@@ -17,6 +21,7 @@
 
 use std::{collections::HashMap, ops::RangeInclusive};
 
+use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
 mod compression;
@@ -284,6 +289,32 @@ pub fn unpack(frame: &[u8]) -> Result<Vec<u8>, FrameError> {
         return Err(FrameError::Length);
     }
     Ok(out)
+}
+
+#[derive(Debug, Error)]
+pub enum CodecError {
+    #[error("MessagePack encode error: {0}")]
+    Encode(#[from] rmp_serde::encode::Error),
+    #[error("MessagePack decode error: {0}")]
+    Decode(#[from] rmp_serde::decode::Error),
+    #[error("the frame body is not a known Loom message")]
+    Unrecognized,
+    #[error("wire frame error: {0}")]
+    Frame(#[from] FrameError),
+}
+
+/// Encodes one value as a frame.
+///
+/// The body is MessagePack with named maps: named rather than positional so a
+/// field added later decodes through `#[serde(default)]` instead of shifting
+/// every following field.
+pub fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, CodecError> {
+    Ok(pack(&rmp_serde::to_vec_named(value)?)?)
+}
+
+/// Decodes one frame.
+pub fn decode<T: DeserializeOwned>(frame: &[u8]) -> Result<T, CodecError> {
+    Ok(rmp_serde::from_slice(&unpack(frame)?)?)
 }
 
 #[cfg(test)]

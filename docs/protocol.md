@@ -38,7 +38,7 @@ text message closes the connection. Envelopes and events carry no
 | 6- | MessagePack with named fields and back-references |
 
 - The dictionary starts as the published table in
-  `crates/loom-protocol/src/wire/table.rs`. Each literal string or binary value
+  `crates/loom-model/src/wire/table.rs`. Each literal string or binary value
   of 2-64 bytes is appended to it, up to 4096 entries. A repeat is the byte
   `0xc1` followed by the entry index as LEB128. The table is part of format
   version 1; changing it needs a new version.

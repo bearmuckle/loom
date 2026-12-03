@@ -1222,14 +1222,7 @@ fn delete_workspace_feed_rows_for_sessions(
             })?;
         for (sequence, payload_codec, payload) in batch {
             cursor = sequence;
-            let decoded = decode_feed_payload(payload_codec, payload)?;
-            let event: WorkspaceFeedEvent = serde_json::from_slice(&decoded).map_err(|error| {
-                LoomError::new(
-                    ErrorCode::MalformedPayload,
-                    format!("persisted workspace event is malformed: {error}"),
-                    false,
-                )
-            })?;
+            let event: WorkspaceFeedEvent = decode_feed_payload(payload_codec, payload)?;
             if let WorkspaceFeedEvent::Session(envelope) = event
                 && session_ids.contains(&envelope.session_id)
             {

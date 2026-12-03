@@ -5,6 +5,7 @@ mod decision;
 mod events;
 mod provider;
 mod tool;
+pub mod wire;
 
 pub use activity::{
     AgentActivityData, AgentActivityKind, AgentActivityRecord, AgentActivityStatus,

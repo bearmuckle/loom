@@ -1465,3 +1465,65 @@ fn in_memory_backend_shares_the_sqlite_code_path() {
     let loaded = store.load_sessions().unwrap();
     assert!(loaded.is_none_or(|state| state.sessions.is_empty()));
 }
+
+#[test]
+fn migrates_a_v25_database_to_accept_binary_feed_entries_and_keeps_old_rows() {
+    let path = std::env::temp_dir().join(format!(
+        "loom-persistence-migrate-v25-{}.db",
+        Uuid::new_v4()
+    ));
+    {
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE feed_events (
+                     sequence INTEGER PRIMARY KEY CHECK(sequence > 0),
+                     session_id BLOB NOT NULL CHECK(length(session_id) = 16),
+                     workspace_id BLOB NOT NULL CHECK(length(workspace_id) = 16),
+                     payload_codec INTEGER NOT NULL CHECK(payload_codec IN (0, 1)),
+                     payload BLOB NOT NULL
+                 ) STRICT;
+                 CREATE TABLE workspace_feed_events (
+                     sequence INTEGER PRIMARY KEY CHECK(sequence > 0),
+                     workspace_id BLOB NOT NULL CHECK(length(workspace_id) = 16),
+                     payload_codec INTEGER NOT NULL CHECK(payload_codec IN (0, 1)),
+                     payload BLOB NOT NULL
+                 ) STRICT;
+                 INSERT INTO feed_events VALUES
+                     (1, zeroblob(16), zeroblob(16), 0, x'7b7d');
+                 INSERT INTO workspace_feed_events VALUES (2, zeroblob(16), 0, x'7b7d');
+                 PRAGMA user_version = 25;",
+            )
+            .unwrap();
+    }
+
+    let store = FilePersistence::open(&path).unwrap();
+    store.load_sessions().unwrap();
+    drop(store);
+
+    let connection = Connection::open(&path).unwrap();
+    for table in ["feed_events", "workspace_feed_events"] {
+        let kept: (i64, Vec<u8>) = connection
+            .query_row(
+                &format!("SELECT payload_codec, payload FROM {table}"),
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, (0, b"{}".to_vec()));
+        connection
+            .execute(&format!("UPDATE {table} SET payload_codec=2"), [])
+            .unwrap();
+    }
+    let indexed: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE name='feed_events_by_session_sequence')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(indexed);
+    drop(connection);
+    fs::remove_file(path).unwrap();
+}

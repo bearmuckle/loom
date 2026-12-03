@@ -1236,3 +1236,51 @@ fn incremental_feed_rows_resolve_each_session_workspace_and_reject_unknown_sessi
     drop(connection);
     fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn stored_entries_are_binary_and_earlier_json_rows_still_read() {
+    use std::io::Write;
+
+    use loom_model::{WorkspaceEvent, WorkspaceFeedEvent};
+
+    let event = ServerEventEnvelope {
+        sequence: EventSequence::new(3),
+        session_id: AgentSessionId::new(),
+        event: loom_model::ServerEvent::AgentSessionArchived {
+            session_id: AgentSessionId::new(),
+        },
+    };
+    let frame = encode_feed_payload("entry", &event).unwrap();
+    let json = serde_json::to_vec(&event).unwrap();
+    assert!(frame.len() < json.len());
+    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    zlib.write_all(&json).unwrap();
+    for (codec, payload) in [(0, json), (1, zlib.finish().unwrap()), (2, frame.clone())] {
+        let read: ServerEventEnvelope = decode_feed_payload(codec, payload.clone()).unwrap();
+        assert_eq!(read, event);
+        let mixed: WorkspaceFeedEvent = decode_feed_payload(codec, payload).unwrap();
+        assert_eq!(mixed, WorkspaceFeedEvent::Session(event.clone()));
+    }
+    let renamed = WorkspaceEventEnvelope {
+        sequence: EventSequence::new(4),
+        workspace_id: WorkspaceId::new(),
+        event: WorkspaceEvent::Renamed {
+            name: "renamed".to_owned(),
+        },
+    };
+    let read: WorkspaceFeedEvent =
+        decode_feed_payload(2, encode_feed_payload("entry", &renamed).unwrap()).unwrap();
+    assert_eq!(read, WorkspaceFeedEvent::Workspace(renamed));
+
+    let refused = |codec, payload| {
+        decode_feed_payload::<ServerEventEnvelope>(codec, payload)
+            .unwrap_err()
+            .code
+    };
+    assert_eq!(refused(9, frame.clone()), ErrorCode::MalformedPayload);
+    assert_eq!(refused(2, frame[..4].to_vec()), ErrorCode::MalformedPayload);
+    assert_eq!(refused(1, b"junk".to_vec()), ErrorCode::MalformedPayload);
+    let mut oversized = frame;
+    oversized[2..6].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert_eq!(refused(2, oversized), ErrorCode::MalformedPayload);
+}

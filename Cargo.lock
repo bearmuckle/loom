@@ -4769,9 +4769,13 @@ name = "loom-model"
 version = "0.1.0"
 dependencies = [
  "loom-core",
+ "rmp-serde",
+ "ruzstd",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "tiktoken-rs",
+ "zstd",
 ]
 
 [[package]]
@@ -4809,12 +4813,9 @@ dependencies = [
  "loom-model",
  "postcard",
  "rmp-serde",
- "ruzstd",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
  "uuid",
- "zstd",
 ]
 
 [[package]]

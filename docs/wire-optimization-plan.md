@@ -1,6 +1,6 @@
 # Wire optimization plan
 
-Status: phases 0-4 are implemented (protocol 12.0). Phase 5 is not started.
+Status: phases 0-5 are implemented (protocol 12.0, schema 26).
 Measurements below come from one worker's persisted event journal, exported
 locally and not checked in. They are a corpus, not a benchmark; the benchmark is
 `cargo bench -p loom-protocol --bench wire_codecs`, which replays the export
@@ -86,12 +86,14 @@ smaller than JSON, and encode plus decode takes about 1.5x the JSON time,
 spent only on large frames. Levels -1 and -5 gave up size without a clear CPU
 gain.
 
-### Phase 5 - stored journal codec (not started)
+### Phase 5 - stored journal codec
 
-`feed_events.payload_codec` distinguishes raw from zlib JSON. A binary payload
-would be a new value with a schema migration. It waits for the wire codec to
-have run in production, so the stored form inherits a proven codec. Stored
-frames must stay readable across later wire format versions.
+New journal entries are stored as binary frames, `feed_events.payload_codec` 2
+and the same in `workspace_feed_events`. Schema version 26 widens the column
+check by rebuilding both tables; earlier JSON rows (codecs 0 and 1) are kept and
+read as they are. Stored frames outlive a release, so any later wire format
+version must keep reading version 1. A release before schema 26 cannot open a
+migrated database. Land this only after the wire codec has run in production.
 
 ## Compatibility
 
@@ -116,7 +118,8 @@ No phase maintains a reader for the previous wire shape.
 
 ## References
 
-- `crates/loom-protocol/src/lib.rs` and `src/wire/`: frame and envelope codecs.
+- `crates/loom-model/src/wire/`: the frame format; `crates/loom-protocol/src/lib.rs`:
+  envelope codecs.
 - `crates/loom-model/src/events.rs`: event shapes and the Phase 0 merge.
 - `crates/loom-server/src/activity_detail.rs`: activity-detail projection and
   the Phase 0 inspection trim.

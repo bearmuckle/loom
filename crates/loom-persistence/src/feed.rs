@@ -83,44 +83,7 @@ impl FilePersistence {
             let (sequence, session_id, payload_codec, payload) = row.map_err(|error| {
                 persistence_error(format!("could not read event feed: {error}"), true)
             })?;
-            let payload = match payload_codec {
-                0 => payload,
-                1 => {
-                    let mut decoded = Vec::new();
-                    ZlibDecoder::new(payload.as_slice())
-                        .take(MAX_FEED_EVENT_BYTES as u64 + 1)
-                        .read_to_end(&mut decoded)
-                        .map_err(|error| {
-                            LoomError::new(
-                                ErrorCode::MalformedPayload,
-                                format!("persisted event feed entry is malformed: {error}"),
-                                false,
-                            )
-                        })?;
-                    decoded
-                }
-                _ => {
-                    return Err(LoomError::new(
-                        ErrorCode::MalformedPayload,
-                        "persisted event feed entry uses an unsupported codec",
-                        false,
-                    ));
-                }
-            };
-            if payload.len() > MAX_FEED_EVENT_BYTES {
-                return Err(LoomError::new(
-                    ErrorCode::MalformedPayload,
-                    "persisted event feed entry exceeds the maximum supported size",
-                    false,
-                ));
-            }
-            let event: ServerEventEnvelope = serde_json::from_slice(&payload).map_err(|error| {
-                LoomError::new(
-                    ErrorCode::MalformedPayload,
-                    format!("persisted event feed entry is malformed: {error}"),
-                    false,
-                )
-            })?;
+            let event: ServerEventEnvelope = decode_feed_payload(payload_codec, payload)?;
             if sequence < 0
                 || event.sequence.value() != sequence as u64
                 || event.session_id.as_uuid().as_bytes().as_slice() != session_id.as_slice()
@@ -406,15 +369,7 @@ impl FilePersistence {
                     true,
                 )
             })?;
-            let payload = decode_feed_payload(codec, payload)?;
-            let event: WorkspaceEventEnvelope =
-                serde_json::from_slice(&payload).map_err(|error| {
-                    LoomError::new(
-                        ErrorCode::MalformedPayload,
-                        format!("persisted workspace event is malformed: {error}"),
-                        false,
-                    )
-                })?;
+            let event: WorkspaceEventEnvelope = decode_feed_payload(codec, payload)?;
             if sequence <= 0
                 || event.sequence.value() != sequence as u64
                 || event.workspace_id != workspace_id
@@ -691,34 +646,8 @@ pub(crate) fn save_feed_rows_with_limits_and_pruning(
                 workspace_id
             }
         };
-        let raw_payload = serde_json::to_vec(event).map_err(|error| {
-            persistence_error(format!("could not encode event feed entry: {error}"), false)
-        })?;
-        if raw_payload.len() > MAX_FEED_EVENT_BYTES {
-            return Err(LoomError::new(
-                ErrorCode::Persistence,
-                "event feed entry exceeds the maximum supported size",
-                false,
-            ));
-        }
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
-        encoder.write_all(&raw_payload).map_err(|error| {
-            persistence_error(
-                format!("could not compress event feed entry: {error}"),
-                false,
-            )
-        })?;
-        let compressed = encoder.finish().map_err(|error| {
-            persistence_error(
-                format!("could not compress event feed entry: {error}"),
-                false,
-            )
-        })?;
-        let (payload_codec, payload) = if compressed.len() < raw_payload.len() {
-            (1_i64, compressed)
-        } else {
-            (0_i64, raw_payload)
-        };
+        let payload = encode_feed_payload("event feed entry", event)?;
+        let payload_codec = FEED_CODEC_FRAME;
         transaction
             .execute(
                 "INSERT INTO feed_events(sequence, session_id, workspace_id, payload_codec, payload)
@@ -799,37 +728,8 @@ pub(crate) fn save_feed_rows_with_limits_and_pruning(
                 false,
             ));
         }
-        let raw_payload = serde_json::to_vec(event).map_err(|error| {
-            persistence_error(
-                format!("could not encode workspace feed entry: {error}"),
-                false,
-            )
-        })?;
-        if raw_payload.len() > MAX_FEED_EVENT_BYTES {
-            return Err(LoomError::new(
-                ErrorCode::Persistence,
-                "workspace event exceeds the maximum supported size",
-                false,
-            ));
-        }
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
-        encoder.write_all(&raw_payload).map_err(|error| {
-            persistence_error(
-                format!("could not compress workspace event: {error}"),
-                false,
-            )
-        })?;
-        let compressed = encoder.finish().map_err(|error| {
-            persistence_error(
-                format!("could not compress workspace event: {error}"),
-                false,
-            )
-        })?;
-        let (codec, payload) = if compressed.len() < raw_payload.len() {
-            (1_i64, compressed)
-        } else {
-            (0_i64, raw_payload)
-        };
+        let payload = encode_feed_payload("workspace feed entry", event)?;
+        let codec = FEED_CODEC_FRAME;
         transaction
             .execute(
                 "INSERT INTO workspace_feed_events(sequence, workspace_id, payload_codec, payload)
@@ -1039,45 +939,9 @@ pub(crate) fn decode_feed_event(
     payload_codec: i64,
     payload: Vec<u8>,
 ) -> Result<ServerEventEnvelope> {
-    let payload = match payload_codec {
-        0 => payload,
-        1 => {
-            let mut decoded = Vec::new();
-            ZlibDecoder::new(payload.as_slice())
-                .take(MAX_FEED_EVENT_BYTES as u64 + 1)
-                .read_to_end(&mut decoded)
-                .map_err(|error| {
-                    LoomError::new(
-                        ErrorCode::MalformedPayload,
-                        format!("persisted event feed entry is malformed: {error}"),
-                        false,
-                    )
-                })?;
-            decoded
-        }
-        _ => {
-            return Err(LoomError::new(
-                ErrorCode::MalformedPayload,
-                "persisted event feed entry uses an unsupported codec",
-                false,
-            ));
-        }
-    };
-    if sequence <= 0 || payload.len() > MAX_FEED_EVENT_BYTES {
-        return Err(LoomError::new(
-            ErrorCode::MalformedPayload,
-            "persisted event feed entry exceeds its supported size or sequence range",
-            false,
-        ));
-    }
-    let event: ServerEventEnvelope = serde_json::from_slice(&payload).map_err(|error| {
-        LoomError::new(
-            ErrorCode::MalformedPayload,
-            format!("persisted event feed entry is malformed: {error}"),
-            false,
-        )
-    })?;
-    if event.sequence.value() != sequence as u64
+    let event: ServerEventEnvelope = decode_feed_payload(payload_codec, payload)?;
+    if sequence <= 0
+        || event.sequence.value() != sequence as u64
         || event.session_id.as_uuid().as_bytes().as_slice() != session_id.as_slice()
     {
         return Err(LoomError::new(
@@ -1089,39 +953,62 @@ pub(crate) fn decode_feed_event(
     Ok(event)
 }
 
-pub(crate) fn decode_feed_payload(payload_codec: i64, payload: Vec<u8>) -> Result<Vec<u8>> {
-    let decoded = match payload_codec {
-        0 => payload,
-        1 => {
+/// Stored payload codecs. Rows written by earlier builds are JSON, raw or zlib
+/// compressed; new rows are binary frames.
+const FEED_CODEC_JSON: i64 = 0;
+const FEED_CODEC_ZLIB_JSON: i64 = 1;
+pub(crate) const FEED_CODEC_FRAME: i64 = 2;
+
+/// Encodes a feed entry as it is stored.
+pub(crate) fn encode_feed_payload<T: Serialize>(what: &str, entry: &T) -> Result<Vec<u8>> {
+    let frame = wire::encode(entry)
+        .map_err(|error| persistence_error(format!("could not encode {what}: {error}"), false))?;
+    if wire::declared_body_len(&frame).is_none_or(|length| length > MAX_FEED_EVENT_BYTES) {
+        return Err(LoomError::new(
+            ErrorCode::Persistence,
+            format!("{what} exceeds the maximum supported size"),
+            false,
+        ));
+    }
+    Ok(frame)
+}
+
+/// Decodes a stored feed entry, never expanding it past the entry limit.
+pub(crate) fn decode_feed_payload<T: DeserializeOwned>(
+    payload_codec: i64,
+    payload: Vec<u8>,
+) -> Result<T> {
+    let malformed = |detail: String| {
+        LoomError::new(
+            ErrorCode::MalformedPayload,
+            format!("persisted event feed entry is malformed: {detail}"),
+            false,
+        )
+    };
+    let oversized = || malformed("it exceeds the maximum supported size".to_owned());
+    let json = match payload_codec {
+        FEED_CODEC_JSON => payload,
+        FEED_CODEC_ZLIB_JSON => {
             let mut decoded = Vec::new();
             ZlibDecoder::new(payload.as_slice())
                 .take(MAX_FEED_EVENT_BYTES as u64 + 1)
                 .read_to_end(&mut decoded)
-                .map_err(|error| {
-                    LoomError::new(
-                        ErrorCode::MalformedPayload,
-                        format!("persisted event feed entry is malformed: {error}"),
-                        false,
-                    )
-                })?;
+                .map_err(|error| malformed(error.to_string()))?;
             decoded
         }
-        _ => {
-            return Err(LoomError::new(
-                ErrorCode::MalformedPayload,
-                "persisted event feed entry uses an unsupported codec",
-                false,
-            ));
+        FEED_CODEC_FRAME => {
+            if wire::declared_body_len(&payload).is_some_and(|length| length > MAX_FEED_EVENT_BYTES)
+            {
+                return Err(oversized());
+            }
+            return wire::decode(&payload).map_err(|error| malformed(error.to_string()));
         }
+        _ => return Err(malformed("it uses an unsupported codec".to_owned())),
     };
-    if decoded.len() > MAX_FEED_EVENT_BYTES {
-        return Err(LoomError::new(
-            ErrorCode::MalformedPayload,
-            "persisted event feed entry exceeds the maximum supported size",
-            false,
-        ));
+    if json.len() > MAX_FEED_EVENT_BYTES {
+        return Err(oversized());
     }
-    Ok(decoded)
+    serde_json::from_slice(&json).map_err(|error| malformed(error.to_string()))
 }
 
 #[cfg(test)]
@@ -1165,14 +1052,7 @@ pub(crate) fn load_all_workspace_events(
         let (sequence, workspace_id, codec, payload) = row.map_err(|error| {
             persistence_error(format!("could not read workspace event: {error}"), true)
         })?;
-        let payload = decode_feed_payload(codec, payload)?;
-        let event: WorkspaceEventEnvelope = serde_json::from_slice(&payload).map_err(|error| {
-            LoomError::new(
-                ErrorCode::MalformedPayload,
-                format!("persisted workspace event is malformed: {error}"),
-                false,
-            )
-        })?;
+        let event: WorkspaceEventEnvelope = decode_feed_payload(codec, payload)?;
         if sequence <= 0
             || event.sequence.value() != sequence as u64
             || event.workspace_id.as_uuid().as_bytes().as_slice() != workspace_id.as_slice()

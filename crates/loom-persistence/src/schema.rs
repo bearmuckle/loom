@@ -618,7 +618,7 @@ CREATE TABLE IF NOT EXISTS feed_events (
     sequence INTEGER PRIMARY KEY CHECK(sequence > 0),
     session_id BLOB NOT NULL CHECK(length(session_id) = 16),
     workspace_id BLOB NOT NULL CHECK(length(workspace_id) = 16),
-    payload_codec INTEGER NOT NULL CHECK(payload_codec IN (0, 1)),
+    payload_codec INTEGER NOT NULL CHECK(payload_codec IN (0, 1, 2)),
     payload BLOB NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS feed_events_by_session_sequence
@@ -628,7 +628,7 @@ CREATE INDEX IF NOT EXISTS feed_events_by_workspace_sequence
 CREATE TABLE IF NOT EXISTS workspace_feed_events (
     sequence INTEGER PRIMARY KEY CHECK(sequence > 0),
     workspace_id BLOB NOT NULL CHECK(length(workspace_id) = 16),
-    payload_codec INTEGER NOT NULL CHECK(payload_codec IN (0, 1)),
+    payload_codec INTEGER NOT NULL CHECK(payload_codec IN (0, 1, 2)),
     payload BLOB NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS workspace_feed_events_by_workspace_sequence
@@ -1567,6 +1567,52 @@ fn migrate_schema_transaction(connection: &Connection, from_version: u32) -> Res
                         })?;
                 }
                 version = 25;
+            }
+            // v26 stores new journal entries as binary frames, a third payload
+            // codec. SQLite cannot widen a CHECK in place, so both feed tables
+            // are rebuilt; existing rows keep their bytes and codec, and the
+            // baseline batches below restore the indexes.
+            25 => {
+                for (table, columns) in [
+                    (
+                        "feed_events",
+                        "session_id BLOB NOT NULL CHECK(length(session_id) = 16),
+                         workspace_id BLOB NOT NULL CHECK(length(workspace_id) = 16),",
+                    ),
+                    (
+                        "workspace_feed_events",
+                        "workspace_id BLOB NOT NULL CHECK(length(workspace_id) = 16),",
+                    ),
+                ] {
+                    if !migration_table_exists(&transaction, table)? {
+                        continue;
+                    }
+                    let names = if table == "feed_events" {
+                        "sequence, session_id, workspace_id, payload_codec, payload"
+                    } else {
+                        "sequence, workspace_id, payload_codec, payload"
+                    };
+                    transaction
+                        .execute_batch(&format!(
+                            "CREATE TABLE {table}_v26 (
+                                 sequence INTEGER PRIMARY KEY CHECK(sequence > 0),
+                                 {columns}
+                                 payload_codec INTEGER NOT NULL
+                                     CHECK(payload_codec IN (0, 1, 2)),
+                                 payload BLOB NOT NULL
+                             ) STRICT;
+                             INSERT INTO {table}_v26({names}) SELECT {names} FROM {table};
+                             DROP TABLE {table};
+                             ALTER TABLE {table}_v26 RENAME TO {table};"
+                        ))
+                        .map_err(|error| {
+                            persistence_error(
+                                format!("could not migrate persistence schema to v26: {error}"),
+                                true,
+                            )
+                        })?;
+                }
+                version = 26;
             }
             other => return Err(unsupported_database_error(other)),
         }
