@@ -894,6 +894,7 @@ fn m5_session_run_review_and_evidence_contracts_round_trip() {
         loom_core::RequestId::new(),
         ServerResponse::Run(RunResponse::AgentRunSnapshot(Box::new(
             loom_protocol::AgentRunSnapshotProjection {
+                older_activities_before: None,
                 run,
                 plan: vec![AgentPlanStep {
                     id: "validate".to_owned(),

@@ -402,6 +402,14 @@ impl LoomView {
         cx: &mut Context<Self>,
     ) {
         self.expanded_tools.insert(tool_id, expanded);
+        if expanded
+            && matches!(
+                self.tool_details.get(&tool_id),
+                Some(ToolDetail::Unavailable)
+            )
+        {
+            self.tool_details.remove(&tool_id);
+        }
         cx.notify();
     }
 

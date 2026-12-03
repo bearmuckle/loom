@@ -34,6 +34,47 @@ impl InProcessConnection {
                     has_older,
                 }))
             }
+            ClientRequest::Run(RunRequest::GetAgentRunActivityPage {
+                run_id,
+                before_timeline_ordinal,
+                limit,
+                activity_detail,
+            }) => {
+                if !(1..=MAX_AGENT_RUN_ACTIVITY_PAGE_SIZE).contains(&limit) {
+                    return Err(LoomError::invalid_request(format!(
+                        "activity page size must be between 1 and {MAX_AGENT_RUN_ACTIVITY_PAGE_SIZE}"
+                    )));
+                }
+                let projection = self.run_snapshot_projection(run_id)?;
+                let (mut activities, older_before) = newest_activities(
+                    projection.activities,
+                    Some(before_timeline_ordinal),
+                    limit as usize,
+                );
+                project_activities(&mut activities, activity_detail);
+                Ok(ServerResponse::Run(RunResponse::AgentRunActivityPage {
+                    run_id,
+                    activities,
+                    older_before,
+                }))
+            }
+            ClientRequest::Run(RunRequest::GetAgentRunToolActivity {
+                run_id,
+                tool_call_id,
+            }) => {
+                let activity = self
+                    .run_snapshot_projection(run_id)?
+                    .activities
+                    .into_iter()
+                    .rev()
+                    .find(|activity| activity_tool_call(activity) == Some(tool_call_id))
+                    .map(Box::new);
+                Ok(ServerResponse::Run(RunResponse::AgentRunToolActivity {
+                    run_id,
+                    tool_call_id,
+                    activity,
+                }))
+            }
             ClientRequest::Run(RunRequest::GetAgentRunMessageContentRange {
                 run_id,
                 message_ordinal,

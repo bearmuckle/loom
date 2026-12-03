@@ -205,6 +205,9 @@ impl LoomView {
         self.transcript_loading = false;
         self.transcript_prepend_count = 0;
         self.activity_records.clear();
+        self.tool_details.clear();
+        self.older_activities_before = None;
+        self.pending_page_activities.clear();
         // A plan belongs to one run, so a new run starts without one.
         self.plan = None;
         self.plan_collapsed = false;
@@ -622,6 +625,41 @@ impl LoomView {
                         result
                     }
                 };
+                // The activities a page reaches back to are read first, so the
+                // page and its tool rows are placed together.
+                if let Ok((messages, _, has_older)) = &result {
+                    let oldest = messages.iter().map(|(_, position, _)| *position).min();
+                    while let Some(before) = view
+                        .update(cx, |view, _| {
+                            (view.active_run_id == Some(run_id)
+                                && view.transcript_generation == transcript_generation)
+                                .then(|| view.missing_activities(oldest, *has_older))
+                                .flatten()
+                        })
+                        .ok()
+                        .flatten()
+                    {
+                        match load_activity_page(backend.clone(), run_id, before, activity_detail)
+                            .await
+                        {
+                            Ok(page) => {
+                                view.update(cx, |view, _| {
+                                    if view.transcript_generation == transcript_generation {
+                                        view.apply_activity_page(page);
+                                    }
+                                })
+                                .ok();
+                            }
+                            Err(error) => {
+                                log::debug!(
+                                    "[loom-ui] could not read older activities: {}",
+                                    error.message
+                                );
+                                break;
+                            }
+                        }
+                    }
+                }
                 let next = view.update(cx, |view, cx| {
                     if view.active_run_id != Some(run_id)
                         || view.transcript_generation != transcript_generation
@@ -739,7 +777,10 @@ impl LoomView {
             // Older pages only add content ahead of what is loaded. Build just
             // those rows and prepend them so turns streamed since the request
             // (which are not in the page) are not discarded.
-            let mut ordered_items = timeline_items_from_messages(messages, Vec::new());
+            let mut ordered_items = timeline_items_from_messages(
+                messages,
+                std::mem::take(&mut self.pending_page_activities),
+            );
             // The oldest page carries the run's original user message, whose
             // text is the run's task, and the task row is already pinned above
             // the transcript. Adding it again would show the question twice.
@@ -757,6 +798,8 @@ impl LoomView {
                 .transcript_prepend_count
                 .saturating_add(self.timeline.len().saturating_sub(before_len));
         }
+        // The newest page rebuilds from every loaded activity.
+        self.pending_page_activities.clear();
         self.transcript_before_ordinal = next_before;
         self.transcript_has_older = has_older;
         self.ensure_session_task_message(self.active_session.id);

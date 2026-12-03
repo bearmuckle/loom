@@ -320,6 +320,10 @@ pub struct AgentRunSnapshotProjection {
     pub usage: UsageSnapshot,
     #[serde(default)]
     pub activities: Vec<AgentActivityRecord>,
+    /// Set when `activities` holds only the newest page: the timeline position
+    /// `GetAgentRunActivityPage` continues from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older_activities_before: Option<u64>,
     /// Run-wide positions aligned with `messages`.
     #[serde(default)]
     pub message_timeline_ordinals: Vec<u64>,
@@ -363,6 +367,9 @@ pub struct AgentSessionInitialState {
     pub projection: AgentSessionSnapshotProjection,
     pub cursor: EventSequence,
 }
+
+/// The most activities an initial session state or one activity page carries.
+pub const MAX_AGENT_RUN_ACTIVITY_PAGE_SIZE: u32 = 64;
 
 fn default_auto_approve_actions() -> bool {
     true
@@ -570,6 +577,8 @@ impl ClientRequest {
             | Self::Run(RunRequest::GetAgentRunSnapshot { .. }) => Some(Capability::ReadAgentRun),
             Self::Run(RunRequest::GetAgentRunMessagePage { .. })
             | Self::Run(RunRequest::GetAgentRunTranscriptPage { .. })
+            | Self::Run(RunRequest::GetAgentRunActivityPage { .. })
+            | Self::Run(RunRequest::GetAgentRunToolActivity { .. })
             | Self::Run(RunRequest::GetAgentRunMessageContentRange { .. }) => {
                 Some(Capability::ReadAgentRunMessages)
             }
@@ -738,6 +747,8 @@ impl ClientRequest {
             | Self::Run(RunRequest::GetAgentRun { .. })
             | Self::Run(RunRequest::GetAgentRunMessagePage { .. })
             | Self::Run(RunRequest::GetAgentRunTranscriptPage { .. })
+            | Self::Run(RunRequest::GetAgentRunActivityPage { .. })
+            | Self::Run(RunRequest::GetAgentRunToolActivity { .. })
             | Self::Run(RunRequest::GetAgentRunMessageContentRange { .. })
             | Self::Run(RunRequest::GetAgentRunSnapshot { .. })
             | Self::Run(RunRequest::GetRunCheckpoint { .. })
@@ -946,6 +957,8 @@ impl ClientRequest {
             | Self::Run(RunRequest::SetAgentRunModel { run_id, .. })
             | Self::Run(RunRequest::GetAgentRunMessagePage { run_id, .. })
             | Self::Run(RunRequest::GetAgentRunTranscriptPage { run_id, .. })
+            | Self::Run(RunRequest::GetAgentRunActivityPage { run_id, .. })
+            | Self::Run(RunRequest::GetAgentRunToolActivity { run_id, .. })
             | Self::Run(RunRequest::GetAgentRunMessageContentRange { run_id, .. })
             | Self::Run(RunRequest::GetAgentRunSnapshot { run_id, .. })
             | Self::Run(RunRequest::GetRunCheckpoint { run_id })

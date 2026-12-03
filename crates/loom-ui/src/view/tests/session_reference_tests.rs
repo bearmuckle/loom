@@ -211,6 +211,7 @@ fn durable_projection(
 ) -> loom_protocol::AgentRunSnapshotProjection {
     let ordinals = (0..messages.len() as u64).collect::<Vec<_>>();
     loom_protocol::AgentRunSnapshotProjection {
+        older_activities_before: None,
         run: loom_protocol::AgentRunSnapshot {
             id: RunId::new(),
             attempt_id: loom_core::RunAttemptId::new(),

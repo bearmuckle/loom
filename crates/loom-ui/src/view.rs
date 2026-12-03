@@ -412,6 +412,7 @@ async fn browser_delay(duration: Duration) -> Result<(), LoomError> {
 }
 
 type TranscriptMessage = (u64, u64, ModelMessage);
+use tool_detail::{ToolDetail, load_activity_page};
 use transcript_cache::{PageKey, TranscriptPageCache, newest_page_revision};
 
 type TranscriptPage = (Vec<TranscriptMessage>, Option<u64>, bool);
@@ -746,6 +747,14 @@ pub(crate) struct LoomView {
     /// over a block that opens automatically because its tool is running or
     /// blocked on the user, so the disclosure the user closed stays closed.
     pub(crate) expanded_tools: BTreeMap<ToolCallId, bool>,
+    /// Whole records of opened tool calls, which reduced detail levels only
+    /// preview.
+    pub(crate) tool_details: BTreeMap<ToolCallId, ToolDetail>,
+    /// The timeline position older activities of the active run continue from,
+    /// while the worker still holds some.
+    pub(crate) older_activities_before: Option<u64>,
+    /// Older activities waiting for the transcript page that places them.
+    pub(crate) pending_page_activities: Vec<AgentActivityRecord>,
     pub(crate) expanded_tool_groups: BTreeMap<u64, bool>,
     pub(crate) expanded_tool_usage: BTreeMap<u64, bool>,
     pub(crate) expanded_reasoning: BTreeMap<u64, bool>,
@@ -2292,6 +2301,9 @@ impl LoomView {
             plan_collapsed: false,
             activity_records: BTreeMap::new(),
             expanded_tools: BTreeMap::new(),
+            tool_details: BTreeMap::new(),
+            older_activities_before: None,
+            pending_page_activities: Vec::new(),
             expanded_tool_groups: BTreeMap::new(),
             expanded_tool_usage: BTreeMap::new(),
             expanded_reasoning: BTreeMap::new(),
@@ -2496,6 +2508,7 @@ mod sub_project;
 mod surfaces;
 mod timeline;
 mod timeline_scroller;
+mod tool_detail;
 mod transcript_cache;
 mod workers;
 

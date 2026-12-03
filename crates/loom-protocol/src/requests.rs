@@ -6,13 +6,16 @@ use super::*;
 /// same records at every level and only empties the content the level does
 /// not render. `Replies` carries the agent's replies plus a blocking approval
 /// or input prompt, with no reasoning and no tool content; `Activity` carries
-/// replies and tool activity without provider reasoning; `Full` carries
-/// everything.
+/// replies and tool activity without provider reasoning, with tool arguments
+/// and results bounded to a preview; `Reasoning` adds provider reasoning to
+/// that; `Full` carries everything. The whole content of one call is read with
+/// `GetAgentRunToolActivity`.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActivityDetail {
     Replies,
     Activity,
+    Reasoning,
     #[default]
     Full,
 }
@@ -384,6 +387,23 @@ pub enum RunRequest {
         /// Content projection for this read; an omitted field means `full`.
         #[serde(default)]
         activity_detail: ActivityDetail,
+    },
+
+    /// Activities of a run older than a timeline position, newest page first.
+    /// Continues the page an initial state read starts.
+    GetAgentRunActivityPage {
+        run_id: RunId,
+        before_timeline_ordinal: u64,
+        limit: u32,
+        /// Content projection for this read; an omitted field means `full`.
+        #[serde(default)]
+        activity_detail: ActivityDetail,
+    },
+
+    /// The whole record of one tool call, which reduced detail levels bound.
+    GetAgentRunToolActivity {
+        run_id: RunId,
+        tool_call_id: loom_core::ToolCallId,
     },
 
     GetAgentRunMessageContentRange {

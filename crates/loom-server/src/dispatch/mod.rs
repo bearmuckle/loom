@@ -255,6 +255,10 @@ impl InProcessConnection {
             ClientRequest::Run(RunRequest::GetAgentRunTranscriptPage { .. }) => {
                 self.run_query_dispatch(request, request_id)
             }
+            ClientRequest::Run(
+                RunRequest::GetAgentRunActivityPage { .. }
+                | RunRequest::GetAgentRunToolActivity { .. },
+            ) => self.run_query_dispatch(request, request_id),
             ClientRequest::Run(RunRequest::GetAgentRunMessageContentRange { .. }) => {
                 self.run_query_dispatch(request, request_id)
             }

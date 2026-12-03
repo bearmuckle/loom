@@ -597,6 +597,7 @@ fn run_projection_maps_messages_plan_and_completion_evidence(cx: &mut TestAppCon
     render_scenario(cx, |view| {
         view.sessions = vec![view.active_session.clone()];
         view.apply_run_projection(loom_protocol::AgentRunSnapshotProjection {
+            older_activities_before: None,
             run: loom_protocol::AgentRunSnapshot {
                 id: RunId::new(),
                 attempt_id: loom_core::RunAttemptId::new(),
@@ -655,6 +656,7 @@ fn run_projection_keeps_existing_timeline_and_suppresses_redundant_summary(
             "existing transcript",
         ))];
         view.apply_run_projection(loom_protocol::AgentRunSnapshotProjection {
+            older_activities_before: None,
             run: loom_protocol::AgentRunSnapshot {
                 id: RunId::new(),
                 attempt_id: loom_core::RunAttemptId::new(),
@@ -2994,6 +2996,7 @@ fn async_session_load_falls_back_to_run_projection_and_ignores_stale_responses(
                 approval_policy: None,
             };
             let projection = loom_protocol::AgentRunSnapshotProjection {
+older_activities_before: None,
                 run: run.clone(),
                 plan: vec![
                     loom_protocol::AgentPlanStep {

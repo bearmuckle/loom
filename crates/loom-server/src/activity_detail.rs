@@ -11,27 +11,79 @@
 //! emptying them would remove the question rather than the noise.
 
 use super::*;
+use loom_model::ToolResult;
 use loom_model::{AgentActivityData, AgentActivityStatus, MessageRole};
 
-/// Empties `message` content the requested level does not render.
-pub(crate) fn project_message(message: &mut ModelMessage, detail: ActivityDetail) {
-    if detail == ActivityDetail::Full {
-        return;
+/// The most bytes of one argument string or successful result a reduced level
+/// carries: enough for the collapsed line that names a call.
+const TOOL_PREVIEW_BYTES: usize = 256;
+/// A failed call's result is longer, because its collapsed line quotes it.
+const TOOL_FAILURE_PREVIEW_BYTES: usize = 2 * 1024;
+
+/// Cuts `text` to `limit` bytes on a character boundary and reports whether it
+/// did.
+fn bound_text(text: &mut String, limit: usize) -> bool {
+    if text.len() <= limit {
+        return false;
     }
-    // Provider reasoning is never rendered below `Full`, whatever the role.
-    message.reasoning_content = None;
-    if detail != ActivityDetail::Replies {
-        return;
+    let mut end = limit;
+    while !text.is_char_boundary(end) {
+        end -= 1;
     }
-    // A tool result is tool content: the reply is the assistant turn, not the
-    // result of the call it asked for.
-    if message.role == MessageRole::Tool {
-        message.content.clear();
+    text.truncate(end);
+    true
+}
+
+/// Bounds every string inside a call's arguments, keeping their shape.
+fn bound_arguments(arguments: &mut Value) {
+    match arguments {
+        Value::String(text) => {
+            bound_text(text, TOOL_PREVIEW_BYTES);
+        }
+        Value::Array(items) => items.iter_mut().for_each(bound_arguments),
+        Value::Object(fields) => fields.values_mut().for_each(bound_arguments),
+        _ => {}
     }
-    // Call ids and names stay, so a client can still pair a call with its
-    // lifecycle events and policy decisions.
-    for call in &mut message.tool_calls {
-        call.arguments = Value::Null;
+}
+
+fn bound_result(result: &mut ToolResult) {
+    let limit = if result.success {
+        TOOL_PREVIEW_BYTES
+    } else {
+        TOOL_FAILURE_PREVIEW_BYTES
+    };
+    bound_text(&mut result.output, limit);
+}
+
+/// Reduces `message` to what the requested level renders, and reports whether
+/// its content was cut to a preview.
+pub(crate) fn project_message(message: &mut ModelMessage, detail: ActivityDetail) -> bool {
+    match detail {
+        ActivityDetail::Full => false,
+        ActivityDetail::Activity | ActivityDetail::Reasoning => {
+            if detail == ActivityDetail::Activity {
+                message.reasoning_content = None;
+            }
+            for call in &mut message.tool_calls {
+                bound_arguments(&mut call.arguments);
+            }
+            message.role == MessageRole::Tool
+                && bound_text(&mut message.content, TOOL_PREVIEW_BYTES)
+        }
+        ActivityDetail::Replies => {
+            message.reasoning_content = None;
+            // A tool result is tool content: the reply is the assistant turn,
+            // not the result of the call it asked for.
+            if message.role == MessageRole::Tool {
+                message.content.clear();
+            }
+            // Call ids and names stay, so a client can still pair a call with
+            // its lifecycle events and policy decisions.
+            for call in &mut message.tool_calls {
+                call.arguments = Value::Null;
+            }
+            false
+        }
     }
 }
 
@@ -42,33 +94,46 @@ pub(crate) fn project_messages(messages: &mut [ModelMessage], detail: ActivityDe
     }
 }
 
-/// Empties `activity` content the requested level does not render.
+/// The call a tool activity records, or `None` for a model turn.
+pub(crate) fn activity_tool_call(activity: &AgentActivityRecord) -> Option<loom_core::ToolCallId> {
+    match &activity.data {
+        AgentActivityData::ModelTurn { .. } => None,
+        AgentActivityData::ToolCall { call, .. }
+        | AgentActivityData::File { call, .. }
+        | AgentActivityData::Search { call, .. }
+        | AgentActivityData::Command { call, .. } => Some(call.id),
+    }
+}
+
+/// Reduces `activity` to what the requested level renders. A model turn carries
+/// no content of its own and is left untouched.
 pub(crate) fn project_activity(activity: &mut AgentActivityRecord, detail: ActivityDetail) {
-    // `Activity` renders tool activity, so only `Replies` empties it. A model
-    // turn carries no content of its own and is left untouched either way.
-    if detail != ActivityDetail::Replies {
+    if detail == ActivityDetail::Full {
         return;
     }
     let keeps_arguments = matches!(
         activity.status,
         AgentActivityStatus::AwaitingApproval | AgentActivityStatus::AwaitingInput
     );
-    match &mut activity.data {
-        AgentActivityData::ModelTurn { .. } => {}
-        AgentActivityData::ToolCall { call, result } => {
-            *result = None;
-            if !keeps_arguments {
-                call.arguments = Value::Null;
-            }
-        }
-        AgentActivityData::File { call, result, .. }
+    let (call, result) = match &mut activity.data {
+        AgentActivityData::ModelTurn { .. } => return,
+        AgentActivityData::ToolCall { call, result }
+        | AgentActivityData::File { call, result, .. }
         | AgentActivityData::Search { call, result, .. }
-        | AgentActivityData::Command { call, result, .. } => {
-            *result = None;
-            if !keeps_arguments {
-                call.arguments = Value::Null;
-            }
+        | AgentActivityData::Command { call, result, .. } => (call, result),
+    };
+    if detail == ActivityDetail::Replies {
+        *result = None;
+        if !keeps_arguments {
+            call.arguments = Value::Null;
         }
+        return;
+    }
+    if let Some(result) = result {
+        bound_result(result);
+    }
+    if !keeps_arguments {
+        bound_arguments(&mut call.arguments);
     }
 }
 
@@ -79,32 +144,35 @@ pub(crate) fn project_activities(activities: &mut [AgentActivityRecord], detail:
     }
 }
 
-/// Empties `event` content the requested level does not render.
+/// Reduces `event` to what the requested level renders.
 pub(crate) fn project_event(event: &mut AgentEvent, detail: ActivityDetail) {
-    match detail {
-        ActivityDetail::Full => {}
-        ActivityDetail::Activity => match event {
-            AgentEvent::ReasoningDelta { text, .. } => text.clear(),
-            AgentEvent::ContextInspected { inspection, .. } => project_inspection(inspection),
-            _ => {}
-        },
-        ActivityDetail::Replies => match event {
-            AgentEvent::ReasoningDelta { text, .. } => text.clear(),
-            AgentEvent::ContextInspected { inspection, .. } => project_inspection(inspection),
-            AgentEvent::ToolOutputChunk { chunk, .. } => chunk.clear(),
-            // The completed record stays: it closes the tool part the client
-            // already rendered. Only its output is tool content.
-            AgentEvent::ToolCallCompleted { result, .. } => result.output.clear(),
-            AgentEvent::ToolCallRequested { call, .. }
-            | AgentEvent::ToolCallStarted { call, .. }
-            | AgentEvent::ToolPolicyEvaluated { call, .. } => call.arguments = Value::Null,
-            // `ToolApprovalRequired` keeps its call: the arguments are the
-            // prompt the person approves.
-            AgentEvent::ActivityRecorded { activity, .. } => {
-                project_activity(activity, ActivityDetail::Replies);
+    if detail == ActivityDetail::Full {
+        return;
+    }
+    let replies = detail == ActivityDetail::Replies;
+    match event {
+        AgentEvent::ReasoningDelta { text, .. } if detail != ActivityDetail::Reasoning => {
+            text.clear();
+        }
+        AgentEvent::ContextInspected { inspection, .. } => project_inspection(inspection),
+        AgentEvent::ToolOutputChunk { chunk, .. } if replies => chunk.clear(),
+        // The completed record stays: it closes the tool part the client
+        // already rendered. Only its output is tool content.
+        AgentEvent::ToolCallCompleted { result, .. } if replies => result.output.clear(),
+        AgentEvent::ToolCallCompleted { result, .. } => bound_result(result),
+        // `ToolApprovalRequired` keeps its call: the arguments are the prompt
+        // the person approves.
+        AgentEvent::ToolCallRequested { call, .. }
+        | AgentEvent::ToolCallStarted { call, .. }
+        | AgentEvent::ToolPolicyEvaluated { call, .. } => {
+            if replies {
+                call.arguments = Value::Null;
+            } else {
+                bound_arguments(&mut call.arguments);
             }
-            _ => {}
-        },
+        }
+        AgentEvent::ActivityRecorded { activity, .. } => project_activity(activity, detail),
+        _ => {}
     }
 }
 
@@ -181,7 +249,7 @@ pub(crate) fn project_transcript_messages(
     detail: ActivityDetail,
 ) {
     for message in messages {
-        project_message(&mut message.message, detail);
+        message.content_truncated |= project_message(&mut message.message, detail);
     }
 }
 
@@ -412,6 +480,85 @@ mod tests {
         };
         assert!(result.is_none());
         assert_eq!(call.arguments, Value::Null);
+    }
+
+    #[test]
+    fn reduced_levels_bound_tool_content_to_a_preview() {
+        let long = "é".repeat(2_000);
+        let mut call = tool_call("apply_patch");
+        call.arguments = serde_json::json!({"path": "a.rs", "edits": [long.clone()], "count": 3});
+        let result = |success| ToolResult {
+            success,
+            output: long.clone(),
+            ..tool_result(&call)
+        };
+        let record = |success| {
+            activity(
+                AgentActivityStatus::Completed,
+                AgentActivityData::ToolCall {
+                    call: call.clone(),
+                    result: Some(result(success)),
+                },
+            )
+        };
+        for (success, limit) in [
+            (true, TOOL_PREVIEW_BYTES),
+            (false, TOOL_FAILURE_PREVIEW_BYTES),
+        ] {
+            let mut projected = record(success);
+            project_activity(&mut projected, ActivityDetail::Activity);
+            let AgentActivityData::ToolCall { call, result } = projected.data else {
+                panic!("the activity stayed a tool call");
+            };
+            assert_eq!(result.unwrap().output.len(), limit);
+            assert_eq!(call.arguments["path"], "a.rs");
+            assert_eq!(call.arguments["count"], 3);
+            assert!(call.arguments["edits"][0].as_str().unwrap().len() <= TOOL_PREVIEW_BYTES);
+        }
+
+        let mut message = ModelMessage::new(MessageRole::Tool, long.clone());
+        message.reasoning_content = Some("why".to_owned());
+        let mut transcript = AgentRunTranscriptMessage {
+            ordinal: 0,
+            timeline_ordinal: 0,
+            message,
+            content_truncated: false,
+        };
+        project_transcript_messages(
+            std::slice::from_mut(&mut transcript),
+            ActivityDetail::Reasoning,
+        );
+        assert!(transcript.content_truncated);
+        assert_eq!(transcript.message.content.len(), TOOL_PREVIEW_BYTES);
+        assert_eq!(transcript.message.reasoning_content.as_deref(), Some("why"));
+
+        let mut completed = AgentEvent::ToolCallCompleted {
+            run_id: RunId::new(),
+            result: result(true),
+        };
+        project_event(&mut completed, ActivityDetail::Activity);
+        assert!(
+            matches!(&completed, AgentEvent::ToolCallCompleted { result, .. }
+            if result.output.len() == TOOL_PREVIEW_BYTES)
+        );
+        let mut requested = AgentEvent::ToolCallRequested {
+            run_id: RunId::new(),
+            call: call.clone(),
+        };
+        project_event(&mut requested, ActivityDetail::Activity);
+        assert!(
+            matches!(&requested, AgentEvent::ToolCallRequested { call, .. }
+            if call.arguments["edits"][0].as_str().unwrap().len() <= TOOL_PREVIEW_BYTES)
+        );
+        let mut reasoning = AgentEvent::ReasoningDelta {
+            run_id: RunId::new(),
+            message_id: 1,
+            text: "thinking".to_owned(),
+        };
+        project_event(&mut reasoning, ActivityDetail::Reasoning);
+        assert!(
+            matches!(&reasoning, AgentEvent::ReasoningDelta { text, .. } if text == "thinking")
+        );
     }
 
     #[test]

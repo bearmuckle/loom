@@ -935,6 +935,14 @@ impl InProcessConnection {
                 run_id: requested_run,
                 ..
             })
+            | ClientRequest::Run(RunRequest::GetAgentRunActivityPage {
+                run_id: requested_run,
+                ..
+            })
+            | ClientRequest::Run(RunRequest::GetAgentRunToolActivity {
+                run_id: requested_run,
+                ..
+            })
             | ClientRequest::Run(RunRequest::GetAgentRunMessageContentRange {
                 run_id: requested_run,
                 ..

@@ -952,6 +952,8 @@ impl LoomView {
             }
             AgentEvent::ToolCallCompleted { result, .. } => {
                 self.complete_session_reference(result);
+                // A record read while the call ran lacks its result.
+                self.tool_details.remove(&result.tool_call_id);
                 let status = if result.success {
                     ToolPartStatus::Completed
                 } else {
@@ -1300,6 +1302,7 @@ impl LoomView {
         }
         self.review.usage.run =
             (projection.usage != UsageSnapshot::default()).then_some(projection.usage);
+        self.older_activities_before = projection.older_activities_before;
         let activity_records = projection.activities;
         for activity in &activity_records {
             let activity_at = activity.completed_at.unwrap_or(activity.started_at);

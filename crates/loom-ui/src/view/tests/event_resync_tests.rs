@@ -190,6 +190,7 @@ fn completed_run_projection(
     task: &str,
 ) -> loom_protocol::AgentRunSnapshotProjection {
     loom_protocol::AgentRunSnapshotProjection {
+        older_activities_before: None,
         run: loom_protocol::AgentRunSnapshot {
             id: RunId::new(),
             attempt_id: loom_core::RunAttemptId::new(),

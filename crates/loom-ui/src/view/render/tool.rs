@@ -519,6 +519,8 @@ impl LoomView {
         part_index: usize,
         parent: &Entity<LoomView>,
     ) -> gpui_kit::AnyElement {
+        let part = self.detailed_tool_part(part);
+        let part = part.as_ref();
         let status_color = match part.status {
             ToolPartStatus::Failed => rgb(0xfca5a5),
             ToolPartStatus::Denied => rgb(0xfbbf24),
