@@ -209,6 +209,9 @@ impl LoomView {
         self.latest_read_reference = None;
         self.pending_reference_calls.clear();
         self.expanded_tools.clear();
+        self.tool_details.clear();
+        self.older_activities_before = None;
+        self.pending_page_activities.clear();
         self.expanded_tool_usage.clear();
         self.expanded_reasoning.clear();
         self.approval_request_in_flight = false;

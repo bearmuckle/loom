@@ -37,6 +37,7 @@ use super::*;
 use support::*;
 
 mod access;
+mod activity_content;
 mod claude_code;
 mod collaboration;
 mod event_pages;

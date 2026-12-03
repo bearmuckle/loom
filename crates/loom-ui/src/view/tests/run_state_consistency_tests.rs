@@ -97,6 +97,7 @@ fn finished_after_tools_state_agrees_across_footer_pills_timer_composer_and_cont
         // Evaluating (and even had stale pending input), and the event batch
         // after its cursor delivered RunCompleted.
         let stale_fallback = AgentRunSnapshotProjection {
+            older_activities_before: None,
             run: run_snapshot_with_times(
                 session_id,
                 run_id,
@@ -289,6 +290,7 @@ fn paused_state_freezes_timer_hides_pause_and_agrees_across_all_surfaces(cx: &mu
 
         let session_id = view.active_session.id;
         let fallback = AgentRunSnapshotProjection {
+            older_activities_before: None,
             run: run_snapshot_with_times(
                 session_id,
                 run_id,
@@ -682,6 +684,7 @@ fn archived_idle_and_queued_states_are_not_overwritten_by_previous_run(cx: &mut 
             view.active_session.state = AgentSessionState::Archived;
             view.session_state = AgentSessionState::Archived;
             let archived_fallback = AgentRunSnapshotProjection {
+                older_activities_before: None,
                 run: run_snapshot_with_times(
                     session_id,
                     historical_run_id,
@@ -732,6 +735,7 @@ fn archived_idle_and_queued_states_are_not_overwritten_by_previous_run(cx: &mut 
             view.active_session.state = AgentSessionState::Idle;
             view.session_state = AgentSessionState::Idle;
             let failed_fallback = AgentRunSnapshotProjection {
+                older_activities_before: None,
                 run: run_snapshot_with_times(
                     session_id,
                     failed_run_id,
@@ -779,6 +783,7 @@ fn archived_idle_and_queued_states_are_not_overwritten_by_previous_run(cx: &mut 
         view.update(cx, |view, _| {
             let session_id = view.active_session.id;
             let completed_fallback = AgentRunSnapshotProjection {
+                older_activities_before: None,
                 run: run_snapshot_with_times(
                     session_id,
                     queued_fallback_run_id,
@@ -1068,6 +1073,7 @@ fn elapsed_timer_never_snaps_backwards_on_live_pause_or_block_and_clears_cross_r
         let old_activity_end = Timestamp::from_unix_millis(old_start.as_unix_millis() + 42_000);
         let old_run_id = RunId::new();
         let fallback = AgentRunSnapshotProjection {
+            older_activities_before: None,
             run: run_snapshot_with_times(
                 view.active_session.id,
                 old_run_id,
@@ -1295,6 +1301,7 @@ fn snapshot_tail_skips_covered_events_and_mid_run_model_switch_survives_refresh(
     view.update(cx, |view, _| {
         let session_id = view.active_session.id;
         let fallback = AgentRunSnapshotProjection {
+            older_activities_before: None,
             run: run_snapshot_with_times(
                 session_id,
                 run_id,
@@ -1641,6 +1648,7 @@ fn terminal_run_elapsed_stays_consistent_when_updated_at_advances_and_workspace_
             );
             snapshot.summary = Some("Finished demo task".to_owned());
             let fallback = AgentRunSnapshotProjection {
+                older_activities_before: None,
                 run: snapshot,
                 plan: Vec::new(),
                 plan_progress: Default::default(),

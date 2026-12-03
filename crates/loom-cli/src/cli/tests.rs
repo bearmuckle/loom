@@ -5843,6 +5843,7 @@ fn active_run_projection(
             backend: None,
         },
         active_run: Some(AgentRunSnapshotProjection {
+            older_activities_before: None,
             run: AgentRunSnapshot {
                 id: run_id,
                 attempt_id: RunAttemptId::new(),
@@ -10224,6 +10225,7 @@ impl SyntheticProject {
         AgentSessionSnapshotProjection {
             session: self.session(session_id, state),
             active_run: Some(AgentRunSnapshotProjection {
+                older_activities_before: None,
                 run: self.run(session_id, run_id, blocking),
                 plan: Vec::new(),
                 plan_progress: Default::default(),

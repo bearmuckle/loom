@@ -313,6 +313,21 @@ pub enum RunResponse {
         has_older: bool,
     },
 
+    /// One page of a run's activities in timeline order. `older_before` is the
+    /// position to continue from, or `None` when nothing older remains.
+    AgentRunActivityPage {
+        run_id: RunId,
+        activities: Vec<loom_model::AgentActivityRecord>,
+        older_before: Option<u64>,
+    },
+
+    /// `None` when the run records no activity for the call.
+    AgentRunToolActivity {
+        run_id: RunId,
+        tool_call_id: loom_core::ToolCallId,
+        activity: Option<Box<loom_model::AgentActivityRecord>>,
+    },
+
     AgentRunMessageContentRange {
         run_id: RunId,
         message_ordinal: u64,

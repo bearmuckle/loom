@@ -17,6 +17,7 @@ impl Render for LoomView {
             window.set_window_title("Loom - Set up a worker");
             return self.render_worker_setup(window, cx);
         }
+        self.fetch_open_tool_details(cx);
         // The client-drawn strip below is this window's title bar, so full
         // screen removes it. Simple (borderless) full screen removes it too.
         let window_title_bar_visible = !cfg!(target_family = "wasm")

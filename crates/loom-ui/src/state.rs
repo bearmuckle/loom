@@ -175,15 +175,17 @@ impl OutputDetail {
 
     /// The activity content this level needs a read to carry.
     ///
-    /// `Low` renders only the agent's replies, so it asks for `Replies`;
-    /// `Medium` and `High` render the same tool activity and differ only in how
-    /// much of it is open, so both ask for the same detail. Reasoning is part of
-    /// what `High` renders, so it is only fetched while the user shows it.
+    /// `Low` renders only the agent's replies, so it asks for `Replies`.
+    /// `Medium` renders tool calls collapsed, so it asks for previews and reads
+    /// a call whole when it is opened; reasoning is only fetched while the user
+    /// shows it. `High` opens tool calls itself, so it asks for everything.
     pub(crate) const fn activity_detail(self, show_reasoning: bool) -> ActivityDetail {
         match self {
             Self::Low => ActivityDetail::Replies,
-            Self::Medium | Self::High if show_reasoning => ActivityDetail::Full,
-            Self::Medium | Self::High => ActivityDetail::Activity,
+            // `High` opens tool calls on its own, so it reads them whole.
+            Self::High => ActivityDetail::Full,
+            Self::Medium if show_reasoning => ActivityDetail::Reasoning,
+            Self::Medium => ActivityDetail::Activity,
         }
     }
 }
@@ -1468,23 +1470,22 @@ mod tests {
             OutputDetail::Low.activity_detail(true),
             ActivityDetail::Replies
         );
-        // Medium and High render the same data and differ in the display only.
+        // Medium keeps tool calls collapsed, so it reads previews of them.
         assert_eq!(
             OutputDetail::Medium.activity_detail(false),
             ActivityDetail::Activity
         );
         assert_eq!(
-            OutputDetail::High.activity_detail(false),
-            ActivityDetail::Activity
-        );
-        assert_eq!(
             OutputDetail::Medium.activity_detail(true),
-            ActivityDetail::Full
+            ActivityDetail::Reasoning
         );
-        assert_eq!(
-            OutputDetail::High.activity_detail(true),
-            ActivityDetail::Full
-        );
+        // High opens tool calls itself, so it reads them whole.
+        for show_reasoning in [false, true] {
+            assert_eq!(
+                OutputDetail::High.activity_detail(show_reasoning),
+                ActivityDetail::Full
+            );
+        }
     }
 
     #[test]

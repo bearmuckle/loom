@@ -19,6 +19,7 @@ fn durable_projection(
     messages: Vec<ModelMessage>,
 ) -> loom_protocol::AgentRunSnapshotProjection {
     loom_protocol::AgentRunSnapshotProjection {
+        older_activities_before: None,
         run: loom_protocol::AgentRunSnapshot {
             id: run_id,
             attempt_id: loom_core::RunAttemptId::new(),

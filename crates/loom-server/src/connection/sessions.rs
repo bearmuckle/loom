@@ -12,6 +12,17 @@ impl InProcessConnection {
                 self.session_snapshot_projection(session_id, false, activity_detail)?;
             let after = self.latest_session_event_sequence(session_id)?;
             if before == after {
+                // An opened session shows its newest work first; the rest is
+                // paged as the reader goes back.
+                if let Some(run) = projection.active_run.as_mut() {
+                    let (activities, older_before) = newest_activities(
+                        std::mem::take(&mut run.activities),
+                        None,
+                        MAX_AGENT_RUN_ACTIVITY_PAGE_SIZE as usize,
+                    );
+                    run.activities = activities;
+                    run.older_activities_before = older_before;
+                }
                 projection.latest_sequence = after;
                 return Ok(AgentSessionInitialState {
                     projection,

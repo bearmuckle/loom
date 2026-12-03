@@ -1090,6 +1090,30 @@ pub(crate) fn bounded_review_text(value: &str, limit: usize) -> String {
     result
 }
 
+/// The newest `limit` activities before a timeline position, in their stored
+/// order, and the position older ones continue from. Activities sharing the
+/// boundary position stay together, so a page can exceed `limit` rather than
+/// split them.
+pub(crate) fn newest_activities(
+    mut activities: Vec<AgentActivityRecord>,
+    before: Option<u64>,
+    limit: usize,
+) -> (Vec<AgentActivityRecord>, Option<u64>) {
+    activities.retain(|activity| before.is_none_or(|before| activity.timeline_ordinal < before));
+    let mut positions = activities
+        .iter()
+        .map(|activity| activity.timeline_ordinal)
+        .collect::<Vec<_>>();
+    if positions.len() <= limit {
+        return (activities, None);
+    }
+    positions.sort_unstable_by(|left, right| right.cmp(left));
+    let boundary = positions[limit.saturating_sub(1)];
+    let older = positions.last().is_some_and(|oldest| *oldest < boundary);
+    activities.retain(|activity| activity.timeline_ordinal >= boundary);
+    (activities, older.then_some(boundary))
+}
+
 pub(crate) fn run_snapshot_projection(state: &AgentRuntimeState) -> AgentRunSnapshotProjection {
     run_snapshot_projection_with_messages(state, true)
 }
@@ -1143,6 +1167,7 @@ pub(crate) fn run_snapshot_projection_with_messages(
         pending_input: state.pending_input.clone(),
         usage: state.usage.clone(),
         activities: state.activities.clone(),
+        older_activities_before: None,
         message_timeline_ordinals: if include_messages {
             state.message_timeline_ordinals.clone()
         } else {
