@@ -400,6 +400,8 @@ pub struct ResponseEnvelope {
 
 mod requests;
 mod responses;
+mod session_frame;
+pub mod wire;
 
 pub use requests::*;
 pub use responses::*;
@@ -1307,52 +1309,67 @@ pub enum CodecError {
     Encode(#[from] rmp_serde::encode::Error),
     #[error("MessagePack decode error: {0}")]
     Decode(#[from] rmp_serde::decode::Error),
+    #[error("wire frame error: {0}")]
+    Frame(#[from] wire::FrameError),
 }
 
-// The wire is MessagePack with named maps: named rather than positional so a
+// The body is MessagePack with named maps: named rather than positional so a
 // field added in a later minor decodes through `#[serde(default)]` instead of
-// shifting every following field, and MessagePack rather than JSON because it
-// writes the same structure without quotes, commas and decimal digits. See
-// `docs/wire-optimization-plan.md`.
+// shifting every following field. [`wire`] frames it and writes repeated
+// strings once.
+
+fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, CodecError> {
+    Ok(wire::pack(&rmp_serde::to_vec_named(value)?)?)
+}
+
+fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, CodecError> {
+    Ok(rmp_serde::from_slice(&wire::unpack(bytes)?)?)
+}
+
+/// The size a transport's frame limit applies to: the decoded body a frame
+/// declares, or the received length for bytes that are not a frame.
+pub fn frame_len(bytes: &[u8]) -> usize {
+    wire::declared_body_len(bytes).map_or(bytes.len(), |declared| declared.max(bytes.len()))
+}
 
 pub fn encode_request(request: &RequestEnvelope) -> Result<Vec<u8>, CodecError> {
-    Ok(rmp_serde::to_vec_named(request)?)
+    encode(request)
 }
 
 pub fn decode_request(bytes: &[u8]) -> Result<RequestEnvelope, CodecError> {
-    Ok(rmp_serde::from_slice(bytes)?)
+    decode(bytes)
 }
 
 pub fn encode_response(response: &ResponseEnvelope) -> Result<Vec<u8>, CodecError> {
-    Ok(rmp_serde::to_vec_named(response)?)
+    encode(response)
 }
 
 pub fn decode_response(bytes: &[u8]) -> Result<ResponseEnvelope, CodecError> {
-    Ok(rmp_serde::from_slice(bytes)?)
+    decode(bytes)
 }
 
 pub fn encode_event(event: &ServerEventEnvelope) -> Result<Vec<u8>, CodecError> {
-    Ok(rmp_serde::to_vec_named(event)?)
+    encode(event)
 }
 
 pub fn decode_event(bytes: &[u8]) -> Result<ServerEventEnvelope, CodecError> {
-    Ok(rmp_serde::from_slice(bytes)?)
+    decode(bytes)
 }
 
 pub fn encode_client_frame(frame: &ClientFrame) -> Result<Vec<u8>, CodecError> {
-    Ok(rmp_serde::to_vec_named(frame)?)
+    encode(frame)
 }
 
 pub fn decode_client_frame(bytes: &[u8]) -> Result<ClientFrame, CodecError> {
-    Ok(rmp_serde::from_slice(bytes)?)
+    decode(bytes)
 }
 
 pub fn encode_server_frame(frame: &ServerFrame) -> Result<Vec<u8>, CodecError> {
-    Ok(rmp_serde::to_vec_named(frame)?)
+    encode(frame)
 }
 
 pub fn decode_server_frame(bytes: &[u8]) -> Result<ServerFrame, CodecError> {
-    Ok(rmp_serde::from_slice(bytes)?)
+    decode(bytes)
 }
 
 pub fn unsupported_version_error(requested: ProtocolVersion) -> LoomError {

@@ -189,6 +189,7 @@ pub enum SessionResponse {
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum EventsResponse {
     SessionEvents {
+        #[serde(with = "crate::session_frame")]
         events: Vec<ServerEventEnvelope>,
         #[serde(default)]
         stream_epoch: Option<String>,
@@ -239,6 +240,7 @@ pub enum EventsResponse {
         /// the journal retains. Everything older is recovered by the durable
         /// rebuild the snapshot triggers, which is why dropping the oldest side
         /// is safe while dropping the newest would not be.
+        #[serde(with = "crate::session_frame")]
         events: Vec<ServerEventEnvelope>,
         oldest_sequence: EventSequence,
         latest_sequence: EventSequence,

@@ -7,7 +7,7 @@ use super::{
     auth_error_response, bearer_token, client_tls_config, execute_request_with, frame_request_id,
     frame_too_large_close_reason, frame_too_large_error, health_handler, insecure_remote_host,
     is_control_or_interrupt_request, log_slow_request, oversized_inbound_frame_action,
-    process_text, request_auth, request_deadline, resolve_max_frame_bytes, try_send_response,
+    process_frame, request_auth, request_deadline, resolve_max_frame_bytes, try_send_response,
     websocket_connect_error,
 };
 use axum::{
@@ -459,7 +459,7 @@ async fn remote_frame_processing_rejects_large_malformed_and_cancel_frames() {
     let (control, _) = mpsc::channel(1);
     let mut pending = HashMap::new();
 
-    let close = process_text(
+    let close = process_frame(
         b"too large",
         &connection,
         &outgoing,
@@ -481,8 +481,8 @@ async fn remote_frame_processing_rejects_large_malformed_and_cancel_frames() {
     let request =
         RequestEnvelope::new(ClientRequest::Control(ControlRequest::DiscoverCapabilities));
     let encoded = encode_request(&request).unwrap();
-    let limit = encoded.len() - 1;
-    let close = process_text(
+    let limit = loom_protocol::frame_len(&encoded) - 1;
+    let close = process_frame(
         &encoded,
         &connection,
         &outgoing,
@@ -499,10 +499,15 @@ async fn remote_frame_processing_rejects_large_malformed_and_cancel_frames() {
     assert_eq!(response.request_id, request.request_id);
     assert_eq!(
         response.result.unwrap_err(),
-        frame_too_large_error("WebSocket frame", request.request_id, encoded.len(), limit)
+        frame_too_large_error(
+            "WebSocket frame",
+            request.request_id,
+            loom_protocol::frame_len(&encoded),
+            limit
+        )
     );
 
-    process_text(
+    process_frame(
         b"invalid",
         &connection,
         &outgoing,
@@ -521,7 +526,7 @@ async fn remote_frame_processing_rejects_large_malformed_and_cancel_frames() {
 
     let request_id = RequestId::new();
     let cancel = encode_client_frame(&ClientFrame::Cancel { request_id }).unwrap();
-    process_text(
+    process_frame(
         &cancel,
         &connection,
         &outgoing,
@@ -543,7 +548,7 @@ async fn remote_frame_processing_rejects_large_malformed_and_cancel_frames() {
     let request =
         RequestEnvelope::new(ClientRequest::Control(ControlRequest::DiscoverCapabilities));
     let wrapped = encode_client_frame(&ClientFrame::Request(Box::new(request))).unwrap();
-    process_text(
+    process_frame(
         &wrapped,
         &connection,
         &outgoing,
@@ -663,7 +668,7 @@ async fn remote_frame_processing_tracks_plain_requests_and_cancels_pending_work(
     let request =
         RequestEnvelope::new(ClientRequest::Control(ControlRequest::DiscoverCapabilities));
     let request_id = request.request_id;
-    process_text(
+    process_frame(
         &encode_request(&request).unwrap(),
         &connection,
         &outgoing,
@@ -675,7 +680,7 @@ async fn remote_frame_processing_tracks_plain_requests_and_cancels_pending_work(
     assert_eq!(pending.len(), 1);
 
     let cancel = encode_client_frame(&ClientFrame::Cancel { request_id }).unwrap();
-    process_text(
+    process_frame(
         &cancel,
         &connection,
         &outgoing,
@@ -809,7 +814,7 @@ async fn requests_past_the_in_flight_limit_are_refused_and_never_silently_droppe
         },
     ));
     let request_id = request.request_id;
-    process_text(
+    process_frame(
         &encode_request(&request).unwrap(),
         &connection,
         &outgoing,
@@ -841,7 +846,7 @@ async fn requests_past_the_in_flight_limit_are_refused_and_never_silently_droppe
     // while the ordinary pool is exhausted.
     let control_request =
         RequestEnvelope::new(ClientRequest::Control(ControlRequest::DiscoverCapabilities));
-    process_text(
+    process_frame(
         &encode_request(&control_request).unwrap(),
         &connection,
         &outgoing,
@@ -867,7 +872,7 @@ async fn requests_past_the_in_flight_limit_are_refused_and_never_silently_droppe
         .unwrap();
     let second = RequestEnvelope::new(ClientRequest::Control(ControlRequest::DiscoverCapabilities));
     let second_id = second.request_id;
-    process_text(
+    process_frame(
         &encode_request(&second).unwrap(),
         &connection,
         &outgoing,
@@ -903,7 +908,7 @@ async fn cancelling_a_request_reports_that_its_operation_may_still_complete() {
     let request =
         RequestEnvelope::new(ClientRequest::Control(ControlRequest::DiscoverCapabilities));
     let request_id = request.request_id;
-    process_text(
+    process_frame(
         &encode_request(&request).unwrap(),
         &connection,
         &outgoing,
@@ -914,7 +919,7 @@ async fn cancelling_a_request_reports_that_its_operation_may_still_complete() {
     .await;
 
     let cancel = encode_client_frame(&ClientFrame::Cancel { request_id }).unwrap();
-    process_text(
+    process_frame(
         &cancel,
         &connection,
         &outgoing,
@@ -1546,7 +1551,7 @@ async fn a_subscription_answers_once_and_then_pushes_only_news() {
         let frame =
             encode_client_frame(&ClientFrame::Subscribe(Box::new(envelope.clone()))).unwrap();
         assert_eq!(frame_request_id(&frame), Some(request_id));
-        process_text(
+        process_frame(
             &frame,
             &connection,
             &outgoing,
@@ -1574,7 +1579,7 @@ async fn a_subscription_answers_once_and_then_pushes_only_news() {
         // The limit is counted apart from requests, and a second one is refused.
         let other = RequestEnvelope::new(envelope.request.clone());
         let refused = encode_client_frame(&ClientFrame::Subscribe(Box::new(other))).unwrap();
-        process_text(
+        process_frame(
             &refused,
             &connection,
             &outgoing,
@@ -1587,7 +1592,7 @@ async fn a_subscription_answers_once_and_then_pushes_only_news() {
         assert_eq!(refusal.result.unwrap_err().code, ErrorCode::Backpressure);
 
         let cancel = encode_client_frame(&ClientFrame::Cancel { request_id }).unwrap();
-        process_text(
+        process_frame(
             &cancel,
             &connection,
             &outgoing,
@@ -1621,7 +1626,7 @@ async fn a_subscription_ends_on_an_error_and_only_follows_event_reads() {
     ] {
         let envelope = RequestEnvelope::new(request);
         let frame = encode_client_frame(&ClientFrame::Subscribe(Box::new(envelope))).unwrap();
-        process_text(
+        process_frame(
             &frame,
             &connection,
             &outgoing,

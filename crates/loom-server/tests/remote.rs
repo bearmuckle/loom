@@ -1876,7 +1876,7 @@ async fn an_oversized_request_is_rejected_before_it_is_sent() {
         RequestEnvelope::new(ClientRequest::Control(ControlRequest::DiscoverCapabilities));
     let request_id = request.request_id;
     let encoded = encode_request(&request).unwrap();
-    assert!(encoded.len() > limit);
+    assert!(loom_protocol::frame_len(&encoded) > limit);
     let error = connection
         .request(request)
         .await
@@ -1887,7 +1887,7 @@ async fn an_oversized_request_is_rejected_before_it_is_sent() {
         format!(
             "remote request of {} bytes for request {request_id} is above the configured frame \
              size limit of {limit} bytes",
-            encoded.len()
+            loom_protocol::frame_len(&encoded)
         )
     );
     server.stop().await.unwrap();
@@ -1902,7 +1902,7 @@ async fn oversized_inbound_frames_are_correlated_or_closed_with_the_limit() {
     let mut socket = raw_socket(&server, &token.token).await;
     let request = padding_request(limit * 2);
     let encoded = encode_request(&request).unwrap();
-    assert!(encoded.len() > limit);
+    assert!(loom_protocol::frame_len(&encoded) > limit);
     socket
         .send(Message::Binary(encoded.clone().into()))
         .await
@@ -1914,7 +1914,7 @@ async fn oversized_inbound_frames_are_correlated_or_closed_with_the_limit() {
     assert!(
         error
             .message
-            .contains(&format!("of {} bytes", encoded.len())),
+            .contains(&format!("of {} bytes", loom_protocol::frame_len(&encoded))),
         "{error}"
     );
     assert!(
@@ -1982,7 +1982,7 @@ async fn a_configured_frame_limit_is_honoured_end_to_end() {
     let over_limit = padding_request(limit * 2);
     let request_id = over_limit.request_id;
     let encoded = encode_request(&over_limit).unwrap();
-    assert!(encoded.len() > limit);
+    assert!(loom_protocol::frame_len(&encoded) > limit);
     let error = connection
         .request(over_limit)
         .await
@@ -1993,7 +1993,7 @@ async fn a_configured_frame_limit_is_honoured_end_to_end() {
         format!(
             "remote request of {} bytes for request {request_id} is above the configured frame \
              size limit of {limit} bytes",
-            encoded.len()
+            loom_protocol::frame_len(&encoded)
         )
     );
     server.stop().await.unwrap();
