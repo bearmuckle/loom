@@ -1,30 +1,15 @@
 # Wire optimization plan
 
-Status: plan. Phase 0 shipped in `8017adf`; phases 1-5 are not started.
-Measurements below come from one worker's persisted event journal (20,286
-events, 21.2 MB of decompressed JSON) recorded before Phase 0, and from a
-simulation of Phase 0 over the same rows. They are a corpus, not a benchmark:
-Phase 3 has to produce the benchmark before the encoding changes.
+Status: phases 0-4 are implemented (protocol 12.0). Phase 5 is not started.
+Measurements below come from one worker's persisted event journal, exported
+locally and not checked in. They are a corpus, not a benchmark; the benchmark is
+`cargo bench -p loom-protocol --bench wire_codecs`, which replays the export
+named by `LOOM_WIRE_CORPUS` or a synthetic corpus.
 
 Compatibility: breaking. Loom keeps no old-client or old-worker compatibility,
 and a worker already refuses an incompatible major with `unsupported_protocol`,
 so this plan drops the dual-format window: one wire format at a time, and the
 major version rises with it.
-
-## Summary
-
-- Two event families dominate the wire and the journal: per-delta text events
-  and per-step context inspections. Phase 0 already removed most of both.
-- What remains is mostly structure: identical envelope fields on every event,
-  a nested JSON shape with per-event type tags, and payloads a reader rarely
-  renders (tool arguments and results, capability lists, activity histories).
-- A binary encoding is worth doing, but it should follow the structural
-  reductions, not replace them: encoding a redundant field still costs bytes,
-  just fewer. Phase 1 and Phase 2 shrink the payload that Phase 3 encodes.
-- The codec belongs behind the transport boundary, but not behind a
-  compatibility window: the binary migration is a breaking major change, so the
-  JSON shape may change freely on the way, the new format can be compact from
-  the start, and no reader has to decode both.
 
 ## Method
 
@@ -51,109 +36,62 @@ Two costs sit inside every row: the envelope repeats `protocol_version`
 (~44 B) and `session_id` (~50 B) on all 20,286 events, about 1.9 MB or 9% of the
 total, and the JSON shape adds a `type`/`data` pair per level.
 
-## Sequencing
+## Results
 
-### Phase 0 - shipped
+The contract is in [protocol.md](protocol.md#wire-format). "Corpus" numbers use
+a later export of the same journal: 20,844 events, 28.4 MB of JSON.
 
-- A session events read merges adjacent text and reasoning deltas of one
-  message into one event, capped at 16 KiB. 18.6% fewer streamed bytes on the
-  corpus, with 14,638 of its 14,974 delta events folded into the event before
-  them.
-- A live `ContextInspected` event keeps totals, budget and the compaction note
-  below `full` detail and drops the item list. 96% fewer bytes for that family,
-  about half of the whole journal.
+### Phase 0 - delta merge and inspection trim (shipped in `8017adf`)
 
-After Phase 0 the corpus would carry about 5.8 MB instead of 21.2 MB (-72.9%),
-with the same typed content for every client that applies it.
+72.9% of the first corpus (21.2 MB to about 5.8 MB), in simulation.
 
-### Phase 1 - envelope identity, no codec change
+### Phase 1 - envelope identity
 
-- Carry `protocol_version` once per frame (or once per connection after
-  negotiation) instead of per event and per response; decode a missing value as
-  the negotiated version.
-- Carry `session_id` once on a session-scoped events frame; keep it per event
-  only in the workspace feed, where entries mix sessions.
-- Drop empty optional fields that are already skipped and audit the rest for
-  the same treatment.
-- Estimated saving: about 1.9 MB of 5.8 MB, roughly 9% of the original corpus.
-- Compatibility: breaking. The protocol major rises with this phase, and no
-  reader keeps a fallback for the old shape. That also frees the frame to drop
-  `protocol_version` entirely once negotiation has fixed it, and to flatten the
-  nested `type`/`data` pairs where that is smaller.
+- `protocol_version` is gone from envelopes and events; `session_id` is written
+  once per session-scoped event frame. 1.98 MB (7.0%) of the corpus JSON.
+- The `type`/`data` pairs were not flattened: the codec writes each of those
+  keys as a 2-byte reference, so flattening would save little and change every
+  type.
 
-### Phase 2 - payload shape, no codec change
+### Phase 2 - payload shape
 
-- `GetAgentSessionInitialState` ships every activity of the active run (about
-  1.7 KiB each) on every session open. Page activities the way messages are
-  paged, or let the client rebuild them from the retained events.
-- At `activity` detail, tool arguments and results are sent although the
-  default view shows a collapsed line; fetch them per activity when the reader
-  expands it.
-- `WorkerNodeStatus.capabilities` is a fixed list resent with every status
-  read; send a digest and resend the list when it changes.
-- Emit `ContextInspected` only when the totals move by a visible step or a
-  compaction happens, and leave the rest to `InspectAgentContext`.
-- Each item stands alone and can ship in any order; none changes the codec.
-  With the breaking change accepted, they can land in the same major as
-  Phase 1 and Phase 3, and no field has to be kept for an older reader.
+| Change | Measured on the corpus |
+| --- | --- |
+| `ContextInspected` only on a visible change | 380 events to 165; 651 KB to 402 KB |
+| Tool arguments and results previewed below `full` | tool and activity events 4.93 MB to 2.97 MB |
+| Initial state carries the newest 64 activities | 780 KB to 362 KB over 6 runs |
+| Capability list omitted when unchanged | up to 1.3 KB per status read |
 
 ### Phase 3 - binary encoding
 
-Goal: fewer bytes and less encode/decode CPU for the same typed messages,
-without changing request ids, event sequences, paging, error codes, capability
-strings, or the in-process API.
+Session event frames after phases 0-2, 4.45 MB as JSON:
 
-1. **Codec boundary.** `loom-protocol` already funnels every frame through
-   `encode_client_frame`, `decode_client_frame`, `encode_server_frame`,
-   `decode_server_frame`, `encode_request`, `encode_response` and
-   `encode_event`. Add a `WireCodec` beside them and make the transport pass it
-   through; no call site changes shape.
-2. **Negotiation.** A WebSocket client lists the binary subprotocol next to
-   its `loom.bearer.<token>` entry; the server picks it, so the first frame is
-   already binary. A client that does not announce it is refused with
-   `unsupported_protocol`, exactly as an incompatible major is refused today.
-   There is no dual-encoding window and no JSON fallback on the wire.
-3. **Format choice, measured not assumed.** Compare MessagePack
-   (`rmp-serde`), CBOR (`ciborium`) and a schema codec such as `postcard` on the
-   recorded corpus. Without an old-reader constraint, the compact forms are
-   eligible from the start: integer keys or positional fields, a published
-   schema, and a format version in the frame. Prefer the smallest encoding that
-   still decodes with bounded allocation and has a maintained Rust
-   implementation; self-describing field names are optional, not required.
-4. **What stays text.** `loom-cli` output, logs, and the stored
-   `feed_events` payloads (Phase 5). A captured frame is rendered as JSON by a
-   `loom-cli wire dump` for debugging; the wire itself has no JSON mode, so
-   there is no second decoder to keep correct.
-5. **Binary safety.** Send binary frames as WebSocket binary messages, never
-   base64 inside JSON. Keep the 4 MiB frame limit on the decoded bytes on both
-   sides. Browser clients need an `ArrayBuffer` path in `loom-ui/src/browser.rs`
-   and a decode test in the `browser-entry` job.
-6. **Conformance.** A recorded typed corpus round-trips through the codec, and
-   a checked-in fixture set fails the build when a schema change alters the
-   encoding of an existing event. Both live in `loom-protocol` tests.
-7. **Gate.** The encoding ships only after: at least 30% fewer wire bytes on
-   the corpus than post-Phase-2 JSON, encode+decode CPU within 1.2x of JSON on
-   the same corpus, no p95 latency regression in a live browser session, and
-   both first-party clients updated and passing their protocol tests in the
-   same release. With no fallback format left working, the gate is the only
-   protection.
+| Codec | Smaller than JSON | Round-trips the types |
+| --- | ---: | --- |
+| MessagePack, named fields | 18.4% | yes |
+| CBOR | 18.6% | yes |
+| MessagePack, positional | - | no: skipped optional fields shift |
+| `postcard` | - | no: tagged enums need a self-describing format |
+| Loom frames, uncompressed | 46.5% | yes |
+
+Named MessagePack and CBOR miss the 30% gate, so the format adds a published
+string table and per-frame back-references. Encode plus decode takes 1.02x the
+JSON time. The gate's size and CPU conditions are met. Its live browser p95
+condition has not been measured.
 
 ### Phase 4 - per-frame compression
 
-- The WebSocket stack in use does not offer permessage-deflate, so compression
-  is a frame-level decision: zstd for payloads above a threshold that are known
-  to be compressible (transcript pages, event batches), never for
-  already-compressed content.
-- Only pursue this if Phase 3's measured gain leaves large frames worth
-  compressing; a binary encoding usually makes it marginal for small events.
+zstd level 1 for bodies of 4 KiB or more. On the same frames the total is 84.7%
+smaller than JSON, and encode plus decode takes about 1.5x the JSON time,
+spent only on large frames. Levels -1 and -5 gave up size without a clear CPU
+gain.
 
-### Phase 5 - stored journal codec
+### Phase 5 - stored journal codec (not started)
 
-- `feed_events.payload_codec` already distinguishes raw from zlib JSON. A
-  binary payload would be a new codec value with its own migration, decided
-  independently of the wire: a worker may serve binary while storing JSON.
-- Revisit after the wire codec has run in production, so the stored form
-  inherits a codec that is already proven by the conformance corpus.
+`feed_events.payload_codec` distinguishes raw from zlib JSON. A binary payload
+would be a new value with a schema migration. It waits for the wire codec to
+have run in production, so the stored form inherits a proven codec. Stored
+frames must stay readable across later wire format versions.
 
 ## Compatibility
 
@@ -164,44 +102,26 @@ refuses a worker whose major differs. Upgrading a worker therefore requires
 upgrading its clients, and the release notes name the minimum client version.
 No phase maintains a reader for the previous wire shape.
 
-## Acceptance criteria
-
-- Phase 1 and Phase 2 each ship behind tests that show the same typed content
-  before and after, with the measured saving recorded in the commit message.
-- Phase 3 ships with a benchmark binary under `cargo bench -p loom-protocol`
-  that replays the corpus through every candidate codec; CI compiles it but
-  does not run it, matching the other benchmarks.
-- The major bump lands with the first breaking phase, and `docs/protocol.md`
-  records the new version and what it changed.
-- No phase changes what a client can observe beyond the encoding: the same
-  events, the same cursors, the same errors, and the same capabilities.
-
 ## Risks
 
-- **Mixed deployments.** A worker and a client must ship together; a major bump
-  turns a mismatch into an explicit refusal instead of a decode failure.
-  Mitigation: bump with the first breaking phase and state the minimum client
-  version in the release notes.
-- **No fallback codec.** A defect in the only encoder or decoder stops a
-  client, with no JSON path to fall back to. Mitigation: the fixture corpus,
-  the benchmark, and the previous release's binary kept available for a
-  downgrade.
-- **Debuggability.** A binary frame is not readable in a log. Mitigation: the
-  `wire dump` command and captured fixtures.
-- **Browser support.** A binary path in wasm needs its own test in the
-  `browser-entry` job.
-- **Paying for structure twice.** Encoding before Phase 1 and Phase 2 would
-  spend effort compressing redundancy. The order above avoids that.
+- **Mixed deployments.** A worker and a client must be on the same major; a
+  mismatch is refused at the handshake.
+- **No fallback codec.** A defect in the encoder or decoder stops a client.
+  Mitigation: the fixture corpus, the wasm decode test, the benchmark, and the
+  previous release for a downgrade.
+- **Debuggability.** A binary frame is not readable in a log. Mitigation:
+  `loom-cli wire dump`.
+- **Static table.** The table is part of format version 1; editing it without a
+  new version breaks decoding. Mitigation: the fixtures fail the build.
 
 ## References
 
-- `crates/loom-protocol/src/lib.rs`: frame and envelope codecs, protocol
-  version, frame limits.
+- `crates/loom-protocol/src/lib.rs` and `src/wire/`: frame and envelope codecs.
 - `crates/loom-model/src/events.rs`: event shapes and the Phase 0 merge.
 - `crates/loom-server/src/activity_detail.rs`: activity-detail projection and
   the Phase 0 inspection trim.
 - `crates/loom-server/src/remote/subscription.rs`: push reads.
 - `crates/loom-persistence/src/catalog.rs`, `schema.rs`: stored feed payloads
   and their codec column.
-- `docs/protocol.md`: the contract this plan keeps.
+- `docs/protocol.md`: the contract.
 - `docs/token-optimization.md`: the analogous plan for model tokens.

@@ -384,8 +384,8 @@ above the configured size limit (4 MiB by default, raised with
 `payload_too_large`, answered under the request id the frame names, or closed
 with a WebSocket reason when it names none; a client that reaches the listener
 resolves the same limit for the frames it sends and receives. The
-`WebSocketTransport` client uses the same JSON codecs as protocol tests, so a
-native client and a browser client do not need different domain operations.
+`WebSocketTransport` client uses the same binary codecs as the browser client
+and the protocol tests, so neither needs different domain operations.
 Transport tasks may time out or be cancelled, but backend work that already
 entered the synchronous runtime is deliberately not tied to the connection.
 Where the backend runs fixes where its agent commands execute and what state
