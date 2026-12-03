@@ -91,7 +91,8 @@ fn malformed_frames_are_refused() {
         unpack(&copy)
     };
     assert_eq!(changed(0, 9), Err(FrameError::Version(9)));
-    assert_eq!(changed(1, 1), Err(FrameError::Flags(1)));
+    assert_eq!(changed(1, 0x80), Err(FrameError::Flags(0x80)));
+    assert_eq!(changed(1, FLAG_ZSTD), Err(FrameError::Compression));
     assert_eq!(changed(2, 0xff), Err(FrameError::TooLarge(0xff00_0005)));
     assert_eq!(changed(5, 4), Err(FrameError::Length));
     assert_eq!(changed(5, 6), Err(FrameError::Length));
@@ -109,4 +110,33 @@ fn malformed_frames_are_refused() {
     assert_eq!(header(&[0xa5, b'a']), Err(FrameError::Truncated));
     assert_eq!(pack(&[0xc1]), Err(FrameError::Reserved));
     assert_eq!(pack(&[0xcd]), Err(FrameError::Truncated));
+}
+
+#[test]
+fn large_compressible_bodies_are_compressed_within_their_declared_length() {
+    let value: Vec<String> = (0..400)
+        .map(|index| format!("a line of prose that repeats itself, number {index:>60}"))
+        .collect();
+    let frame = round_trip(&value);
+    assert_eq!(frame[1], FLAG_ZSTD);
+    assert!(frame.len() < declared_body_len(&frame).unwrap() / 4);
+    // A declaration smaller than what the body expands to is refused.
+    let mut lying = frame.clone();
+    lying[2..HEADER_BYTES].copy_from_slice(&16u32.to_be_bytes());
+    assert_eq!(unpack(&lying), Err(FrameError::Compression));
+}
+
+#[test]
+fn small_and_incompressible_bodies_are_sent_as_they_are() {
+    assert_eq!(round_trip(&"x".repeat(100))[1], 0);
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let noise: Vec<u64> = (0..4_000)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        })
+        .collect();
+    assert_eq!(round_trip(&noise)[1], 0);
 }
