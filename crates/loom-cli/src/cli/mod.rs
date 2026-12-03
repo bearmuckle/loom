@@ -45,6 +45,7 @@
 //! | `providers login-status` | `Provider/GetGitHubCopilotLoginStatus` |
 //! | `jev status`, `jev ask` | none: the local key file and the decision model |
 //! | `jev triage` | `Session/GetAgentSessionSnapshotMetadata`, `Filesystem/GetSessionFilesystemSnapshot`, plus `Collaboration/GetRunRevision` and `Collaboration/ControlRun` with `Approve` under `--apply` |
+//! | `wire dump` | none: renders a captured frame file |
 //! | `delete` | `Project/GetProjectSnapshotForSession`, `Session/DeleteAgentSession` |
 //! | `session archive` | `Project/GetProjectSnapshotForSession`, `Session/ArchiveAgentSession` |
 //! | `session delete` | `Project/GetProjectSnapshotForSession`, `Session/DeleteAgentSession` |
