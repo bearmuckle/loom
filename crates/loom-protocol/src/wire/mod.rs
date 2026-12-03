@@ -3,9 +3,9 @@
 //!
 //! ```text
 //! byte 0     format version
-//! byte 1     flags (none defined)
+//! byte 1     flags: [`FLAG_ZSTD`]
 //! bytes 2-5  decoded body length, big endian
-//! body       MessagePack, with back-references
+//! body       MessagePack with back-references, zstd compressed when flagged
 //! ```
 //!
 //! The dictionary starts as [`table::STATIC_STRINGS`]. Every string or binary
@@ -19,8 +19,10 @@ use std::{collections::HashMap, ops::RangeInclusive};
 
 use thiserror::Error;
 
+mod compression;
 mod table;
 
+pub use compression::COMPRESSION_THRESHOLD_BYTES;
 pub use table::STATIC_STRINGS;
 
 /// The frame format this build writes and reads.
@@ -34,6 +36,9 @@ pub const SHARED_LENGTHS: RangeInclusive<usize> = 2..=64;
 pub const MAX_DICTIONARY_ENTRIES: usize = 4096;
 /// The largest body any frame may declare, whatever a transport's own limit.
 pub const MAX_DECODED_BODY_BYTES: usize = 256 * 1024 * 1024;
+
+/// The body is a zstd frame.
+pub const FLAG_ZSTD: u8 = 0x01;
 
 const REFERENCE: u8 = 0xc1;
 
@@ -53,6 +58,8 @@ pub enum FrameError {
     Reference(u64),
     #[error("the body holds a byte MessagePack does not define")]
     Reserved,
+    #[error("the compressed body cannot be decompressed within its declared length")]
+    Compression,
 }
 
 /// One MessagePack token: a scalar, a whole string, binary or extension value,
@@ -199,6 +206,11 @@ pub fn pack(body: &[u8]) -> Result<Vec<u8>, FrameError> {
             }
         }
     }
+    if let Some(compressed) = compression::compress(&out[HEADER_BYTES..]) {
+        out.truncate(HEADER_BYTES);
+        out[1] = FLAG_ZSTD;
+        out.extend_from_slice(&compressed);
+    }
     Ok(out)
 }
 
@@ -220,8 +232,9 @@ pub fn unpack(frame: &[u8]) -> Result<Vec<u8>, FrameError> {
     if header[0] != FORMAT_VERSION {
         return Err(FrameError::Version(header[0]));
     }
-    if header[1] != 0 {
-        return Err(FrameError::Flags(header[1]));
+    let flags = header[1];
+    if flags & !FLAG_ZSTD != 0 {
+        return Err(FrameError::Flags(flags));
     }
     let declared = declared_body_len(frame).ok_or(FrameError::Truncated)?;
     if declared > MAX_DECODED_BODY_BYTES {
@@ -230,7 +243,15 @@ pub fn unpack(frame: &[u8]) -> Result<Vec<u8>, FrameError> {
     let mut out = Vec::with_capacity(declared.min(1024 * 1024));
     let fixed = static_tokens();
     let mut seen: Vec<&[u8]> = Vec::new();
-    let mut rest = &frame[HEADER_BYTES..];
+    let decompressed;
+    // References only shorten a body, so the declared length also bounds the
+    // decompression.
+    let mut rest = if flags & FLAG_ZSTD == 0 {
+        &frame[HEADER_BYTES..]
+    } else {
+        decompressed = compression::decompress(&frame[HEADER_BYTES..], declared)?;
+        &decompressed[..]
+    };
     while let Some(&marker) = rest.first() {
         let value: &[u8] = if marker == REFERENCE {
             let (index, width) = read_reference(&rest[1..])?;
