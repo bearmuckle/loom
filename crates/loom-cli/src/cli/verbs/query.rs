@@ -43,7 +43,11 @@ pub(super) async fn doctor<C: Client>(
         _ => return Err(Failure::unexpected(request_id, "participant")),
     };
     let (request_id, response) = caller
-        .call(ClientRequest::Control(ControlRequest::GetWorkerNodeStatus))
+        .call(ClientRequest::Control(
+            ControlRequest::GetWorkerNodeStatus {
+                known_capabilities: None,
+            },
+        ))
         .await?;
     let node = match response {
         ServerResponse::Control(ControlResponse::WorkerNodeStatus(node)) => node,

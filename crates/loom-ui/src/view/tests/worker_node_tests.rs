@@ -784,6 +784,18 @@ fn refreshed_worker_status_replaces_initial_unavailable_percentages() {
 }
 
 #[test]
+fn a_refresh_without_a_capability_list_keeps_the_held_one() {
+    let mut nodes = vec![node(1, false)];
+    nodes[0].status.capabilities =
+        loom_core::CapabilitySet::new([loom_core::Capability::ReadAgentSession]);
+    let held = nodes[0].status.capabilities.clone();
+    let mut refreshed = nodes[0].status.clone();
+    refreshed.capabilities = loom_core::CapabilitySet::default();
+    update_worker_node_status(&mut nodes, 1, refreshed);
+    assert_eq!(nodes[0].status.capabilities, held);
+}
+
+#[test]
 fn session_snapshot_request_targets_its_session() {
     let session_id = AgentSessionId::new();
     assert_eq!(

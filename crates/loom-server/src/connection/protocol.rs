@@ -990,7 +990,7 @@ impl InProcessConnection {
             | ClientRequest::Control(ControlRequest::SetArchiveRetentionPolicy { .. })
             | ClientRequest::Workspace(WorkspaceRequest::ListWorkspaces)
             | ClientRequest::Provider(ProviderRequest::ListModels)
-            | ClientRequest::Control(ControlRequest::GetWorkerNodeStatus)
+            | ClientRequest::Control(ControlRequest::GetWorkerNodeStatus { .. })
             | ClientRequest::Provider(ProviderRequest::ListProviders)
             | ClientRequest::Repository(RepositoryRequest::SearchGitHubRepositories {
                 session_id: None,

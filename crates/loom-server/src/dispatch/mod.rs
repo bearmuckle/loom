@@ -32,7 +32,7 @@ impl InProcessConnection {
             | ClientRequest::Control(ControlRequest::DiscoverCapabilities) => {
                 unreachable!("capability requests are handled before dispatch")
             }
-            ClientRequest::Control(ControlRequest::GetWorkerNodeStatus) => {
+            ClientRequest::Control(ControlRequest::GetWorkerNodeStatus { .. }) => {
                 self.control_dispatch(request, request_id)
             }
             ClientRequest::Control(ControlRequest::GetArchiveRetentionPolicy)

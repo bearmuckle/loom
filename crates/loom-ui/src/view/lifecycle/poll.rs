@@ -762,7 +762,7 @@ impl LoomView {
                                 ));
                             }
                         };
-                        let status = match worker_node_status(&connection) {
+                        let status = match worker_node_status(&connection, None) {
                             Ok(status) => status,
                             Err(error) => {
                                 let cleanup_failed = connection.close().is_err();
@@ -894,13 +894,22 @@ impl LoomView {
             return;
         };
 
+        // The worker leaves out a capability list this node already holds.
+        let known = self
+            .worker_nodes
+            .iter()
+            .find(|node| node.id == id)
+            .map(|node| &node.status.capabilities)
+            .filter(|capabilities| !capabilities.is_empty())
+            .map(|capabilities| capabilities.digest());
+
         cx.spawn(async move |view, cx| {
             #[cfg(not(target_family = "wasm"))]
             let results = cx
-                .background_spawn(async move { worker_node_status(&connection) })
+                .background_spawn(async move { worker_node_status(&connection, known) })
                 .await;
             #[cfg(target_family = "wasm")]
-            let results = worker_node_status_async(&connection).await;
+            let results = worker_node_status_async(&connection, known).await;
 
             view.update(cx, |view, cx| {
                 let mut recovered = false;

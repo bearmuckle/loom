@@ -27,7 +27,12 @@ pub enum ControlRequest {
 
     DiscoverCapabilities,
 
-    GetWorkerNodeStatus,
+    GetWorkerNodeStatus {
+        /// [`CapabilitySet::digest`] of the list the caller already holds for
+        /// this worker. An answer whose list has that digest omits it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        known_capabilities: Option<u64>,
+    },
 
     GetArchiveRetentionPolicy,
 

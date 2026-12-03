@@ -270,7 +270,9 @@ fn a_pre_login_connection_is_refused_everything_but_sign_in() {
     assert!(matches!(
         send(
             &connection,
-            ClientRequest::Control(ControlRequest::GetWorkerNodeStatus)
+            ClientRequest::Control(ControlRequest::GetWorkerNodeStatus {
+                known_capabilities: None
+            })
         )
         .unwrap(),
         ServerResponse::Control(ControlResponse::WorkerNodeStatus(_))

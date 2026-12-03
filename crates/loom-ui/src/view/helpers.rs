@@ -3506,9 +3506,13 @@ pub(crate) fn remove_worker_node_entry(
 pub(crate) fn update_worker_node_status(
     nodes: &mut [WorkerNodeEntry],
     id: u64,
-    status: WorkerNodeStatus,
+    mut status: WorkerNodeStatus,
 ) -> Option<String> {
     let node = nodes.iter_mut().find(|node| node.id == id)?;
+    // An omitted list means the one this node already holds.
+    if status.capabilities.is_empty() {
+        status.capabilities = std::mem::take(&mut node.status.capabilities);
+    }
     let recovered = !node.status.online && status.online;
     let message = recovered.then(|| format!("Worker node {} is online", status.name));
     node.status = status;

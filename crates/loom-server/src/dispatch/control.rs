@@ -7,9 +7,13 @@ impl InProcessConnection {
         _request_id: RequestId,
     ) -> Result<ServerResponse> {
         match request {
-            ClientRequest::Control(ControlRequest::GetWorkerNodeStatus) => {
+            ClientRequest::Control(ControlRequest::GetWorkerNodeStatus { known_capabilities }) => {
+                let mut status = self.worker_node_status()?;
+                if known_capabilities == Some(status.capabilities.digest()) {
+                    status.capabilities = CapabilitySet::default();
+                }
                 Ok(ServerResponse::Control(ControlResponse::WorkerNodeStatus(
-                    self.worker_node_status()?,
+                    status,
                 )))
             }
             ClientRequest::Control(ControlRequest::GetArchiveRetentionPolicy) => {

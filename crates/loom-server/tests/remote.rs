@@ -309,7 +309,9 @@ async fn events(
 async fn worker_status(connection: &mut WebSocketConnection) -> WorkerNodeStatus {
     match connection
         .request(RequestEnvelope::new(ClientRequest::Control(
-            ControlRequest::GetWorkerNodeStatus,
+            ControlRequest::GetWorkerNodeStatus {
+                known_capabilities: None,
+            },
         )))
         .await
         .unwrap()

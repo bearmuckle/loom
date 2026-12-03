@@ -678,9 +678,12 @@ pub(crate) fn negotiate(connection: &ClientConnection) -> Result<NegotiationResu
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn worker_node_status(
     connection: &ClientConnection,
+    known_capabilities: Option<u64>,
 ) -> Result<WorkerNodeStatus, LoomError> {
     let response = connection.request_with_timeout(
-        RequestEnvelope::new(ClientRequest::Control(ControlRequest::GetWorkerNodeStatus)),
+        RequestEnvelope::new(ClientRequest::Control(
+            ControlRequest::GetWorkerNodeStatus { known_capabilities },
+        )),
         Duration::from_secs(15),
     );
     match response.result? {
@@ -692,10 +695,13 @@ pub(crate) fn worker_node_status(
 #[cfg(target_family = "wasm")]
 pub(crate) async fn worker_node_status_async(
     connection: &ClientConnection,
+    known_capabilities: Option<u64>,
 ) -> Result<WorkerNodeStatus, LoomError> {
     let response = request_with_timeout(
         connection,
-        RequestEnvelope::new(ClientRequest::Control(ControlRequest::GetWorkerNodeStatus)),
+        RequestEnvelope::new(ClientRequest::Control(
+            ControlRequest::GetWorkerNodeStatus { known_capabilities },
+        )),
         BROWSER_REQUEST_TIMEOUT_MILLIS,
     )
     .await?;
@@ -716,7 +722,11 @@ pub(crate) async fn probe_worker_connection(
 ) -> Result<(), LoomError> {
     let response = request_with_timeout(
         connection,
-        RequestEnvelope::new(ClientRequest::Control(ControlRequest::GetWorkerNodeStatus)),
+        RequestEnvelope::new(ClientRequest::Control(
+            ControlRequest::GetWorkerNodeStatus {
+                known_capabilities: None,
+            },
+        )),
         BROWSER_PROBE_TIMEOUT_MILLIS,
     )
     .await?;
@@ -1799,7 +1809,7 @@ mod tests {
                     &loom_local::RemoteConnectionOptions::default(),
                 )?;
                 negotiate(&connection)?;
-                let status = worker_node_status(&connection)?;
+                let status = worker_node_status(&connection, None)?;
                 connection.close()?;
                 Ok::<_, LoomError>(status)
             })

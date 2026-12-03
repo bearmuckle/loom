@@ -39,7 +39,11 @@ pub(super) async fn node<C: Client>(
     let mut caller = Caller::new(client);
     handshake(&mut caller, &invocation.verb).await?;
     let (request_id, response) = caller
-        .call(ClientRequest::Control(ControlRequest::GetWorkerNodeStatus))
+        .call(ClientRequest::Control(
+            ControlRequest::GetWorkerNodeStatus {
+                known_capabilities: None,
+            },
+        ))
         .await?;
     let node = match response {
         ServerResponse::Control(ControlResponse::WorkerNodeStatus(node)) => node,

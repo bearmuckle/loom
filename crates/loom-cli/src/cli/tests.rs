@@ -601,7 +601,9 @@ fn peek_names_the_time_each_event_records_and_the_read_time_otherwise() {
 fn worker_node(connection: &InProcessConnection) -> loom_protocol::WorkerNodeStatus {
     match connection
         .request(RequestEnvelope::new(ClientRequest::Control(
-            ControlRequest::GetWorkerNodeStatus,
+            ControlRequest::GetWorkerNodeStatus {
+                known_capabilities: None,
+            },
         )))
         .result
     {
@@ -6381,7 +6383,7 @@ fn node_prints_one_line_per_field_and_the_json_envelope() {
         Wrapped::new(InProcessClient::new(&fixture.backend)).after(move |request, response| {
             if matches!(
                 request,
-                ClientRequest::Control(ControlRequest::GetWorkerNodeStatus)
+                ClientRequest::Control(ControlRequest::GetWorkerNodeStatus { .. })
             ) {
                 response.result = Ok(ServerResponse::Control(ControlResponse::WorkerNodeStatus(
                     scripted.clone(),
