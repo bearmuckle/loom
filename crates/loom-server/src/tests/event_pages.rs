@@ -310,9 +310,9 @@ fn an_event_above_the_response_bound_is_reported_instead_of_dropped() {
         .next()
         .expect("the unfit event should be journaled");
     assert_eq!(unfit_envelope.sequence, unfit);
-    let encoded_size = encode_event(&unfit_envelope)
-        .expect("the unfit event should encode")
-        .len();
+    let encoded_size = loom_protocol::frame_len(
+        &encode_event(&unfit_envelope).expect("the unfit event should encode"),
+    );
     assert_eq!(error.code, ErrorCode::PayloadTooLarge);
     assert!(
         !error.retryable,
@@ -436,17 +436,18 @@ fn an_event_that_cannot_fit_a_snapshot_is_reported_by_name() {
         .request(stale_epoch_request(session_id, None))
         .result
         .expect_err("a snapshot whose newest event cannot fit must be reported");
-    let encoded_size = encode_event(
-        &backend
-            .journal()
-            .unwrap()
-            .events_since(Some(session_id), None)
-            .into_iter()
-            .find(|event| event.sequence == unfit)
-            .expect("the unfit event should be journaled"),
-    )
-    .expect("the unfit event should encode")
-    .len();
+    let encoded_size = loom_protocol::frame_len(
+        &encode_event(
+            &backend
+                .journal()
+                .unwrap()
+                .events_since(Some(session_id), None)
+                .into_iter()
+                .find(|event| event.sequence == unfit)
+                .expect("the unfit event should be journaled"),
+        )
+        .expect("the unfit event should encode"),
+    );
     assert_eq!(error.code, ErrorCode::PayloadTooLarge);
     assert!(
         !error.retryable,

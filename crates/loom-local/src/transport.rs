@@ -253,11 +253,11 @@ impl WebSocketConnection {
                 false,
             )
         })?;
-        if bytes.len() > self.max_frame_bytes {
+        if loom_protocol::frame_len(&bytes) > self.max_frame_bytes {
             return Err(frame_too_large_error(
                 "remote request",
                 request_id,
-                bytes.len(),
+                loom_protocol::frame_len(&bytes),
                 self.max_frame_bytes,
             ));
         }
@@ -290,7 +290,7 @@ impl WebSocketConnection {
             match message.map_err(socket_error)? {
                 ClientMessage::Text(_) => return Err(text_frame_error()),
                 ClientMessage::Binary(bytes) => {
-                    if bytes.len() > self.max_frame_bytes {
+                    if loom_protocol::frame_len(&bytes) > self.max_frame_bytes {
                         // The size check runs before decoding.
                         if let Some(error) = self.oversized_inbound_frame(&bytes, request_id) {
                             return Err(error);

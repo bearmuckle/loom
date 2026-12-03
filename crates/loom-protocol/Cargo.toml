@@ -13,3 +13,11 @@ serde.workspace = true
 serde_json.workspace = true
 rmp-serde.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+ciborium.workspace = true
+postcard.workspace = true
+
+[[bench]]
+name = "wire_codecs"
+harness = false

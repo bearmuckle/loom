@@ -789,7 +789,7 @@ pub(super) async fn handle_socket(
                     Ok(Message::Binary(bytes)) => {
                         last_activity = Instant::now();
                         touch();
-                        if let Some(close) = process_text(
+                        if let Some(close) = process_frame(
                             &bytes,
                             &connection,
                             &message_sender,
@@ -841,7 +841,7 @@ pub(super) async fn handle_socket(
 /// of requests running is answered with [`ErrorCode::Backpressure`] naming the
 /// limit, so the client learns its request was refused rather than started, and
 /// the connection stays open. See [`InFlightLimits`].
-pub(super) async fn process_text(
+pub(super) async fn process_frame(
     bytes: &[u8],
     connection: &InProcessConnection,
     outgoing: &mpsc::Sender<Message>,
@@ -850,8 +850,8 @@ pub(super) async fn process_text(
     limits: &ConnectionLimits,
 ) -> Option<CloseFrame> {
     let max_frame_bytes = limits.max_frame_bytes;
-    if bytes.len() > max_frame_bytes {
-        let received = bytes.len();
+    let received = loom_protocol::frame_len(bytes);
+    if received > max_frame_bytes {
         if let Some(request_id) = frame_request_id(bytes) {
             let response = ResponseEnvelope::failure(
                 request_id,

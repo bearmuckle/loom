@@ -31,7 +31,7 @@ impl FeedItem for ServerEventEnvelope {
 
     fn encoded_bytes(&self) -> Result<usize> {
         loom_protocol::encode_event(self)
-            .map(|bytes| bytes.len())
+            .map(|bytes| loom_protocol::frame_len(&bytes))
             .map_err(|error| {
                 LoomError::new(
                     ErrorCode::Internal,
