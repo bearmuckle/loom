@@ -427,7 +427,6 @@ mod tests {
         assert_eq!(projected, renamed);
 
         let envelope = ServerEventEnvelope {
-            protocol_version: CURRENT_PROTOCOL_VERSION,
             sequence: EventSequence::new(4),
             session_id,
             event: ServerEvent::Agent {
@@ -462,7 +461,6 @@ mod tests {
         ));
 
         let workspace_event = WorkspaceFeedEvent::Workspace(WorkspaceEventEnvelope {
-            protocol_version: CURRENT_PROTOCOL_VERSION,
             sequence: EventSequence::new(5),
             workspace_id: loom_core::WorkspaceId::new(),
             event: WorkspaceEvent::Renamed {

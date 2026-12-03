@@ -118,11 +118,14 @@ pub(crate) const BEARER_SUBPROTOCOL_PREFIX: &str = "loom.bearer.";
 /// failed credential.
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 pub(crate) fn browser_subprotocols(token: &str) -> Vec<String> {
-    if token.is_empty() {
-        Vec::new()
-    } else {
-        vec![format!("{BEARER_SUBPROTOCOL_PREFIX}{token}")]
+    // The format entry comes first so a listener can refuse an old client by
+    // the handshake alone, whether or not it carries a token; a browser cannot
+    // set handshake headers, so this is its only place to announce it.
+    let mut protocols = vec![loom_protocol::WIRE_SUBPROTOCOL.to_owned()];
+    if !token.is_empty() {
+        protocols.push(format!("{BEARER_SUBPROTOCOL_PREFIX}{token}"));
     }
+    protocols
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -1523,10 +1526,11 @@ mod tests {
 
     #[test]
     fn an_empty_token_offers_no_bearer_subprotocol() {
-        assert!(browser_subprotocols("").is_empty());
+        let wire = loom_protocol::WIRE_SUBPROTOCOL.to_owned();
+        assert_eq!(browser_subprotocols(""), vec![wire.clone()]);
         assert_eq!(
             browser_subprotocols("browser-secret"),
-            vec!["loom.bearer.browser-secret".to_owned()]
+            vec![wire, "loom.bearer.browser-secret".to_owned()]
         );
     }
 

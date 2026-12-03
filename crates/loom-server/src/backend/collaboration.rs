@@ -9,11 +9,8 @@ impl InProcessBackend {
     /// the same policy as the rest of the session history. It is never added
     /// to a run's model messages.
     pub(crate) fn record_collaboration(&self, entry: loom_core::CollaborationEntry) -> Result<()> {
-        self.journal()?.append_server_event(
-            CURRENT_PROTOCOL_VERSION,
-            entry.session_id,
-            ServerEvent::Collaboration { entry },
-        );
+        self.journal()?
+            .append_server_event(entry.session_id, ServerEvent::Collaboration { entry });
         Ok(())
     }
 
@@ -22,11 +19,8 @@ impl InProcessBackend {
         let entries = self.access.roster(session_id);
         match self.journal() {
             Ok(mut journal) => {
-                journal.append_server_event(
-                    CURRENT_PROTOCOL_VERSION,
-                    session_id,
-                    ServerEvent::SessionRosterChanged { entries },
-                );
+                journal
+                    .append_server_event(session_id, ServerEvent::SessionRosterChanged { entries });
             }
             Err(error) => {
                 log::warn!("[loom-server] could not publish roster of {session_id}: {error}");

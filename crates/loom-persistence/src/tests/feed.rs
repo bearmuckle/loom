@@ -138,7 +138,6 @@ fn run_checkpoint_is_scoped_and_rolls_back_session_and_run_with_feed_failure() {
         next_sequence: EventSequence::new(1),
         retention_limit: 250,
         events: vec![ServerEventEnvelope {
-            protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
             sequence: EventSequence::new(1),
             session_id: invalid_session_id,
             event: loom_model::ServerEvent::AgentSessionCreated {
@@ -285,7 +284,6 @@ fn run_checkpoint_is_scoped_and_rolls_back_session_and_run_with_feed_failure() {
         next_sequence: EventSequence::new(1),
         retention_limit: 250,
         events: vec![ServerEventEnvelope {
-            protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
             sequence: EventSequence::new(1),
             session_id: session.id,
             event: loom_model::ServerEvent::AgentSessionCreated {
@@ -498,7 +496,6 @@ fn run_interactions_round_trip_and_commit_atomically_with_the_feed() {
     };
     let run_summaries = BTreeMap::from([(run_id, summary.clone())]);
     let input_event = loom_model::ServerEventEnvelope {
-        protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
         sequence: EventSequence::new(1),
         session_id: session.id,
         event: loom_model::ServerEvent::Agent {
@@ -575,7 +572,6 @@ fn run_interactions_round_trip_and_commit_atomically_with_the_feed() {
     summary.execution_state = Some(execution.clone());
     summary.interactions = Some(vec![interaction.clone()]);
     let resolved_event = loom_model::ServerEventEnvelope {
-        protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
         sequence: EventSequence::new(2),
         session_id: session.id,
         event: loom_model::ServerEvent::Agent {
@@ -799,7 +795,6 @@ fn reconnect_feed_is_indexed_bounded_and_atomic_with_catalog_writes() {
         .into_iter()
         .map(
             |(sequence, session_id, event_snapshot)| ServerEventEnvelope {
-                protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
                 sequence: EventSequence::new(sequence),
                 session_id,
                 event: loom_model::ServerEvent::AgentSessionCreated {
@@ -860,7 +855,6 @@ fn reconnect_feed_is_indexed_bounded_and_atomic_with_catalog_writes() {
         retention_limit: 100,
         events: vec![
             ServerEventEnvelope {
-                protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
                 sequence: EventSequence::new(5),
                 session_id,
                 event: loom_model::ServerEvent::AgentSessionCreated {
@@ -868,7 +862,6 @@ fn reconnect_feed_is_indexed_bounded_and_atomic_with_catalog_writes() {
                 },
             },
             ServerEventEnvelope {
-                protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
                 sequence: EventSequence::new(6),
                 session_id: second_session_id,
                 event: loom_model::ServerEvent::AgentSessionCreated {
@@ -961,7 +954,6 @@ fn workspace_reconnect_feed_is_isolated_indexed_and_tracks_pruning() {
         backend: None,
     };
     let event = |sequence, id, workspace_id| ServerEventEnvelope {
-        protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
         sequence: EventSequence::new(sequence),
         session_id: id,
         event: loom_model::ServerEvent::AgentSessionCreated {
@@ -1054,7 +1046,6 @@ fn feed_save_diagnostics_name_the_offending_sequence() {
         next_sequence: EventSequence::new(1),
         retention_limit: 100,
         events: vec![ServerEventEnvelope {
-            protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
             sequence: EventSequence::new(2),
             session_id: snapshot.id,
             event: loom_model::ServerEvent::AgentSessionArchived {
@@ -1076,7 +1067,6 @@ fn feed_save_diagnostics_name_the_offending_sequence() {
         retention_limit: 100,
         events: Vec::new(),
         workspace_events: vec![WorkspaceEventEnvelope {
-            protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
             sequence: EventSequence::new(2),
             workspace_id: snapshot.workspace_id,
             event: loom_model::WorkspaceEvent::Renamed {
@@ -1119,14 +1109,12 @@ fn session_and_workspace_feed_share_the_global_payload_budget() {
         next_sequence: EventSequence::new(3),
         retention_limit: 100,
         events: vec![ServerEventEnvelope {
-            protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
             sequence: EventSequence::new(1),
             session_id,
             event: loom_model::ServerEvent::AgentSessionCreated { snapshot },
         }],
         workspace_events: vec![
             WorkspaceEventEnvelope {
-                protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
                 sequence: EventSequence::new(2),
                 workspace_id,
                 event: loom_model::WorkspaceEvent::Renamed {
@@ -1134,7 +1122,6 @@ fn session_and_workspace_feed_share_the_global_payload_budget() {
                 },
             },
             WorkspaceEventEnvelope {
-                protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
                 sequence: EventSequence::new(3),
                 workspace_id,
                 event: loom_model::WorkspaceEvent::Renamed {
@@ -1182,7 +1169,6 @@ fn incremental_feed_rows_resolve_each_session_workspace_and_reject_unknown_sessi
         .unwrap();
     let event = |session_id: AgentSessionId, workspace_id: WorkspaceId, sequence: u64| {
         ServerEventEnvelope {
-            protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
             sequence: EventSequence::new(sequence),
             session_id,
             event: loom_model::ServerEvent::AgentSessionCreated {

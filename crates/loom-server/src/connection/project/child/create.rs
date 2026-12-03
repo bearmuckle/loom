@@ -627,14 +627,12 @@ impl InProcessConnection {
         }
         if was_created {
             self.backend.journal()?.append_server_event(
-                CURRENT_PROTOCOL_VERSION,
                 parent_session_id,
                 ServerEvent::ProjectAgentCreated {
                     agent: child.clone(),
                 },
             );
             self.backend.journal()?.append_server_event(
-                CURRENT_PROTOCOL_VERSION,
                 parent_session_id,
                 ServerEvent::ProjectTaskUpdated {
                     task: persisted_task.clone(),

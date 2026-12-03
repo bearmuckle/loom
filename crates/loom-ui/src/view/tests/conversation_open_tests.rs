@@ -127,7 +127,7 @@ fn a_session_load_without_a_run_clears_the_hold(cx: &mut TestAppContext) {
 fn a_run_projection_keeps_the_hold_until_the_transcript_ladder_completes(cx: &mut TestAppContext) {
     const TASK: &str = "hold the conversation until the ladder completes";
     cx.update(gpui_kit::init);
-    let (backend, connection, session, protocol_version) = completed_demo_session(TASK);
+    let (backend, connection, session) = completed_demo_session(TASK);
     // The durable half of the reopen: the full snapshot, which carries the run.
     let snapshot = connection.request(RequestEnvelope::new(ClientRequest::Session(
         SessionRequest::GetAgentSessionSnapshot {
@@ -154,7 +154,7 @@ fn a_run_projection_keeps_the_hold_until_the_transcript_ladder_completes(cx: &mu
         connection,
         session.clone(),
         TASK,
-        protocol_version,
+        loom_core::CURRENT_PROTOCOL_VERSION,
     );
     view.update(cx, |view, cx| {
         view.conversation_opening = true;
@@ -300,14 +300,14 @@ fn refused_loads_leave_the_hold_cleared(cx: &mut TestAppContext) {
 fn a_poll_driven_resync_does_not_set_the_hold(cx: &mut TestAppContext) {
     const TASK: &str = "resync without blanking the conversation";
     cx.update(gpui_kit::init);
-    let (backend, connection, session, protocol_version) = completed_demo_session(TASK);
+    let (backend, connection, session) = completed_demo_session(TASK);
     let view = open_selected_session_view(
         cx,
         backend,
         connection,
         session.clone(),
         TASK,
-        protocol_version,
+        loom_core::CURRENT_PROTOCOL_VERSION,
     );
     view.update(cx, |view, cx| {
         assert!(

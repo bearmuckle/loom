@@ -59,7 +59,6 @@ impl InProcessConnection {
                 .load_delegated_task(task.task_id)?
                 .ok_or_else(|| LoomError::not_found("delegated task", task.task_id))?;
             self.backend.journal()?.append_server_event(
-                CURRENT_PROTOCOL_VERSION,
                 task.requester_session_id,
                 ServerEvent::ProjectTaskUpdated { task: task.clone() },
             );
@@ -152,7 +151,6 @@ impl InProcessConnection {
                     .load_delegated_task(task.task_id)?
                     .ok_or_else(|| LoomError::not_found("delegated task", task.task_id))?;
                 self.backend.journal()?.append_server_event(
-                    CURRENT_PROTOCOL_VERSION,
                     task.requester_session_id,
                     ServerEvent::ProjectTaskUpdated { task: task.clone() },
                 );
@@ -279,7 +277,6 @@ impl InProcessConnection {
             .load_delegated_task(task.task_id)?
             .ok_or_else(|| LoomError::not_found("delegated task", task.task_id))?;
         self.backend.journal()?.append_server_event(
-            CURRENT_PROTOCOL_VERSION,
             task.requester_session_id,
             ServerEvent::ProjectTaskUpdated { task: task.clone() },
         );
@@ -321,7 +318,6 @@ impl InProcessConnection {
                     .load_delegated_task(task.task_id)?
                     .ok_or_else(|| LoomError::not_found("delegated task", task.task_id))?;
                 self.backend.journal()?.append_server_event(
-                    CURRENT_PROTOCOL_VERSION,
                     task.requester_session_id,
                     ServerEvent::ProjectTaskUpdated { task: task.clone() },
                 );

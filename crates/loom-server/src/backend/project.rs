@@ -131,13 +131,11 @@ impl InProcessBackend {
             && let Some(parent_session_id) = agent.parent_session_id
         {
             self.journal()?.append_server_event(
-                CURRENT_PROTOCOL_VERSION,
                 parent_session_id,
                 ServerEvent::ProjectAgentUpdated { agent },
             );
         }
         self.journal()?.append_server_event(
-            CURRENT_PROTOCOL_VERSION,
             task.requester_session_id,
             ServerEvent::ProjectTaskUpdated { task },
         );
@@ -656,7 +654,6 @@ impl InProcessBackend {
         let message = persistence.accept_agent_message(request_id, &draft)?;
         if !already_accepted {
             self.journal()?.append_server_event(
-                CURRENT_PROTOCOL_VERSION,
                 draft.target_session_id,
                 ServerEvent::ProjectAgentMessageAccepted {
                     message: message.clone(),
@@ -664,7 +661,6 @@ impl InProcessBackend {
             );
             if !branch_route && draft.target_session_id != project.root_session_id {
                 self.journal()?.append_server_event(
-                    CURRENT_PROTOCOL_VERSION,
                     project.root_session_id,
                     ServerEvent::ProjectAgentMessageAccepted {
                         message: message.clone(),

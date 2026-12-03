@@ -15,8 +15,10 @@ use tokio::time::timeout;
 use tokio_tungstenite::{
     Connector, MaybeTlsStream, connect_async_tls_with_config,
     tungstenite::{
-        Error as TungsteniteError, Message as ClientMessage, client::IntoClientRequest,
-        handshake::client::Request as HandshakeRequest, http::header::AUTHORIZATION,
+        Error as TungsteniteError, Message as ClientMessage,
+        client::IntoClientRequest,
+        handshake::client::Request as HandshakeRequest,
+        http::header::{AUTHORIZATION, SEC_WEBSOCKET_PROTOCOL},
     },
 };
 
@@ -209,6 +211,7 @@ impl WebSocketTransport {
             )
         })?;
         apply_bearer_token(&mut request, &self.bearer_token)?;
+        apply_wire_protocol(&mut request)?;
         let connector = self.tls_client_config.clone().map(Connector::Rustls);
         let secure_for_secrets = remote_url_is_secure_for_secrets(&self.url);
         let (socket, _) = connect_async_tls_with_config(request, None, false, connector)
@@ -259,17 +262,7 @@ impl WebSocketConnection {
             ));
         }
         self.socket
-            .send(ClientMessage::Text(
-                String::from_utf8(bytes)
-                    .map_err(|error| {
-                        LoomError::new(
-                            ErrorCode::MalformedPayload,
-                            format!("remote request was not UTF-8: {error}"),
-                            false,
-                        )
-                    })?
-                    .into(),
-            ))
+            .send(ClientMessage::Binary(bytes.into()))
             .await
             .map_err(socket_error)?;
         loop {
@@ -295,38 +288,10 @@ impl WebSocketConnection {
                 }
             };
             match message.map_err(socket_error)? {
-                ClientMessage::Text(text) => {
-                    if text.len() > self.max_frame_bytes {
-                        // The check runs before decoding, so it sees every frame
-                        // on the socket, including events and other requests'
-                        // responses. An over-limit frame therefore only fails
-                        // the request it decodes as the response for; anything
-                        // else is drained and the wait continues, so concurrent
-                        // traffic cannot fail a request that did not cause it.
-                        if let Some(error) =
-                            self.oversized_inbound_frame(text.as_bytes(), request_id)
-                        {
-                            return Err(error);
-                        }
-                        continue;
-                    }
-                    if let Ok(response) = loom_protocol::decode_response(text.as_bytes()) {
-                        if response.request_id == request_id {
-                            return Ok(response);
-                        }
-                        continue;
-                    }
-                    if let Ok(event) = decode_event(text.as_bytes()) {
-                        self.buffer_event(event);
-                        continue;
-                    }
-                    return Err(LoomError::malformed_payload(
-                        "remote text frame is not a Loom response or event",
-                    ));
-                }
+                ClientMessage::Text(_) => return Err(text_frame_error()),
                 ClientMessage::Binary(bytes) => {
                     if bytes.len() > self.max_frame_bytes {
-                        // Same rule as the text arm above.
+                        // The size check runs before decoding.
                         if let Some(error) = self.oversized_inbound_frame(&bytes, request_id) {
                             return Err(error);
                         }
@@ -448,6 +413,15 @@ fn apply_bearer_token(request: &mut HandshakeRequest, bearer_token: &str) -> Res
         .parse()
         .map_err(|_| LoomError::invalid_request("bearer token contains invalid characters"))?;
     request.headers_mut().insert(AUTHORIZATION, value);
+    Ok(())
+}
+
+/// Announces the wire format, without which a worker refuses the handshake.
+fn apply_wire_protocol(request: &mut HandshakeRequest) -> Result<()> {
+    let value = loom_protocol::WIRE_SUBPROTOCOL
+        .parse()
+        .map_err(|_| LoomError::invalid_request("invalid wire subprotocol"))?;
+    request.headers_mut().insert(SEC_WEBSOCKET_PROTOCOL, value);
     Ok(())
 }
 
@@ -582,7 +556,41 @@ const TLS_FAILURE_MARKERS: [&str; 7] = [
     "handshake failure",
 ];
 
+/// Whether a handshake failed because the two sides share no wire format: this
+/// worker's explicit refusal, or an older one that selects no subprotocol.
+fn refuses_wire_format(error: &TungsteniteError) -> bool {
+    match error {
+        TungsteniteError::Http(response) => response.status().as_u16() == 426,
+        TungsteniteError::Protocol(
+            tokio_tungstenite::tungstenite::error::ProtocolError::SecWebSocketSubProtocolError(_),
+        ) => true,
+        _ => false,
+    }
+}
+
+/// The refusal of a text frame, which only a peer of an older major sends.
+fn text_frame_error() -> LoomError {
+    LoomError::new(
+        ErrorCode::UnsupportedProtocol,
+        format!(
+            "the worker sent a text frame; this client speaks the {} wire format",
+            loom_protocol::WIRE_SUBPROTOCOL
+        ),
+        false,
+    )
+}
+
 fn websocket_connect_error(error: TungsteniteError) -> LoomError {
+    if refuses_wire_format(&error) {
+        return LoomError::new(
+            ErrorCode::UnsupportedProtocol,
+            format!(
+                "the worker does not speak the {} wire format; upgrade the older of the two",
+                loom_protocol::WIRE_SUBPROTOCOL
+            ),
+            false,
+        );
+    }
     if matches!(
         error,
         TungsteniteError::Http(ref response)

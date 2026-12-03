@@ -22,7 +22,7 @@ use loom_server::{
 };
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, accept_async, connect_async,
+    MaybeTlsStream, WebSocketStream, accept_hdr_async, connect_async,
     tungstenite::{Message, client::IntoClientRequest},
 };
 
@@ -138,13 +138,41 @@ fn padding_request(bytes: usize) -> RequestEnvelope {
     }))
 }
 
+/// A handshake that announces the wire format.
+fn wire_request(
+    url: impl AsRef<str>,
+) -> tokio_tungstenite::tungstenite::handshake::client::Request {
+    let mut request = url.as_ref().into_client_request().unwrap();
+    request.headers_mut().insert(
+        "sec-websocket-protocol",
+        loom_protocol::WIRE_SUBPROTOCOL.parse().unwrap(),
+    );
+    request
+}
+
+/// Selects the wire format in a scripted peer's handshake, as a worker does.
+#[allow(clippy::result_large_err)]
+fn select_wire_protocol(
+    _request: &tokio_tungstenite::tungstenite::handshake::server::Request,
+    mut response: tokio_tungstenite::tungstenite::handshake::server::Response,
+) -> Result<
+    tokio_tungstenite::tungstenite::handshake::server::Response,
+    tokio_tungstenite::tungstenite::handshake::server::ErrorResponse,
+> {
+    response.headers_mut().insert(
+        "sec-websocket-protocol",
+        loom_protocol::WIRE_SUBPROTOCOL.parse().unwrap(),
+    );
+    Ok(response)
+}
+
 /// Opens a raw WebSocket to the test server, authenticated like a client but
 /// without a client-side frame limit of its own.
 async fn raw_socket(
     server: &loom_server::RunningRemoteServer,
     token: &str,
 ) -> WebSocketStream<MaybeTlsStream<TcpStream>> {
-    let mut request = server.websocket_url().into_client_request().unwrap();
+    let mut request = wire_request(server.websocket_url());
     request
         .headers_mut()
         .insert("authorization", format!("Bearer {token}").parse().unwrap());
@@ -156,13 +184,11 @@ async fn raw_socket(
 async fn next_text_frame(socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>) -> Vec<u8> {
     loop {
         match socket.next().await {
-            Some(Ok(Message::Text(text))) => return text.as_bytes().to_vec(),
+            Some(Ok(Message::Binary(bytes))) => return bytes.to_vec(),
             Some(Ok(Message::Ping(payload))) => {
                 socket.send(Message::Pong(payload)).await.unwrap();
             }
-            Some(Ok(Message::Pong(_)))
-            | Some(Ok(Message::Binary(_)))
-            | Some(Ok(Message::Frame(_))) => {}
+            Some(Ok(Message::Pong(_))) | Some(Ok(Message::Frame(_))) => {}
             other => panic!("expected a text frame, got {other:?}"),
         }
     }
@@ -337,8 +363,9 @@ async fn server_with_sign_in(
 async fn upgrade_without_a_credential(
     server: &loom_server::RunningRemoteServer,
 ) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, tokio_tungstenite::tungstenite::Error> {
-    let request = server.websocket_url().into_client_request().unwrap();
-    connect_async(request).await.map(|(socket, _)| socket)
+    connect_async(wire_request(server.websocket_url()))
+        .await
+        .map(|(socket, _)| socket)
 }
 
 #[tokio::test]
@@ -373,10 +400,7 @@ async fn an_upgrade_without_a_credential_is_a_pre_login_connection_when_sign_in_
         ControlRequest::DiscoverCapabilities,
     )))
     .unwrap();
-    socket
-        .send(Message::Text(String::from_utf8(discover).unwrap().into()))
-        .await
-        .unwrap();
+    socket.send(Message::Binary(discover.into())).await.unwrap();
     let response = decode_response(&next_text_frame(&mut socket).await).unwrap();
     assert!(matches!(
         response.result,
@@ -388,10 +412,7 @@ async fn an_upgrade_without_a_credential_is_a_pre_login_connection_when_sign_in_
         WorkspaceRequest::ListWorkspaces,
     )))
     .unwrap();
-    socket
-        .send(Message::Text(String::from_utf8(request).unwrap().into()))
-        .await
-        .unwrap();
+    socket.send(Message::Binary(request.into())).await.unwrap();
     let response = decode_response(&next_text_frame(&mut socket).await).unwrap();
     let error = response.result.unwrap_err();
     assert_eq!(error.code, ErrorCode::AuthenticationRequired);
@@ -1773,30 +1794,30 @@ async fn plaintext_remote_endpoints_require_the_insecure_opt_in() {
 async fn malformed_payloads_receive_structured_errors() {
     let (_backend, _auth, token, server) = server().await;
     let transport = WebSocketTransport::new(server.websocket_url(), token.token);
-    let mut request = transport.url().into_client_request().unwrap();
+    let mut request = wire_request(transport.url());
     request
         .headers_mut()
         .insert("authorization", "Bearer remote-test-token".parse().unwrap());
     let (mut socket, _) = connect_async(request).await.unwrap();
     socket
-        .send(Message::Text("{not-json".to_owned().into()))
+        .send(Message::Binary(b"\xc1not-msgpack".to_vec().into()))
         .await
         .unwrap();
     let response = loop {
         match socket.next().await {
-            Some(Ok(Message::Text(response))) => break response,
+            Some(Ok(Message::Binary(response))) => break response,
             Some(Ok(Message::Ping(payload))) => {
                 socket.send(Message::Pong(payload)).await.unwrap();
             }
             Some(Ok(Message::Pong(_))) => {}
-            Some(Ok(Message::Binary(_))) => {}
+            Some(Ok(Message::Text(_))) => {}
             Some(Ok(Message::Frame(_))) => {}
             Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
                 panic!("server did not return malformed payload response");
             }
         }
     };
-    let response = decode_response(response.as_bytes()).unwrap();
+    let response = decode_response(&response).unwrap();
     assert_eq!(
         response.result.unwrap_err().code,
         ErrorCode::MalformedPayload
@@ -1883,9 +1904,7 @@ async fn oversized_inbound_frames_are_correlated_or_closed_with_the_limit() {
     let encoded = encode_request(&request).unwrap();
     assert!(encoded.len() > limit);
     socket
-        .send(Message::Text(
-            String::from_utf8(encoded.clone()).unwrap().into(),
-        ))
+        .send(Message::Binary(encoded.clone().into()))
         .await
         .unwrap();
     let response = decode_response(&next_text_frame(&mut socket).await).unwrap();
@@ -1915,7 +1934,7 @@ async fn oversized_inbound_frames_are_correlated_or_closed_with_the_limit() {
     let mut socket = raw_socket(&server, &token.token).await;
     let oversized = "x".repeat(limit * 2);
     socket
-        .send(Message::Text(oversized.clone().into()))
+        .send(Message::Binary(oversized.clone().into_bytes().into()))
         .await
         .unwrap();
     let close = loop {
@@ -1924,9 +1943,7 @@ async fn oversized_inbound_frames_are_correlated_or_closed_with_the_limit() {
             Some(Ok(Message::Ping(payload))) => {
                 socket.send(Message::Pong(payload)).await.unwrap();
             }
-            Some(Ok(Message::Pong(_)))
-            | Some(Ok(Message::Binary(_)))
-            | Some(Ok(Message::Frame(_))) => {}
+            Some(Ok(Message::Pong(_))) | Some(Ok(Message::Frame(_))) => {}
             other => panic!("expected a close frame, got {other:?}"),
         }
     };
@@ -2107,16 +2124,16 @@ async fn an_oversized_frame_that_is_not_the_awaited_response_does_not_fail_the_r
     // request before answering the awaited request.
     let scripted = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(stream).await.unwrap();
+        let mut socket = accept_hdr_async(stream, select_wire_protocol)
+            .await
+            .unwrap();
         let request = loop {
             match socket.next().await {
-                Some(Ok(Message::Text(text))) => break decode_request(text.as_bytes()).unwrap(),
+                Some(Ok(Message::Binary(bytes))) => break decode_request(&bytes).unwrap(),
                 Some(Ok(Message::Ping(payload))) => {
                     socket.send(Message::Pong(payload)).await.unwrap();
                 }
-                Some(Ok(Message::Pong(_)))
-                | Some(Ok(Message::Binary(_)))
-                | Some(Ok(Message::Frame(_))) => {}
+                Some(Ok(Message::Pong(_))) | Some(Ok(Message::Frame(_))) => {}
                 other => panic!("expected a request frame, got {other:?}"),
             }
         };
@@ -2125,19 +2142,13 @@ async fn an_oversized_frame_that_is_not_the_awaited_response_does_not_fail_the_r
             LoomError::invalid_request("x".repeat(limit * 2)),
         ))
         .unwrap();
-        socket
-            .send(Message::Text(String::from_utf8(foreign).unwrap().into()))
-            .await
-            .unwrap();
+        socket.send(Message::Binary(foreign.into())).await.unwrap();
         let awaited = encode_response(&ResponseEnvelope::failure(
             request.request_id,
             LoomError::not_found("agent session", request.request_id),
         ))
         .unwrap();
-        socket
-            .send(Message::Text(String::from_utf8(awaited).unwrap().into()))
-            .await
-            .unwrap();
+        socket.send(Message::Binary(awaited.into())).await.unwrap();
     });
 
     let mut connection = WebSocketTransport::new(format!("ws://{address}/ws"), "token")
@@ -2284,11 +2295,7 @@ async fn a_pipelining_client_is_refused_at_the_in_flight_limit_and_keeps_control
         capabilities: support::capabilities(),
     }));
     pipelining
-        .send(Message::Text(
-            String::from_utf8(encode_request(&handshake).unwrap())
-                .unwrap()
-                .into(),
-        ))
+        .send(Message::Binary(encode_request(&handshake).unwrap().into()))
         .await
         .unwrap();
     let answer = tokio::time::timeout(Duration::from_secs(10), next_text_frame(&mut pipelining))
@@ -2300,11 +2307,7 @@ async fn a_pipelining_client_is_refused_at_the_in_flight_limit_and_keeps_control
 
     for frame in [&blocking, &refused, &control] {
         pipelining
-            .send(Message::Text(
-                String::from_utf8(encode_request(frame).unwrap())
-                    .unwrap()
-                    .into(),
-            ))
+            .send(Message::Binary(encode_request(frame).unwrap().into()))
             .await
             .unwrap();
     }

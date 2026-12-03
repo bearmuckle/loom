@@ -552,7 +552,6 @@ pub(crate) fn merged_event_page(
     page: ResponseEnvelope,
 ) -> ResponseEnvelope {
     let ResponseEnvelope {
-        protocol_version,
         request_id,
         result,
         replayed: _,
@@ -572,7 +571,6 @@ pub(crate) fn merged_event_page(
         ) => {
             events.extend(page_events);
             ResponseEnvelope {
-                protocol_version,
                 request_id,
                 result: Ok(ServerResponse::Events(EventsResponse::SessionEvents {
                     events,
@@ -583,7 +581,6 @@ pub(crate) fn merged_event_page(
             }
         }
         (_, result) => ResponseEnvelope {
-            protocol_version,
             request_id,
             result,
             replayed: false,

@@ -55,15 +55,6 @@ impl InProcessConnection {
         if let Some(presence) = self.presence() {
             presence.touch_request();
         }
-        if !request
-            .protocol_version
-            .is_compatible_with(CURRENT_PROTOCOL_VERSION)
-        {
-            return ResponseEnvelope::failure(
-                request_id,
-                unsupported_version_error(request.protocol_version),
-            );
-        }
         let durable_mutation = request.request.is_retryable_mutation();
         // Child controls can wait for an in-flight model call to observe its
         // stop flag. Keep them out of the global mutation gate, as the direct

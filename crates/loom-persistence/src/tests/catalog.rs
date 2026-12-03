@@ -1299,7 +1299,6 @@ fn workspace_only_events_share_the_cursor_and_persist_with_bounded_retention() {
     let store = FilePersistence::open(&path).unwrap();
     let workspace_id = WorkspaceId::new();
     let workspace_event = |sequence, name: &str| WorkspaceEventEnvelope {
-        protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
         sequence: EventSequence::new(sequence),
         workspace_id,
         event: loom_model::WorkspaceEvent::Renamed {
@@ -1699,7 +1698,6 @@ fn deleted_sessions_lose_their_rows_and_unused_content_in_one_transaction() {
         retention_limit: 250,
         events: vec![
             ServerEventEnvelope {
-                protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
                 sequence: EventSequence::new(1),
                 session_id: deleted_id,
                 event: loom_model::ServerEvent::AgentSessionArchived {
@@ -1707,7 +1705,6 @@ fn deleted_sessions_lose_their_rows_and_unused_content_in_one_transaction() {
                 },
             },
             ServerEventEnvelope {
-                protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
                 sequence: EventSequence::new(2),
                 session_id: survivor_id,
                 event: loom_model::ServerEvent::AgentSessionRenamed {
@@ -1719,7 +1716,6 @@ fn deleted_sessions_lose_their_rows_and_unused_content_in_one_transaction() {
         ],
         workspace_events: vec![
             WorkspaceEventEnvelope {
-                protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
                 sequence: EventSequence::new(3),
                 workspace_id,
                 event: loom_model::WorkspaceEvent::Renamed {
@@ -1727,7 +1723,6 @@ fn deleted_sessions_lose_their_rows_and_unused_content_in_one_transaction() {
                 },
             },
             WorkspaceEventEnvelope {
-                protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
                 sequence: EventSequence::new(4),
                 workspace_id,
                 event: loom_model::WorkspaceEvent::ConfigChanged { revision: 1 },
@@ -1773,7 +1768,6 @@ fn deleted_sessions_lose_their_rows_and_unused_content_in_one_transaction() {
     // deletion decodes the affected workspaces to find those rows.
     let legacy_workspace_row =
         serde_json::to_vec(&WorkspaceFeedEvent::Session(ServerEventEnvelope {
-            protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
             sequence: EventSequence::new(5),
             session_id: deleted_id,
             event: loom_model::ServerEvent::AgentSessionArchived {
@@ -2043,7 +2037,6 @@ fn session_deletion_rolls_back_when_a_workspace_feed_row_is_corrupt() {
         next_sequence: EventSequence::new(1),
         retention_limit: 250,
         events: vec![ServerEventEnvelope {
-            protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
             sequence: EventSequence::new(1),
             session_id: session.id,
             event: loom_model::ServerEvent::AgentSessionArchived {

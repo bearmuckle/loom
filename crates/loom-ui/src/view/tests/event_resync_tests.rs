@@ -114,7 +114,6 @@ pub(super) fn agent_envelope(
     event: AgentEvent,
 ) -> loom_protocol::ServerEventEnvelope {
     loom_protocol::ServerEventEnvelope {
-        protocol_version: CURRENT_PROTOCOL_VERSION,
         sequence: EventSequence::new(sequence),
         session_id,
         event: ServerEvent::Agent { event },
@@ -934,7 +933,6 @@ fn workspace_lifecycle_pages_are_followed_by_the_cursor_they_name() {
     let workspace_id = WorkspaceId::new();
     let lifecycle_event =
         |sequence: u64, session_id: AgentSessionId| loom_protocol::ServerEventEnvelope {
-            protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
             sequence: EventSequence::new(sequence),
             session_id,
             event: ServerEvent::AgentSessionArchived { session_id },
