@@ -14,17 +14,44 @@ Use a transport abstraction with these initial implementations:
 | Browser client and local/remote backend | WebSocket over HTTP(S) | HTTP request/stream endpoints where required by a host |
 | Native client and remote backend | QUIC when deployment supports it | WebSocket or HTTP/2-compatible stream |
 
-The protocol payload is independent of the transport. M4 implements the
-initial JSON WebSocket adapter through `loom-server::WebSocketTransport`;
-in-process clients continue to use the same typed envelopes. JSON is today's
-contract, and the planned migration to a binary encoding is a breaking
-major-version change: one wire format at a time, no dual-format window, and a
-client that does not speak the current format is refused at negotiation. The
-codec sits behind the same transport boundary, so request IDs and event
-sequences do not change. The
-[wire optimization plan](wire-optimization-plan.md) records what today's
-payloads cost, the structural reductions that come before a codec change, and
-the gate the binary encoding has to pass.
+The protocol payload is independent of the transport. The WebSocket adapter
+(`loom-server::WebSocketTransport`) carries binary frames; in-process clients
+use the same typed envelopes without encoding them. There is one wire format at
+a time: a client that does not speak it is refused at the handshake, so a worker
+and its clients upgrade together. The
+[wire optimization plan](wire-optimization-plan.md) records the measurements
+behind the format.
+
+## Wire format
+
+Protocol 12.0. A client offers the WebSocket subprotocol `loom.binary.v1`, next
+to its `loom.bearer.<token>` entry when it has one, and the listener selects it.
+A handshake without it is answered with HTTP 426 and `unsupported_protocol`; a
+text message closes the connection. Envelopes and events carry no
+`protocol_version`: the handshake and `Negotiate` fix it once per connection.
+
+| Bytes | Content |
+| --- | --- |
+| 0 | format version, `1` |
+| 1 | flags; `0x01`: the body is zstd compressed |
+| 2-5 | decoded body length, big endian |
+| 6- | MessagePack with named fields and back-references |
+
+- The dictionary starts as the published table in
+  `crates/loom-protocol/src/wire/table.rs`. Each literal string or binary value
+  of 2-64 bytes is appended to it, up to 4096 entries. A repeat is the byte
+  `0xc1` followed by the entry index as LEB128. The table is part of format
+  version 1; changing it needs a new version.
+- A body of 4 KiB or more is compressed when that saves at least a tenth. The
+  browser client decompresses but does not compress.
+- Frame limits apply to the decoded length. Decoding never produces more than
+  the declared length.
+- Session-scoped event lists carry `session_id` once, and per entry only for an
+  entry of another session. Workspace feeds keep it on every entry.
+- `loom-cli wire dump <file>` renders a captured frame as JSON. The wire itself
+  has no JSON mode.
+- `crates/loom-protocol/tests/fixtures/wire` fixes the encoding of a recorded
+  corpus.
 
 ## Protocol requirements
 
@@ -75,9 +102,8 @@ and repository IDs. The contract includes `DiscoverCapabilities`,
 Version compatibility is major-version based: a client may negotiate a newer
 minor version within the same major, while an incompatible major returns the
 existing `unsupported_protocol` error. Deployments must ensure or force clients
-to upgrade; old-client forward compatibility is not supported. The planned
-binary wire change raises the major version for that reason, so no release has
-to decode the previous format.
+to upgrade; old-client forward compatibility is not supported. Major 12 is the
+binary wire change; no release decodes the 11.x JSON frames.
 
 Approval policies are scoped to an agent session. Session snapshots
 include the effective approval policy and the session's `auto_approve_actions`
@@ -434,6 +460,9 @@ Session and run requests are sent to the recorded owner. If that node becomes
 unavailable or is removed, the session remains pinned there and is never
 silently moved to another backend.
 
+`GetWorkerNodeStatus` takes `known_capabilities`, a digest of the capability
+list the caller holds; the answer omits `capabilities` when it matches.
+
 `GetWorkerNodeStatus` reports CPU utilization and RAM usage as integer
 percentages when available. CPU utilization is sampled by the host system
 monitor between status requests (rather than inferred from CPU count or load
@@ -612,12 +641,21 @@ Protocol 11.7 adds `activity_detail` to the requests that carry transcript
 content: `GetSessionEvents`, `GetRecentSessionEvents`, `GetAgentRunSnapshot`,
 `GetAgentRunTranscriptPage`, `GetAgentSessionSnapshot`,
 `GetAgentSessionSnapshotMetadata`, and `GetAgentSessionInitialState`. It has
-three values:
+four values:
 
 - `replies`: the agent's replies plus a blocking approval or input prompt, with
   no provider reasoning and no tool content.
-- `activity`: replies and tool activity, without provider reasoning.
+- `activity`: replies and tool activity, without provider reasoning. Each
+  argument string and successful result is cut to 256 bytes, a failed result to
+  2 KiB.
+- `reasoning` (12.0): `activity` plus provider reasoning.
 - `full`: everything.
+
+`GetAgentRunToolActivity { run_id, tool_call_id }` returns one call's activity
+whole. `GetAgentSessionInitialState` carries the newest 64 activities of the
+active run and sets `older_activities_before` when more exist;
+`GetAgentRunActivityPage { run_id, before_timeline_ordinal, limit,
+activity_detail }` pages the older ones.
 
 The value is a projection, not a permission. A reduced level empties content
 fields but never drops an event or message record, because sequence numbers,
@@ -628,8 +666,12 @@ blocking approval or input prompt keeps its tool arguments at every level,
 because those arguments are the control the person answers. Run control state,
 usage, the plan, and the run summary are likewise returned unchanged.
 
-An omitted field means `full`, so a request that does not carry it (including
-one from an older client) is answered exactly as before.
+An omitted field means `full`.
+
+A run emits `ContextInspected` for its first step, when the budget or the
+compaction coverage changes, and when included or omitted tokens move by at
+least 1% of the input budget. `InspectAgentContext` returns the latest
+inspection.
 
 A live `ContextInspected` event keeps its totals, budget, and compaction note at
 every level, and its per-item breakdown only at `full`. A run journals one per
@@ -661,12 +703,10 @@ file scope a code delegation declared for its child's commit and the override
 recorded when a commit outside it lands, both reported on the project child
 worktree record; 11.21 adds the `rebase` project child control action and the
 optional `onto` target it replays a finished child's own commits onto; 11.22
-adds event subscriptions. Every
-addition is a new enum
-variant, a capability, or a field with a compatible default (an omitted field
-keeps the older behavior), so clients of an older 11.x minor keep working; they
-simply never send the new requests, negotiate the new capability, or ask for
-the new behavior.
+adds event subscriptions. 12.0 is the binary wire format and the payload
+changes described under [wire format](#wire-format) and
+[activity detail](#activity-detail). Within a major, every addition is a new
+enum variant, a capability, or a field with a compatible default.
 
 ### Signing in with GitHub
 
@@ -905,7 +945,7 @@ a missing session.
 
 ## Event subscriptions
 
-A WebSocket listener speaking 11.22 or later accepts a `subscribe` client frame
+A WebSocket listener accepts a `subscribe` client frame
 carrying an ordinary request envelope for `GetSessionEvents` (with a
 `session_id`) or `GetWorkspaceSessionEvents`. It answers immediately, then
 again under the same `request_id` whenever the same read has something new,
@@ -915,9 +955,7 @@ second per workspace subscription. An error or a resynchronizing snapshot ends
 the subscription, as does a `cancel` frame for the `request_id`. A connection
 holds at most 8 subscriptions, counted apart from requests in flight.
 
-A client sends the frame only after a response has carried a `protocol_version`
-of 11.22 or later, and polls otherwise. The browser client subscribes; the
-native clients poll.
+The browser client subscribes; the native clients poll.
 
 ## Headless polling client
 

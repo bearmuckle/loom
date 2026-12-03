@@ -62,6 +62,14 @@ installed from an archive, AppImage, or `.deb` may ship `loom-server` next to
 itself, but the setup install still puts its own copy under the state
 directory so the service has a stable path.
 
+### Protocol 12 upgrade
+
+Protocol 12 replaces the JSON wire with binary frames and accepts no older
+client. A worker that updates itself across this change refuses every 11.x
+client, so upgrade the desktop, CLI and MCP clients with it; the browser client
+is updated by its own deployment. Release notes for the first protocol 12
+release must name it as the minimum client version.
+
 ## Installing from a release
 
 `scripts/install.sh` installs a release on Linux (x86_64, aarch64) or macOS. It
