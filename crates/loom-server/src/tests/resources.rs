@@ -10,7 +10,9 @@ fn worker_node_status_reports_capabilities_and_resources() {
     let connection = backend.connect();
     negotiate_m5(&connection);
     let response = connection.request(RequestEnvelope::new(ClientRequest::Control(
-        ControlRequest::GetWorkerNodeStatus,
+        ControlRequest::GetWorkerNodeStatus {
+            known_capabilities: None,
+        },
     )));
     let response =
         loom_protocol::decode_response(&loom_protocol::encode_response(&response).unwrap())
@@ -39,7 +41,9 @@ fn worker_node_status_reports_capabilities_and_resources() {
 
     std::thread::sleep(Duration::from_millis(250));
     let refreshed = connection.request(RequestEnvelope::new(ClientRequest::Control(
-        ControlRequest::GetWorkerNodeStatus,
+        ControlRequest::GetWorkerNodeStatus {
+            known_capabilities: None,
+        },
     )));
     let refreshed =
         loom_protocol::decode_response(&loom_protocol::encode_response(&refreshed).unwrap())
@@ -91,7 +95,9 @@ fn worker_node_status_reports_an_operator_set_node_name() {
     let connection = backend.connect();
     negotiate_m5(&connection);
     let response = connection.request(RequestEnvelope::new(ClientRequest::Control(
-        ControlRequest::GetWorkerNodeStatus,
+        ControlRequest::GetWorkerNodeStatus {
+            known_capabilities: None,
+        },
     )));
     let ServerResponse::Control(ControlResponse::WorkerNodeStatus(status)) =
         response.result.unwrap()
@@ -171,4 +177,28 @@ fn a_monitor_without_sysinfo_reports_no_cpu_or_memory() {
         assert_eq!(resources.disk_total_bytes, Some(100));
         assert_eq!(resources.disk_available_bytes, Some(40));
     }
+}
+
+#[test]
+fn a_status_read_omits_the_capability_list_the_caller_holds() {
+    let backend = InProcessBackend::new();
+    let connection = backend.connect();
+    negotiate(&connection);
+    let read = |known_capabilities| {
+        let response = connection.request(RequestEnvelope::new(ClientRequest::Control(
+            ControlRequest::GetWorkerNodeStatus { known_capabilities },
+        )));
+        let Ok(ServerResponse::Control(ControlResponse::WorkerNodeStatus(status))) =
+            response.result
+        else {
+            panic!("expected a worker node status")
+        };
+        status
+    };
+    let full = read(None);
+    assert!(!full.capabilities.is_empty());
+    let held = read(Some(full.capabilities.digest()));
+    assert!(held.capabilities.is_empty());
+    assert_eq!(held.node_id, full.node_id);
+    assert_eq!(read(Some(1)).capabilities, full.capabilities);
 }

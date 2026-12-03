@@ -105,6 +105,17 @@ impl CapabilitySet {
         self.0.is_empty()
     }
 
+    /// A fingerprint of the members, stable across builds that name them the
+    /// same: FNV-1a over the capability names in set order.
+    pub fn digest(&self) -> u64 {
+        self.0
+            .iter()
+            .flat_map(|capability| format!("{capability:?};").into_bytes())
+            .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+            })
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &Capability> {
         self.0.iter()
     }
@@ -119,6 +130,17 @@ impl FromIterator<Capability> for CapabilitySet {
 #[cfg(test)]
 mod tests {
     use super::{Capability, CapabilitySet};
+
+    #[test]
+    fn a_digest_follows_the_members_and_not_their_order() {
+        let one = CapabilitySet::new([Capability::ReadAgentSession, Capability::ReadVcsStatus]);
+        let same = CapabilitySet::new([Capability::ReadVcsStatus, Capability::ReadAgentSession]);
+        assert_eq!(one.digest(), same.digest());
+        assert_ne!(
+            one.digest(),
+            CapabilitySet::new([Capability::ReadVcsStatus]).digest()
+        );
+    }
 
     #[test]
     fn capability_sets_deduplicate_and_intersect_in_order() {

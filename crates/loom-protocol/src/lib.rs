@@ -103,6 +103,8 @@ pub struct WorkerNodeStatus {
     pub node_id: String,
     pub name: String,
     pub online: bool,
+    /// Empty when the request named the digest of the current list.
+    #[serde(default, skip_serializing_if = "CapabilitySet::is_empty")]
     pub capabilities: CapabilitySet,
     pub resources: WorkerNodeResources,
 }
@@ -411,7 +413,7 @@ impl ClientRequest {
         match self {
             Self::Control(ControlRequest::Negotiate { .. })
             | Self::Control(ControlRequest::DiscoverCapabilities) => None,
-            Self::Control(ControlRequest::GetWorkerNodeStatus) => {
+            Self::Control(ControlRequest::GetWorkerNodeStatus { .. }) => {
                 Some(Capability::ReadWorkerNodeStatus)
             }
             Self::Control(ControlRequest::GetArchiveRetentionPolicy) => {

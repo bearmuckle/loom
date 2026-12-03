@@ -21,7 +21,7 @@ impl InProcessConnection {
             ClientRequest::Control(
                 ControlRequest::Negotiate { .. }
                     | ControlRequest::DiscoverCapabilities
-                    | ControlRequest::GetWorkerNodeStatus
+                    | ControlRequest::GetWorkerNodeStatus { .. }
             ) | ClientRequest::Access(
                 AccessRequest::GetCurrentParticipant
                     | AccessRequest::StartGitHubSignIn

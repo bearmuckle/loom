@@ -1689,7 +1689,9 @@ pub(crate) fn retention_policy_state(
 async fn archive_retention_editable(backend: &BackendWorker) -> bool {
     let response = backend
         .submit(RequestEnvelope::new(ClientRequest::Control(
-            ControlRequest::GetWorkerNodeStatus,
+            ControlRequest::GetWorkerNodeStatus {
+                known_capabilities: None,
+            },
         )))
         .wait()
         .await;

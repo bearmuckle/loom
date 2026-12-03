@@ -131,7 +131,7 @@ impl LoomView {
         let offers_sign_in = negotiation
             .capabilities
             .contains(loom_core::Capability::GitHubSignIn);
-        let node_status = worker_node_status(&connection)?;
+        let node_status = worker_node_status(&connection, None)?;
         let participant = current_participant(&connection)?;
         // A connection accepted without a credential cannot resume a person, so
         // the stored participant is kept as a hint for the sign-in prompt
@@ -355,7 +355,7 @@ impl LoomView {
                             return Err(error);
                         }
                     };
-                    let node_status = match worker_node_status(&connection) {
+                    let node_status = match worker_node_status(&connection, None) {
                         Ok(status) => status,
                         Err(error) => {
                             let _ = connection.close();
@@ -483,7 +483,7 @@ impl LoomView {
         backend_endpoint: Option<String>,
         local_worker: bool,
     ) -> Result<Self, LoomError> {
-        let node_status = worker_node_status(&connection)?;
+        let node_status = worker_node_status(&connection, None)?;
         let default_backend_node_id = node_status.node_id.clone();
         let mut workspaces = list_workspaces(&connection)?;
         let workspace = match workspaces.first() {
@@ -1528,7 +1528,7 @@ impl LoomView {
                 .await
                 .map_err(BrowserConnectFailure::into_error)?;
         let mut cleanup_guard = ConnectionCleanupGuard::new(connection.clone());
-        let node_status = worker_node_status_async(&connection).await?;
+        let node_status = worker_node_status_async(&connection, None).await?;
         let github_sign_in_available = negotiation
             .capabilities
             .contains(loom_core::Capability::GitHubSignIn);
@@ -2100,7 +2100,7 @@ impl LoomView {
                             ));
                         }
                     };
-                    let status = match worker_node_status(&connection) {
+                    let status = match worker_node_status(&connection, None) {
                         Ok(status) => status,
                         Err(error) => {
                             let cleanup_failed = connection.close().is_err();
@@ -2311,7 +2311,7 @@ impl LoomView {
                         return Err((WorkerConnectionStage::Negotiation, error, false));
                     }
                 };
-                let status = match worker_node_status_async(&connection).await {
+                let status = match worker_node_status_async(&connection, None).await {
                     Ok(status) => status,
                     Err(error) => {
                         let cleanup_failed = connection.close().is_err();
