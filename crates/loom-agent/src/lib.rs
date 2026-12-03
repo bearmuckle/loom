@@ -27,6 +27,7 @@ use sha2::{Digest, Sha256};
 
 mod accessors;
 mod activity;
+mod context_report;
 mod control;
 mod events;
 mod finalize;
@@ -173,6 +174,9 @@ pub struct AgentRuntime {
     options: AgentRuntimeOptions,
     usage: UsageSnapshot,
     context_inspection: Option<ContextInspection>,
+    /// The inspection last emitted as an event. Not persisted, so a recovered
+    /// run reports its context once more.
+    reported_context: Option<ContextInspection>,
     context_checkpoint: Option<loom_core::ContextSummary>,
     provider_cursor: usize,
     step_id: Option<StepId>,

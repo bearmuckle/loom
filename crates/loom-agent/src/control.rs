@@ -688,6 +688,7 @@ impl AgentRuntime {
         self.goal_claim = None;
         self.usage = UsageSnapshot::default();
         self.context_inspection = None;
+        self.reported_context = None;
         self.context_checkpoint = None;
         if let Some(provider) = self.provider.as_mut() {
             provider.reset();

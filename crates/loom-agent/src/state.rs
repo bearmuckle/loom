@@ -310,6 +310,7 @@ impl AgentRuntime {
             options: state.options,
             usage: state.usage,
             context_inspection: state.context_inspection,
+            reported_context: None,
             context_checkpoint: state.context_checkpoint,
             provider_cursor: state.provider_cursor,
             step_id: state.step_id,

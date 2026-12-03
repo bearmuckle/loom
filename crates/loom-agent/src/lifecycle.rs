@@ -112,6 +112,7 @@ impl AgentRuntime {
             options,
             usage: UsageSnapshot::default(),
             context_inspection: None,
+            reported_context: None,
             context_checkpoint: None,
             provider_cursor: 0,
             step_id: None,
