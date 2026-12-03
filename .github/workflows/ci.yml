@@ -27,6 +27,13 @@ jobs:
           node-version: 24
       - name: Test browser entry point
         run: node --experimental-vm-modules --test scripts/browser-entry.test.mjs scripts/pwa.test.mjs
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Test the browser build reads binary frames
+        run: node --test scripts/wire-decode.test.mjs
       - name: Test the install script
         run: sh scripts/install.test.sh
 
