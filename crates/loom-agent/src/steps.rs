@@ -1,4 +1,5 @@
 use super::*;
+use crate::context_report;
 
 /// Loom-owned tone and behavior block sent with every model request, whether or
 /// not a client supplied its own system instructions. It is composed per step,
@@ -169,10 +170,13 @@ impl AgentRuntime {
         };
         self.context_checkpoint = inspection.summary.clone();
         self.context_inspection = Some(inspection.clone());
-        events.push(AgentEvent::ContextInspected {
-            run_id: self.run.id,
-            inspection,
-        });
+        if context_report::is_visible_change(self.reported_context.as_ref(), &inspection) {
+            self.reported_context = Some(inspection.clone());
+            events.push(AgentEvent::ContextInspected {
+                run_id: self.run.id,
+                inspection,
+            });
+        }
         let step_id = StepId::new();
         self.step_id = Some(step_id);
         let step_index = self.step_index;
