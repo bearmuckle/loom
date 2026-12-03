@@ -972,7 +972,6 @@ impl InProcessConnection {
             && let Some(updated_task) = persistence.load_delegated_task(task.task_id)?
         {
             self.backend.journal()?.append_server_event(
-                CURRENT_PROTOCOL_VERSION,
                 task.requester_session_id,
                 ServerEvent::ProjectTaskUpdated { task: updated_task },
             );
@@ -1166,7 +1165,6 @@ impl InProcessConnection {
             return Ok(());
         };
         self.backend.journal()?.append_server_event(
-            CURRENT_PROTOCOL_VERSION,
             updated_task.requester_session_id,
             ServerEvent::ProjectTaskUpdated { task: updated_task },
         );

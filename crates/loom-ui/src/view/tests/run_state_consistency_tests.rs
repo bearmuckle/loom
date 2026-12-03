@@ -125,7 +125,6 @@ fn finished_after_tools_state_agrees_across_footer_pills_timer_composer_and_cont
             Some(completed_at),
         );
         let events = vec![ServerEventEnvelope {
-            protocol_version: CURRENT_PROTOCOL_VERSION,
             sequence: EventSequence::new(10),
             session_id,
             event: ServerEvent::Agent {
@@ -309,7 +308,6 @@ fn paused_state_freezes_timer_hides_pause_and_agrees_across_all_surfaces(cx: &mu
             activities: Vec::new(),
         };
         let events = vec![ServerEventEnvelope {
-            protocol_version: CURRENT_PROTOCOL_VERSION,
             sequence: EventSequence::new(2),
             session_id,
             event: ServerEvent::AgentSessionStateChanged {
@@ -631,7 +629,6 @@ fn archived_idle_and_queued_states_are_not_overwritten_by_previous_run(cx: &mut 
             view.apply_workspace_lifecycle_events(
                 &node_id,
                 vec![ServerEventEnvelope {
-                    protocol_version: CURRENT_PROTOCOL_VERSION,
                     sequence: EventSequence::new(9),
                     session_id,
                     event: ServerEvent::AgentSessionArchived { session_id },
@@ -1112,7 +1109,6 @@ fn elapsed_timer_never_snaps_backwards_on_live_pause_or_block_and_clears_cross_r
         };
         let events = vec![
             ServerEventEnvelope {
-                protocol_version: CURRENT_PROTOCOL_VERSION,
                 sequence: EventSequence::new(2),
                 session_id: view.active_session.id,
                 event: ServerEvent::Agent {
@@ -1123,7 +1119,6 @@ fn elapsed_timer_never_snaps_backwards_on_live_pause_or_block_and_clears_cross_r
                 },
             },
             ServerEventEnvelope {
-                protocol_version: CURRENT_PROTOCOL_VERSION,
                 sequence: EventSequence::new(3),
                 session_id: view.active_session.id,
                 event: ServerEvent::Agent {
@@ -1326,7 +1321,6 @@ fn snapshot_tail_skips_covered_events_and_mid_run_model_switch_survives_refresh(
         // pause transition at seq 6 aged out before the tail window and is
         // carried by `snapshot_session_state = Some(Paused)` at latest_sequence 8.
         let covered_event = ServerEventEnvelope {
-            protocol_version: CURRENT_PROTOCOL_VERSION,
             sequence: EventSequence::new(5),
             session_id,
             event: ServerEvent::Agent {
@@ -1340,7 +1334,6 @@ fn snapshot_tail_skips_covered_events_and_mid_run_model_switch_survives_refresh(
             },
         };
         let non_state_tail_event = ServerEventEnvelope {
-            protocol_version: CURRENT_PROTOCOL_VERSION,
             sequence: EventSequence::new(7),
             session_id,
             event: ServerEvent::AgentSessionRenamed {
@@ -1685,7 +1678,6 @@ fn terminal_run_elapsed_stays_consistent_when_updated_at_advances_and_workspace_
             ]
             .into_iter()
             .map(|(seq, previous, current)| ServerEventEnvelope {
-                protocol_version: CURRENT_PROTOCOL_VERSION,
                 sequence: EventSequence::new(seq),
                 session_id,
                 event: ServerEvent::AgentSessionStateChanged { previous, current },

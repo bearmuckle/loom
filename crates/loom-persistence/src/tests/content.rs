@@ -93,7 +93,6 @@ fn corrupt_content_objects_are_rejected_during_restore() {
 fn reconnect_event_decoder_accepts_compressed_rows_and_rejects_corruption() {
     let session_id = AgentSessionId::new();
     let event = ServerEventEnvelope {
-        protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
         sequence: EventSequence::new(7),
         session_id,
         event: loom_model::ServerEvent::AgentSessionCreated {

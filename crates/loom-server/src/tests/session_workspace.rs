@@ -868,8 +868,7 @@ fn persistent_backend_recovers_transcript_workspace_and_pending_approval() {
         ErrorCode::UnsupportedProtocol
     );
     let protocol_4_connection = backend.connect();
-    let protocol_4_negotiation = protocol_4_connection.request(RequestEnvelope::with_version(
-        ProtocolVersion::new(4, 1),
+    let protocol_4_negotiation = protocol_4_connection.request(RequestEnvelope::new(
         ClientRequest::Control(ControlRequest::Negotiate {
             client_version: ProtocolVersion::new(4, 1),
             capabilities: backend.supported_capabilities.clone(),
@@ -880,8 +879,7 @@ fn persistent_backend_recovers_transcript_workspace_and_pending_approval() {
         ErrorCode::UnsupportedProtocol
     );
     let protocol_5_connection = backend.connect();
-    let protocol_5_negotiation = protocol_5_connection.request(RequestEnvelope::with_version(
-        ProtocolVersion::new(5, 0),
+    let protocol_5_negotiation = protocol_5_connection.request(RequestEnvelope::new(
         ClientRequest::Control(ControlRequest::Negotiate {
             client_version: ProtocolVersion::new(5, 0),
             capabilities: backend.supported_capabilities.clone(),
@@ -892,8 +890,7 @@ fn persistent_backend_recovers_transcript_workspace_and_pending_approval() {
         ErrorCode::UnsupportedProtocol
     );
     let protocol_6_connection = backend.connect();
-    let protocol_6_negotiation = protocol_6_connection.request(RequestEnvelope::with_version(
-        ProtocolVersion::new(6, 0),
+    let protocol_6_negotiation = protocol_6_connection.request(RequestEnvelope::new(
         ClientRequest::Control(ControlRequest::Negotiate {
             client_version: ProtocolVersion::new(6, 0),
             capabilities: backend.supported_capabilities.clone(),
@@ -904,8 +901,7 @@ fn persistent_backend_recovers_transcript_workspace_and_pending_approval() {
         ErrorCode::UnsupportedProtocol
     );
     let protocol_7_connection = backend.connect();
-    let protocol_7_negotiation = protocol_7_connection.request(RequestEnvelope::with_version(
-        ProtocolVersion::new(7, 0),
+    let protocol_7_negotiation = protocol_7_connection.request(RequestEnvelope::new(
         ClientRequest::Control(ControlRequest::Negotiate {
             client_version: ProtocolVersion::new(7, 0),
             capabilities: backend.supported_capabilities.clone(),
@@ -916,16 +912,7 @@ fn persistent_backend_recovers_transcript_workspace_and_pending_approval() {
         ErrorCode::UnsupportedProtocol
     );
     let protocol_8_connection = backend.connect();
-    let protocol_8_discovery = protocol_8_connection.request(RequestEnvelope::with_version(
-        ProtocolVersion::new(8, 0),
-        ClientRequest::Control(ControlRequest::DiscoverCapabilities),
-    ));
-    assert_eq!(
-        protocol_8_discovery.result.unwrap_err().code,
-        ErrorCode::UnsupportedProtocol
-    );
-    let protocol_8_negotiation = protocol_8_connection.request(RequestEnvelope::with_version(
-        CURRENT_PROTOCOL_VERSION,
+    let protocol_8_negotiation = protocol_8_connection.request(RequestEnvelope::new(
         ClientRequest::Control(ControlRequest::Negotiate {
             client_version: ProtocolVersion::new(8, 0),
             capabilities: backend.supported_capabilities.clone(),
@@ -936,16 +923,7 @@ fn persistent_backend_recovers_transcript_workspace_and_pending_approval() {
         ErrorCode::UnsupportedProtocol
     );
     let protocol_9_connection = backend.connect();
-    let protocol_9_discovery = protocol_9_connection.request(RequestEnvelope::with_version(
-        ProtocolVersion::new(9, 0),
-        ClientRequest::Control(ControlRequest::DiscoverCapabilities),
-    ));
-    assert_eq!(
-        protocol_9_discovery.result.unwrap_err().code,
-        ErrorCode::UnsupportedProtocol
-    );
-    let protocol_9_negotiation = protocol_9_connection.request(RequestEnvelope::with_version(
-        CURRENT_PROTOCOL_VERSION,
+    let protocol_9_negotiation = protocol_9_connection.request(RequestEnvelope::new(
         ClientRequest::Control(ControlRequest::Negotiate {
             client_version: ProtocolVersion::new(9, 0),
             capabilities: backend.supported_capabilities.clone(),
@@ -1893,27 +1871,25 @@ fn workspace_event_requests_require_workspace_event_capability() {
 
     let limited = backend.connect();
     let limited_capabilities = CapabilitySet::new([Capability::SubscribeSessionEvents]);
-    let negotiated = limited.request(RequestEnvelope::with_version(
-        CURRENT_PROTOCOL_VERSION,
-        ClientRequest::Control(ControlRequest::Negotiate {
+    let negotiated = limited.request(RequestEnvelope::new(ClientRequest::Control(
+        ControlRequest::Negotiate {
             client_version: CURRENT_PROTOCOL_VERSION,
             capabilities: limited_capabilities,
-        }),
-    ));
+        },
+    )));
     assert!(matches!(
         negotiated.result,
         Ok(ServerResponse::Control(ControlResponse::Negotiated(_)))
     ));
-    let unsupported_events = limited.request(RequestEnvelope::with_version(
-        CURRENT_PROTOCOL_VERSION,
-        ClientRequest::Events(EventsRequest::GetSessionEvents {
+    let unsupported_events = limited.request(RequestEnvelope::new(ClientRequest::Events(
+        EventsRequest::GetSessionEvents {
             activity_detail: loom_protocol::ActivityDetail::Full,
             session_id: None,
             workspace_id: Some(workspace.id),
             after_sequence: Some(EventSequence::default()),
             stream_epoch: None,
-        }),
-    ));
+        },
+    )));
     assert_eq!(
         unsupported_events.result.unwrap_err().code,
         ErrorCode::CapabilityDenied
@@ -2758,13 +2734,12 @@ fn workspace_lifecycle_feed_resynchronizes_and_requires_the_capability() {
     // A connection that did not negotiate the workspace event capability may
     // not read the feed at all.
     let limited = backend.connect();
-    let negotiated = limited.request(RequestEnvelope::with_version(
-        CURRENT_PROTOCOL_VERSION,
-        ClientRequest::Control(ControlRequest::Negotiate {
+    let negotiated = limited.request(RequestEnvelope::new(ClientRequest::Control(
+        ControlRequest::Negotiate {
             client_version: CURRENT_PROTOCOL_VERSION,
             capabilities: CapabilitySet::new([Capability::SubscribeSessionEvents]),
-        }),
-    ));
+        },
+    )));
     assert!(negotiated.result.is_ok());
     let refused = limited.request(RequestEnvelope::new(ClientRequest::Events(
         EventsRequest::GetWorkspaceSessionEvents {

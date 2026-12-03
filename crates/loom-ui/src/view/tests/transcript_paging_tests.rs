@@ -70,7 +70,6 @@ fn a_delta_applied_before_the_first_page_survives_that_page(cx: &mut TestAppCont
         const STREAMED: &str = "the recovered answer";
         view.apply_event_batch(
             vec![loom_protocol::ServerEventEnvelope {
-                protocol_version: CURRENT_PROTOCOL_VERSION,
                 sequence: EventSequence::new(1),
                 session_id,
                 event: ServerEvent::Agent {

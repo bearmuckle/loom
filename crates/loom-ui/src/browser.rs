@@ -14,8 +14,8 @@ use futures_channel::oneshot;
 use loom_core::{ErrorCode, LoomError, RequestId};
 use loom_model::ModelId;
 use loom_protocol::{
-    ClientFrame, EVENT_SUBSCRIPTION_MINOR, RequestEnvelope, ResponseEnvelope, decode_event,
-    decode_response, encode_client_frame, encode_request,
+    ClientFrame, RequestEnvelope, ResponseEnvelope, decode_event, decode_response,
+    encode_client_frame, encode_request,
 };
 use wasm_bindgen::{JsCast, prelude::*};
 
@@ -299,10 +299,7 @@ struct SocketState {
     ready: bool,
     closed: Option<String>,
     pending: HashMap<RequestId, oneshot::Sender<ResponseEnvelope>>,
-    outbox: Vec<String>,
-    /// Whether the worker has shown a protocol version that accepts event
-    /// subscriptions.
-    pushes_events: bool,
+    outbox: Vec<Vec<u8>>,
     streams: HashMap<RequestId, futures_channel::mpsc::UnboundedSender<ResponseEnvelope>>,
 }
 
@@ -322,10 +319,19 @@ impl Drop for Subscription {
         let cancel = ClientFrame::Cancel {
             request_id: self.request_id,
         };
-        if let Ok(Ok(frame)) = encode_client_frame(&cancel).map(String::from_utf8) {
-            let _ = state.socket.send_with_str(&frame);
+        if let Ok(frame) = encode_client_frame(&cancel) {
+            let _ = state.socket.send_with_u8_array(&frame);
         }
     }
+}
+
+/// The bytes of a binary frame.
+///
+/// A text frame is not a frame this major reads: it would come from a worker of
+/// an incompatible major, and the handshake already refuses one.
+fn binary_message(event: &MessageEvent) -> Option<Vec<u8>> {
+    let buffer = event.data().dyn_into::<js_sys::ArrayBuffer>().ok()?;
+    Some(js_sys::Uint8Array::new(&buffer).to_vec())
 }
 
 fn fail_all(state: &Rc<RefCell<SocketState>>, reason: &str) {
@@ -376,13 +382,16 @@ impl BrowserConnection {
                 false,
             )
         })?;
+        // Frames are binary MessagePack, so a text message would mean a worker
+        // from an incompatible major; reading binary always is what makes the
+        // mismatch visible instead of silent.
+        socket.set_binary_type(web_sys::BinaryType::Arraybuffer);
         let state = Rc::new(RefCell::new(SocketState {
             socket: socket.clone(),
             ready: false,
             closed: None,
             pending: HashMap::new(),
             outbox: Vec::new(),
-            pushes_events: false,
             streams: HashMap::new(),
         }));
 
@@ -392,19 +401,18 @@ impl BrowserConnection {
             state.ready = true;
             let outbox = std::mem::take(&mut state.outbox);
             for frame in outbox {
-                let _ = state.socket.send_with_str(&frame);
+                let _ = state.socket.send_with_u8_array(&frame);
             }
         });
         socket.set_onopen(Some(on_open.as_ref().unchecked_ref()));
 
         let message_state = state.clone();
         let on_message = Closure::<dyn FnMut(_)>::new(move |event: MessageEvent| {
-            let Some(text) = event.data().as_string() else {
+            let Some(bytes) = binary_message(&event) else {
                 return;
             };
-            if let Ok(response) = decode_response(text.as_bytes()) {
+            if let Ok(response) = decode_response(&bytes) {
                 let mut state = message_state.borrow_mut();
-                state.pushes_events |= response.protocol_version.minor >= EVENT_SUBSCRIPTION_MINOR;
                 if let Some(stream) = state.streams.get(&response.request_id) {
                     let _ = stream.unbounded_send(response);
                     return;
@@ -414,10 +422,9 @@ impl BrowserConnection {
                 }
                 return;
             }
-            // Session events arrive unprompted while a run is active; the
-            // browser client discovers them by polling `GetSessionEvents`
-            // instead, so it only needs to avoid treating them as malformed.
-            let _ = decode_event(text.as_bytes());
+            // Unprompted event frames use their own codec; decoding them here
+            // keeps a malformed one from being reported as a response error.
+            let _ = decode_event(&bytes);
         });
         socket.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
 
@@ -468,18 +475,8 @@ impl BrowserConnection {
     pub(crate) async fn request(&self, request: RequestEnvelope) -> ResponseEnvelope {
         let request_id = request.request_id;
         let _permit = self.gate.admit(&request.request).await;
-        let frame = match encode_request(&request).map(String::from_utf8) {
-            Ok(Ok(text)) => text,
-            Ok(Err(error)) => {
-                return ResponseEnvelope::failure(
-                    request_id,
-                    LoomError::new(
-                        ErrorCode::MalformedPayload,
-                        format!("request was not UTF-8: {error}"),
-                        false,
-                    ),
-                );
-            }
+        let frame = match encode_request(&request) {
+            Ok(frame) => frame,
             Err(error) => {
                 return ResponseEnvelope::failure(
                     request_id,
@@ -523,13 +520,12 @@ impl BrowserConnection {
     pub(crate) fn subscribe(&self, request: RequestEnvelope) -> Option<EventStream> {
         let request_id = request.request_id;
         let mut state = self.state.borrow_mut();
-        if !state.pushes_events || !state.ready || state.closed.is_some() {
+        if !state.ready || state.closed.is_some() {
             return None;
         }
         let frame = encode_client_frame(&ClientFrame::Subscribe(Box::new(request))).ok()?;
-        let frame = String::from_utf8(frame).ok()?;
         let (sender, answers) = futures_channel::mpsc::unbounded();
-        state.socket.send_with_str(&frame).ok()?;
+        state.socket.send_with_u8_array(&frame).ok()?;
         state.streams.insert(request_id, sender);
         Some(EventStream {
             answers,
@@ -541,7 +537,7 @@ impl BrowserConnection {
     }
 
     /// Sends one encoded request and awaits its answer or its deadline.
-    async fn send_once(&self, request: &RequestEnvelope, frame: &str) -> ResponseEnvelope {
+    async fn send_once(&self, request: &RequestEnvelope, frame: &[u8]) -> ResponseEnvelope {
         let request_id = request.request_id;
         let receiver = {
             let mut state = self.state.borrow_mut();
@@ -554,9 +550,9 @@ impl BrowserConnection {
             let (reply, receiver) = oneshot::channel();
             state.pending.insert(request_id, reply);
             if state.ready {
-                let _ = state.socket.send_with_str(frame);
+                let _ = state.socket.send_with_u8_array(frame);
             } else {
-                state.outbox.push(frame.to_owned());
+                state.outbox.push(frame.to_vec());
             }
             receiver
         };

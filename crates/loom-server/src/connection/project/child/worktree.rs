@@ -1134,7 +1134,6 @@ impl InProcessConnection {
         worktree.updated_at = Timestamp::now();
         persistence.save_project_worktree(&worktree)?;
         self.backend.journal()?.append_server_event(
-            CURRENT_PROTOCOL_VERSION,
             worktree.parent_session_id,
             ServerEvent::ProjectChildWorktreeUpdated {
                 worktree: worktree.clone(),
@@ -1158,7 +1157,6 @@ impl InProcessConnection {
         })?;
         persistence.save_project_worktree(worktree)?;
         self.backend.journal()?.append_server_event(
-            CURRENT_PROTOCOL_VERSION,
             worktree.parent_session_id,
             ServerEvent::ProjectChildWorktreeUpdated {
                 worktree: worktree.clone(),

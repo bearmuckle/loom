@@ -127,7 +127,6 @@ fn reopening_a_session_with_a_concurrent_event_restores_durable_run_state(cx: &m
     // A delta journaled between the initial-state read and the events request.
     // Consuming it is what used to suppress the durable rebuild.
     let concurrent_delta = loom_protocol::ServerEventEnvelope {
-        protocol_version: CURRENT_PROTOCOL_VERSION,
         sequence: initial.cursor.next(),
         session_id: session.id,
         event: ServerEvent::Agent {
@@ -261,7 +260,7 @@ fn reopening_a_session_with_a_concurrent_event_restores_durable_run_state(cx: &m
 fn reopening_from_a_snapshot_that_carries_messages_keeps_the_conversation(cx: &mut TestAppContext) {
     const TASK: &str = "reopen from a snapshot that carries the transcript";
     cx.update(gpui_kit::init);
-    let (backend, connection, session, protocol_version) = completed_demo_session(TASK);
+    let (backend, connection, session) = completed_demo_session(TASK);
 
     // The fallback the reopen uses when the initial state is unavailable: the
     // full session snapshot, which carries the run's messages.
@@ -289,7 +288,6 @@ fn reopening_from_a_snapshot_that_carries_messages_keeps_the_conversation(cx: &m
     // A single event journaled after the snapshot's cursor, so the batch leaves
     // the timeline non-empty before the durable projection is applied.
     let tail_delta = loom_protocol::ServerEventEnvelope {
-        protocol_version: CURRENT_PROTOCOL_VERSION,
         sequence: projection.latest_sequence.next(),
         session_id: session.id,
         event: ServerEvent::Agent {
@@ -307,7 +305,7 @@ fn reopening_from_a_snapshot_that_carries_messages_keeps_the_conversation(cx: &m
         connection,
         session.clone(),
         TASK,
-        protocol_version,
+        loom_core::CURRENT_PROTOCOL_VERSION,
     );
     view.update(cx, |view, cx| {
         view.finish_async_session_load(
@@ -375,11 +373,10 @@ pub(super) fn completed_demo_session(
     crate::local_backend::OwnedBackend,
     ClientConnection,
     AgentSessionSnapshot,
-    ProtocolVersion,
 ) {
     let backend = crate::local_backend::OwnedBackend::new();
     let connection = ClientConnection::InProcess(Box::new(backend.connect()));
-    let negotiation = crate::connection::negotiate(&connection).unwrap();
+    let _negotiation = crate::connection::negotiate(&connection).unwrap();
     let workspace = crate::connection::create_workspace(&connection, "Rebuild").unwrap();
     let session = crate::connection::create_session_in_workspace(
         &connection,
@@ -405,7 +402,7 @@ pub(super) fn completed_demo_session(
         started.result
     );
     wait_for_session_state(&connection, session.id, AgentSessionState::Completed);
-    (backend, connection, session, negotiation.protocol_version)
+    (backend, connection, session)
 }
 
 /// Opens a window on a view that has loaded `session`, which is the state both
@@ -473,7 +470,7 @@ pub(super) fn open_selected_session_view(
 fn session_load_from_a_stale_snapshot_restores_durable_run_state(cx: &mut TestAppContext) {
     const TASK: &str = "rebuild the session from a stale cursor";
     cx.update(gpui_kit::init);
-    let (backend, connection, session, protocol_version) = completed_demo_session(TASK);
+    let (backend, connection, session) = completed_demo_session(TASK);
 
     // The durable half of the rebuild: production reads the initial state and
     // wraps it as `AgentSessionSnapshot`. It omits the transcript, which the
@@ -505,7 +502,6 @@ fn session_load_from_a_stale_snapshot_restores_durable_run_state(cx: &mut TestAp
     // The window a stale cursor receives is a tail of the journal, so it is
     // not the conversation: here one delta journaled after the cursor.
     let tail_delta = loom_protocol::ServerEventEnvelope {
-        protocol_version: CURRENT_PROTOCOL_VERSION,
         sequence: initial.cursor.next(),
         session_id: session.id,
         event: ServerEvent::Agent {
@@ -524,7 +520,7 @@ fn session_load_from_a_stale_snapshot_restores_durable_run_state(cx: &mut TestAp
         connection,
         session.clone(),
         TASK,
-        protocol_version,
+        loom_core::CURRENT_PROTOCOL_VERSION,
     );
     view.update(cx, |view, cx| {
         view.finish_async_session_load(
@@ -611,7 +607,7 @@ fn session_load_from_a_stale_snapshot_restores_durable_run_state(cx: &mut TestAp
 fn apply_event_snapshot_restores_durable_run_state_and_conversation(cx: &mut TestAppContext) {
     const TASK: &str = "rebuild the boot ladder from a snapshot";
     cx.update(gpui_kit::init);
-    let (backend, connection, session, protocol_version) = completed_demo_session(TASK);
+    let (backend, connection, session) = completed_demo_session(TASK);
 
     // Unlike `GetAgentSessionInitialState`, this response carries the run's
     // messages, so the projection alone can rebuild the conversation.
@@ -644,7 +640,7 @@ fn apply_event_snapshot_restores_durable_run_state_and_conversation(cx: &mut Tes
         connection,
         session.clone(),
         TASK,
-        protocol_version,
+        loom_core::CURRENT_PROTOCOL_VERSION,
     );
     view.update(cx, |view, _| {
         view.apply_event_snapshot(

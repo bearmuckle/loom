@@ -494,7 +494,6 @@ fn peek_names_the_time_each_event_records_and_the_read_time_otherwise() {
     };
     // An activity records its own time, so the line prints it.
     let recorded = ServerEventEnvelope {
-        protocol_version: CURRENT_PROTOCOL_VERSION,
         sequence: EventSequence::new(4),
         session_id,
         event: ServerEvent::Agent {
@@ -518,7 +517,6 @@ fn peek_names_the_time_each_event_records_and_the_read_time_otherwise() {
     };
     // A tool start records no time of its own, so the line prints the read time.
     let unrecorded = ServerEventEnvelope {
-        protocol_version: CURRENT_PROTOCOL_VERSION,
         sequence: EventSequence::new(5),
         session_id,
         event: ServerEvent::Agent {
@@ -656,7 +654,6 @@ fn a_tool_output_over_the_budget_keeps_its_head_and_tail() {
     let chunk: String = "0123456789".repeat(30);
     assert_eq!(chunk.len(), 300);
     let envelope = ServerEventEnvelope {
-        protocol_version: CURRENT_PROTOCOL_VERSION,
         sequence: EventSequence::new(7),
         session_id,
         event: ServerEvent::Agent {
@@ -869,7 +866,6 @@ fn project_events_carry_the_identity_of_each_record() {
         body: body.clone(),
     };
     let envelope = |sequence, event| ServerEventEnvelope {
-        protocol_version: CURRENT_PROTOCOL_VERSION,
         sequence: EventSequence::new(sequence),
         session_id: fixture.session.id,
         event,
@@ -1027,7 +1023,6 @@ fn worktree_records_name_the_lifecycle_step_their_status_records() {
         .iter()
         .enumerate()
         .map(|(index, worktree)| ServerEventEnvelope {
-            protocol_version: CURRENT_PROTOCOL_VERSION,
             sequence: EventSequence::new(index as u64 + 1),
             session_id: fixture.session.id,
             event: ServerEvent::ProjectChildWorktreeUpdated {
@@ -1116,7 +1111,6 @@ fn project_events_carry_the_typed_payload_in_jsonl() {
         ..lifecycle_worktree(ProjectWorktreeStatus::Integrated)
     };
     let scripted = vec![ServerEventEnvelope {
-        protocol_version: CURRENT_PROTOCOL_VERSION,
         sequence: EventSequence::new(9),
         session_id: fixture.session.id,
         event: ServerEvent::ProjectChildWorktreeUpdated {

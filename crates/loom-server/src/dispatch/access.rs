@@ -163,7 +163,6 @@ impl InProcessConnection {
                     requested_role.as_str()
                 );
                 self.backend.journal()?.append_server_event(
-                    CURRENT_PROTOCOL_VERSION,
                     session_id,
                     ServerEvent::SessionAccessRequested {
                         request: request.clone(),
@@ -301,7 +300,6 @@ impl InProcessConnection {
                 })?;
         }
         self.backend.journal()?.append_server_event(
-            CURRENT_PROTOCOL_VERSION,
             session_id,
             ServerEvent::SessionAccessRequestResolved {
                 request: request.clone(),

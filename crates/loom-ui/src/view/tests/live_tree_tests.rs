@@ -37,7 +37,6 @@ fn lifecycle_envelope(
     event: ServerEvent,
 ) -> loom_protocol::ServerEventEnvelope {
     loom_protocol::ServerEventEnvelope {
-        protocol_version: loom_core::CURRENT_PROTOCOL_VERSION,
         sequence: EventSequence::new(sequence),
         session_id,
         event,

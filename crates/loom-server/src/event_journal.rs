@@ -88,13 +88,11 @@ impl EventJournal {
     /// persistence layer rejects a non-monotonic pending feed.
     pub(crate) fn append_server_event(
         &mut self,
-        protocol_version: loom_core::ProtocolVersion,
         session_id: AgentSessionId,
         event: loom_protocol::ServerEvent,
     ) -> EventSequence {
         let sequence = self.next();
         let envelope = ServerEventEnvelope {
-            protocol_version,
             sequence,
             session_id,
             event,
@@ -143,7 +141,6 @@ impl EventJournal {
         event: WorkspaceEvent,
     ) -> EventSequence {
         let envelope = WorkspaceEventEnvelope {
-            protocol_version: CURRENT_PROTOCOL_VERSION,
             sequence: self.next(),
             workspace_id,
             event,

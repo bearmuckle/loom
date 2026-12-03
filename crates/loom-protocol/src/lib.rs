@@ -368,7 +368,6 @@ fn default_auto_approve_actions() -> bool {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RequestEnvelope {
-    pub protocol_version: ProtocolVersion,
     pub request_id: RequestId,
     pub request: ClientRequest,
 }
@@ -376,15 +375,6 @@ pub struct RequestEnvelope {
 impl RequestEnvelope {
     pub fn new(request: ClientRequest) -> Self {
         Self {
-            protocol_version: CURRENT_PROTOCOL_VERSION,
-            request_id: RequestId::new(),
-            request,
-        }
-    }
-
-    pub fn with_version(protocol_version: ProtocolVersion, request: ClientRequest) -> Self {
-        Self {
-            protocol_version,
             request_id: RequestId::new(),
             request,
         }
@@ -392,7 +382,6 @@ impl RequestEnvelope {
 
     pub fn with_request_id(request_id: RequestId, request: ClientRequest) -> Self {
         Self {
-            protocol_version: CURRENT_PROTOCOL_VERSION,
             request_id,
             request,
         }
@@ -401,7 +390,6 @@ impl RequestEnvelope {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ResponseEnvelope {
-    pub protocol_version: ProtocolVersion,
     pub request_id: RequestId,
     pub result: std::result::Result<ServerResponse, LoomError>,
     /// `true` only when the worker answered a repeated request id from its
@@ -1236,7 +1224,6 @@ mod source_transfer_request_tests {
 impl ResponseEnvelope {
     pub fn success(request_id: RequestId, response: ServerResponse) -> Self {
         Self {
-            protocol_version: CURRENT_PROTOCOL_VERSION,
             request_id,
             result: Ok(response),
             replayed: false,
@@ -1245,7 +1232,6 @@ impl ResponseEnvelope {
 
     pub fn failure(request_id: RequestId, error: LoomError) -> Self {
         Self {
-            protocol_version: CURRENT_PROTOCOL_VERSION,
             request_id,
             result: Err(error),
             replayed: false,
@@ -1293,15 +1279,19 @@ pub enum ClientFrame {
         request_id: RequestId,
     },
     /// Follows an events read: the listener answers it at once and then again,
-    /// under the same request id, whenever there are new events. Only a worker
-    /// speaking [`EVENT_SUBSCRIPTION_MINOR`] or later understands the frame. A
-    /// `Cancel` for the request id ends it, and so does any answer that is an
-    /// error or a resynchronizing snapshot.
+    /// under the same request id, whenever there are new events. A `Cancel` for
+    /// the request id ends it, and so does any answer that is an error or a
+    /// resynchronizing snapshot. Every build of the current major accepts it.
     Subscribe(Box<RequestEnvelope>),
 }
 
-/// First protocol minor version whose listeners accept [`ClientFrame::Subscribe`].
-pub const EVENT_SUBSCRIPTION_MINOR: u16 = 22;
+/// WebSocket subprotocol every current client offers and every listener
+/// requires.
+///
+/// It names the wire format in the handshake, so a client built for another
+/// major is refused before it sends a frame instead of failing later on a
+/// decode. The frame itself is MessagePack; see [`encode_request`].
+pub const WIRE_SUBPROTOCOL: &str = "loom.binary.v1";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
@@ -1313,48 +1303,56 @@ pub enum ServerFrame {
 
 #[derive(Debug, Error)]
 pub enum CodecError {
-    #[error("JSON codec error: {0}")]
-    Json(#[from] serde_json::Error),
+    #[error("MessagePack encode error: {0}")]
+    Encode(#[from] rmp_serde::encode::Error),
+    #[error("MessagePack decode error: {0}")]
+    Decode(#[from] rmp_serde::decode::Error),
 }
 
+// The wire is MessagePack with named maps: named rather than positional so a
+// field added in a later minor decodes through `#[serde(default)]` instead of
+// shifting every following field, and MessagePack rather than JSON because it
+// writes the same structure without quotes, commas and decimal digits. See
+// `docs/wire-optimization-plan.md`.
+
 pub fn encode_request(request: &RequestEnvelope) -> Result<Vec<u8>, CodecError> {
-    Ok(serde_json::to_vec(request)?)
+    Ok(rmp_serde::to_vec_named(request)?)
 }
 
 pub fn decode_request(bytes: &[u8]) -> Result<RequestEnvelope, CodecError> {
-    Ok(serde_json::from_slice(bytes)?)
+    Ok(rmp_serde::from_slice(bytes)?)
 }
 
 pub fn encode_response(response: &ResponseEnvelope) -> Result<Vec<u8>, CodecError> {
-    Ok(serde_json::to_vec(response)?)
+    Ok(rmp_serde::to_vec_named(response)?)
 }
 
 pub fn decode_response(bytes: &[u8]) -> Result<ResponseEnvelope, CodecError> {
-    Ok(serde_json::from_slice(bytes)?)
+    Ok(rmp_serde::from_slice(bytes)?)
 }
 
 pub fn encode_event(event: &ServerEventEnvelope) -> Result<Vec<u8>, CodecError> {
-    Ok(serde_json::to_vec(event)?)
+    Ok(rmp_serde::to_vec_named(event)?)
 }
 
 pub fn decode_event(bytes: &[u8]) -> Result<ServerEventEnvelope, CodecError> {
-    Ok(serde_json::from_slice(bytes)?)
+    Ok(rmp_serde::from_slice(bytes)?)
 }
 
 pub fn encode_client_frame(frame: &ClientFrame) -> Result<Vec<u8>, CodecError> {
-    Ok(serde_json::to_vec(frame)?)
+    Ok(rmp_serde::to_vec_named(frame)?)
 }
 
 pub fn decode_client_frame(bytes: &[u8]) -> Result<ClientFrame, CodecError> {
-    Ok(serde_json::from_slice(bytes)?)
+    Ok(rmp_serde::from_slice(bytes)?)
 }
 
 pub fn encode_server_frame(frame: &ServerFrame) -> Result<Vec<u8>, CodecError> {
-    Ok(serde_json::to_vec(frame)?)
+    Ok(rmp_serde::to_vec_named(frame)?)
 }
 
 pub fn decode_server_frame(bytes: &[u8]) -> Result<ServerFrame, CodecError> {
-    Ok(serde_json::from_slice(bytes)?)
+    Ok(rmp_serde::from_slice(bytes)?)
 }
 
 pub fn unsupported_version_error(requested: ProtocolVersion) -> LoomError {
@@ -1644,7 +1642,6 @@ mod run_message_protocol_tests {
         let response = ServerResponse::Events(EventsResponse::WorkspaceSessionEvents {
             workspace_id,
             events: vec![ServerEventEnvelope {
-                protocol_version: CURRENT_PROTOCOL_VERSION,
                 sequence: EventSequence::new(8),
                 session_id,
                 event: ServerEvent::AgentSessionArchived { session_id },
@@ -1661,15 +1658,11 @@ mod run_message_protocol_tests {
 
     #[test]
     fn project_snapshot_request_uses_project_capability_and_round_trips() {
-        assert_eq!(CURRENT_PROTOCOL_VERSION, ProtocolVersion::new(11, 22));
+        assert_eq!(CURRENT_PROTOCOL_VERSION, ProtocolVersion::new(12, 0));
         let project_id = ProjectId::new();
         let request = ClientRequest::Project(ProjectRequest::GetProjectSnapshot { project_id });
         assert_eq!(request.required_capability(), Some(Capability::ReadProject));
         let encoded = encode_request(&RequestEnvelope::new(request)).unwrap();
-        assert_eq!(
-            decode_request(&encoded).unwrap().protocol_version,
-            CURRENT_PROTOCOL_VERSION
-        );
         assert_eq!(
             decode_request(&encoded).unwrap().request,
             ClientRequest::Project(ProjectRequest::GetProjectSnapshot { project_id })
@@ -1919,7 +1912,7 @@ mod run_message_protocol_tests {
         );
         assert!(renew_request.is_retryable_mutation());
         let encoded = encode_request(&RequestEnvelope::new(renew_request.clone())).unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+        let json = serde_json::to_value(decode_request(&encoded).unwrap()).unwrap();
         assert_eq!(json["request"]["data"]["data"]["action"], "rebase");
         assert_eq!(json["request"]["data"]["data"]["onto"], "main");
         assert_eq!(decode_request(&encoded).unwrap().request, renew_request);
@@ -2011,7 +2004,6 @@ mod run_message_protocol_tests {
             body: draft.body,
         };
         let event = ServerEventEnvelope {
-            protocol_version: CURRENT_PROTOCOL_VERSION,
             sequence: EventSequence::new(1),
             session_id: parent,
             event: ServerEvent::ProjectAgentMessageAccepted {
@@ -2096,7 +2088,7 @@ mod run_message_protocol_tests {
             .as_object_mut()
             .unwrap()
             .remove("activity_detail");
-        let decoded = decode_request(encoded.to_string().as_bytes()).unwrap();
+        let decoded = serde_json::from_value::<RequestEnvelope>(encoded).unwrap();
         assert_eq!(decoded.request, request);
 
         // Every level round-trips, and encodes as the name a client sends.
@@ -2107,7 +2099,7 @@ mod run_message_protocol_tests {
         ] {
             let request = event_stream(detail);
             let encoded = encode_request(&RequestEnvelope::new(request.clone())).unwrap();
-            let json: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+            let json = serde_json::to_value(decode_request(&encoded).unwrap()).unwrap();
             assert_eq!(json["request"]["data"]["data"]["activity_detail"], name);
             assert_eq!(decode_request(&encoded).unwrap().request, request);
         }
@@ -2116,14 +2108,13 @@ mod run_message_protocol_tests {
     #[test]
     fn child_creation_is_not_a_client_protocol_request() {
         let raw_request = serde_json::json!({
-            "protocol_version": CURRENT_PROTOCOL_VERSION,
             "request_id": RequestId::new(),
             "request": {
                 "type": "create_project_child",
                 "data": {}
             }
         });
-        assert!(decode_request(raw_request.to_string().as_bytes()).is_err());
+        assert!(serde_json::from_value::<RequestEnvelope>(raw_request).is_err());
     }
 
     #[test]
@@ -2190,13 +2181,11 @@ mod run_message_protocol_tests {
             sessions: Vec::new(),
             events: vec![
                 WorkspaceFeedEvent::Session(ServerEventEnvelope {
-                    protocol_version: CURRENT_PROTOCOL_VERSION,
                     sequence: EventSequence::new(4),
                     session_id,
                     event: ServerEvent::AgentSessionArchived { session_id },
                 }),
                 WorkspaceFeedEvent::Workspace(WorkspaceEventEnvelope {
-                    protocol_version: CURRENT_PROTOCOL_VERSION,
                     sequence: EventSequence::new(5),
                     workspace_id,
                     event: WorkspaceEvent::Renamed {
@@ -2220,7 +2209,6 @@ mod run_message_protocol_tests {
         let page = ServerResponse::Events(EventsResponse::WorkspaceEvents {
             workspace_id,
             events: vec![WorkspaceFeedEvent::Workspace(WorkspaceEventEnvelope {
-                protocol_version: CURRENT_PROTOCOL_VERSION,
                 sequence: EventSequence::new(5),
                 workspace_id,
                 event: WorkspaceEvent::Renamed {
@@ -2247,7 +2235,6 @@ mod run_message_protocol_tests {
             ServerResponse::Events(EventsResponse::WorkspaceEvents {
                 workspace_id,
                 events: vec![WorkspaceFeedEvent::Workspace(WorkspaceEventEnvelope {
-                    protocol_version: CURRENT_PROTOCOL_VERSION,
                     sequence: EventSequence::new(5),
                     workspace_id,
                     event: WorkspaceEvent::Renamed {

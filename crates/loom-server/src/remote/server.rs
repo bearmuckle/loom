@@ -341,24 +341,37 @@ pub(super) async fn websocket_handler(
     headers: HeaderMap,
     State(state): State<RemoteState>,
 ) -> Response {
+    // The wire is binary and breaking: a client of another major cannot decode
+    // a frame either way, so the handshake refuses it before anything is read.
+    if !offers_wire_protocol(&headers) {
+        log::warn!(
+            "refused a WebSocket upgrade that did not offer {}",
+            loom_protocol::WIRE_SUBPROTOCOL
+        );
+        return (
+            StatusCode::UPGRADE_REQUIRED,
+            format!(
+                "unsupported_protocol: this worker speaks the {} wire format; upgrade the client",
+                loom_protocol::WIRE_SUBPROTOCOL
+            ),
+        )
+            .into_response();
+    }
     let sign_in_enabled = state.backend.github_sign_in_enabled();
-    let (auth, subprotocol) = match request_auth(&headers) {
-        Ok((token, subprotocol)) => match state.auth.authenticate(token) {
-            Ok(auth) => (Some(auth), subprotocol),
+    let auth = match request_auth(&headers) {
+        Ok(token) => match state.auth.authenticate(token) {
+            Ok(auth) => Some(auth),
             Err(error) => return auth_error_response(error),
         },
         // An upgrade carrying no credential at all is accepted only when this
         // worker lets people sign in with GitHub, and then only as a pre-login
         // connection that can do nothing but sign in.
-        Err(error) if sign_in_enabled && error.code == ErrorCode::AuthenticationRequired => {
-            (None, None)
-        }
+        Err(error) if sign_in_enabled && error.code == ErrorCode::AuthenticationRequired => None,
         Err(error) => return auth_error_response(error),
     };
-    if let Some(protocol) = subprotocol {
-        // Echo the selected subprotocol so the browser accepts the upgrade.
-        upgrade = upgrade.protocols([protocol.to_owned()]);
-    }
+    // A client that offered subprotocols rejects an upgrade that selects none.
+    // The wire format is selected, so the credential is never echoed back.
+    upgrade = upgrade.protocols([loom_protocol::WIRE_SUBPROTOCOL]);
     let anonymous = match &auth {
         Some(_) => None,
         None => match Arc::clone(&state.anonymous).try_acquire_owned() {
@@ -386,15 +399,31 @@ pub(super) async fn websocket_handler(
         .into_response()
 }
 
+/// Whether the handshake offers the current wire format's subprotocol.
+///
+/// Browser clients cannot set handshake headers, so this is also where they
+/// announce the format; a native client adds the same value next to its
+/// `Authorization` header.
+fn offers_wire_protocol(headers: &HeaderMap) -> bool {
+    headers
+        .get(SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|protocols| {
+            protocols
+                .split(',')
+                .any(|protocol| protocol.trim() == loom_protocol::WIRE_SUBPROTOCOL)
+        })
+}
+
 /// Resolves the bearer token for an incoming WebSocket upgrade.
 ///
 /// Native clients send an `Authorization: Bearer` header. Browser `WebSocket`
 /// clients cannot set arbitrary handshake headers, so they carry the token in a
 /// `loom.bearer.<token>` subprotocol. The header takes precedence when both are
 /// present.
-pub(super) fn request_auth(headers: &HeaderMap) -> Result<(&str, Option<&str>)> {
+pub(super) fn request_auth(headers: &HeaderMap) -> Result<&str> {
     if let Ok(token) = bearer_token(headers) {
-        return Ok((token, None));
+        return Ok(token);
     }
     if let Some(protocols) = headers
         .get(SEC_WEBSOCKET_PROTOCOL)
@@ -405,7 +434,7 @@ pub(super) fn request_auth(headers: &HeaderMap) -> Result<(&str, Option<&str>)> 
             if let Some(token) = protocol.strip_prefix(BEARER_SUBPROTOCOL_PREFIX)
                 && !token.is_empty()
             {
-                return Ok((token, Some(protocol)));
+                return Ok(token);
             }
         }
     }
@@ -741,23 +770,21 @@ pub(super) async fn handle_socket(
                     break;
                 };
                 match incoming {
-                    Ok(Message::Text(text)) => {
-                        last_activity = Instant::now();
-                        touch();
-                        if let Some(close) = process_text(
-                            text.as_bytes(),
-                            &connection,
-                            &message_sender,
-                            &control_sender,
-                            &mut pending,
-                            &limits,
-                        ).await {
-                            // The reason is the only explanation an oversized
-                            // frame that named no request can carry, so it is
-                            // sent before the writer is dropped below.
-                            let _ = message_sender.send(Message::Close(Some(close))).await;
-                            break;
-                        }
+                    Ok(Message::Text(_)) => {
+                        // A text frame is the JSON wire of an older major. The
+                        // handshake already refuses such a client; one that
+                        // connected anyway is given the same answer here.
+                        let _ = message_sender
+                            .send(Message::Close(Some(CloseFrame {
+                                code: CLOSE_POLICY_VIOLATION,
+                                reason: format!(
+                                    "this worker speaks the {} wire format",
+                                    loom_protocol::WIRE_SUBPROTOCOL
+                                )
+                                .into(),
+                            })))
+                            .await;
+                        break;
                     }
                     Ok(Message::Binary(bytes)) => {
                         last_activity = Instant::now();
@@ -1007,17 +1034,7 @@ pub(super) fn try_send_response(
             false,
         )
     })?;
-    let message = Message::Text(
-        String::from_utf8(bytes)
-            .map_err(|error| {
-                LoomError::new(
-                    ErrorCode::Internal,
-                    format!("remote response was not UTF-8: {error}"),
-                    false,
-                )
-            })?
-            .into(),
-    );
+    let message = Message::Binary(bytes.into());
     match outgoing.try_send(message) {
         Ok(()) => Ok(()),
         Err(mpsc::error::TrySendError::Full(_)) => {

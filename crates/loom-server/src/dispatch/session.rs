@@ -182,7 +182,7 @@ impl InProcessConnection {
                     .collect::<Vec<_>>();
                 let mut journal = self.backend.journal()?;
                 for event in history {
-                    journal.append_server_event(event.protocol_version, target_id, event.event);
+                    journal.append_server_event(target_id, event.event);
                 }
                 drop(journal);
                 self.grant_creator_ownership(target_id);

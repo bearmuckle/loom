@@ -282,7 +282,6 @@ fn event_json_round_trip_preserves_sequence_and_session() {
         backend: None,
     };
     let event = ServerEventEnvelope {
-        protocol_version: ProtocolVersion::new(1, 0),
         sequence: EventSequence::new(7),
         session_id,
         event: ServerEvent::AgentSessionCreated { snapshot },
@@ -368,7 +367,6 @@ fn agent_event_json_round_trip_preserves_run_identity() {
         approval_policy: None,
     };
     let event = ServerEventEnvelope {
-        protocol_version: CURRENT_PROTOCOL_VERSION,
         sequence: EventSequence::new(8),
         session_id: run.session_id,
         event: ServerEvent::Agent {
@@ -392,7 +390,6 @@ fn approval_interaction_event_round_trip_preserves_revision_identity() {
     let interaction_id = InteractionId::new();
     let tool_call_id = loom_core::ToolCallId::new();
     let event = ServerEventEnvelope {
-        protocol_version: CURRENT_PROTOCOL_VERSION,
         sequence: EventSequence::new(9),
         session_id: AgentSessionId::new(),
         event: ServerEvent::Agent {
@@ -445,7 +442,6 @@ fn activity_event_round_trip_preserves_typed_work_and_relationships() {
         },
     };
     let event = ServerEventEnvelope {
-        protocol_version: CURRENT_PROTOCOL_VERSION,
         sequence: EventSequence::new(9),
         session_id,
         event: ServerEvent::Agent {
@@ -676,7 +672,6 @@ fn archived_session_restore_contract_round_trips() {
     );
 
     let event = ServerEventEnvelope {
-        protocol_version: CURRENT_PROTOCOL_VERSION,
         sequence: EventSequence::new(13),
         session_id,
         event: ServerEvent::AgentSessionRestored { session_id },
@@ -734,7 +729,6 @@ fn session_goal_contract_carries_a_durable_text_field() {
     );
 
     let event = ServerEventEnvelope {
-        protocol_version: CURRENT_PROTOCOL_VERSION,
         sequence: EventSequence::new(11),
         session_id,
         event: ServerEvent::AgentSessionGoalChanged {
@@ -757,7 +751,6 @@ fn session_goal_contract_carries_a_durable_text_field() {
         clear
     );
     let cleared_event = ServerEventEnvelope {
-        protocol_version: CURRENT_PROTOCOL_VERSION,
         sequence: EventSequence::new(12),
         session_id,
         event: ServerEvent::AgentSessionGoalChanged {
@@ -783,19 +776,13 @@ fn session_goal_contract_carries_a_durable_text_field() {
 
 #[test]
 fn capability_discovery_accepts_current_major_and_rejects_old_major() {
-    let request = RequestEnvelope::with_version(
-        CURRENT_PROTOCOL_VERSION,
-        ClientRequest::Control(ControlRequest::DiscoverCapabilities),
-    );
+    let request =
+        RequestEnvelope::new(ClientRequest::Control(ControlRequest::DiscoverCapabilities));
     assert_eq!(
         decode_request(&encode_request(&request).unwrap()).unwrap(),
         request
     );
-    assert!(
-        request
-            .protocol_version
-            .is_compatible_with(CURRENT_PROTOCOL_VERSION)
-    );
+    assert!(CURRENT_PROTOCOL_VERSION.is_compatible_with(CURRENT_PROTOCOL_VERSION));
     assert!(!ProtocolVersion::new(5, 0).is_compatible_with(CURRENT_PROTOCOL_VERSION));
     assert!(!ProtocolVersion::new(6, 0).is_compatible_with(CURRENT_PROTOCOL_VERSION));
     assert!(!ProtocolVersion::new(7, 0).is_compatible_with(CURRENT_PROTOCOL_VERSION));
@@ -804,7 +791,8 @@ fn capability_discovery_accepts_current_major_and_rejects_old_major() {
     assert!(!ProtocolVersion::new(9, 0).is_compatible_with(CURRENT_PROTOCOL_VERSION));
     assert!(!ProtocolVersion::new(9, 99).is_compatible_with(CURRENT_PROTOCOL_VERSION));
     assert!(!ProtocolVersion::new(10, 99).is_compatible_with(CURRENT_PROTOCOL_VERSION));
-    assert!(ProtocolVersion::new(11, 99).is_compatible_with(CURRENT_PROTOCOL_VERSION));
+    assert!(!ProtocolVersion::new(11, 99).is_compatible_with(CURRENT_PROTOCOL_VERSION));
+    assert!(ProtocolVersion::new(12, 99).is_compatible_with(CURRENT_PROTOCOL_VERSION));
     assert!(!ProtocolVersion::new(4, 1).is_compatible_with(CURRENT_PROTOCOL_VERSION));
     assert!(!ProtocolVersion::new(3, 9).is_compatible_with(CURRENT_PROTOCOL_VERSION));
     assert!(!ProtocolVersion::new(2, 9).is_compatible_with(CURRENT_PROTOCOL_VERSION));

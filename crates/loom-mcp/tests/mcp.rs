@@ -731,15 +731,15 @@ async fn a_followed_session_notifies_its_block_and_terminal_state() {
                 other => panic!("unexpected request to the follow stub worker: {other:?}"),
             };
             let encoded = loom_protocol::encode_response(&response).expect("encode response");
-            let text = String::from_utf8(encoded).expect("utf-8 response");
-            if socket.send(Message::Text(text.into())).await.is_err() {
+            if socket.send(Message::Binary(encoded.into())).await.is_err() {
                 break;
             }
         }
     }
 
     async fn ws_handler(ws: WebSocketUpgrade, State(state): State<StubState>) -> impl IntoResponse {
-        ws.on_upgrade(move |socket| handle_socket(socket, state))
+        ws.protocols([loom_protocol::WIRE_SUBPROTOCOL])
+            .on_upgrade(move |socket| handle_socket(socket, state))
     }
 
     let stub_state = StubState {
@@ -1027,15 +1027,15 @@ async fn copilot_login_tools_run_against_stub_worker_without_tokens_and_refuse_i
                 other => panic!("unexpected request to copilot stub worker: {other:?}"),
             };
             let encoded = loom_protocol::encode_response(&response).expect("encode response");
-            let text = String::from_utf8(encoded).expect("utf-8 response");
-            if socket.send(Message::Text(text.into())).await.is_err() {
+            if socket.send(Message::Binary(encoded.into())).await.is_err() {
                 break;
             }
         }
     }
 
     async fn ws_handler(ws: WebSocketUpgrade, State(state): State<StubState>) -> impl IntoResponse {
-        ws.on_upgrade(move |socket| handle_socket(socket, state))
+        ws.protocols([loom_protocol::WIRE_SUBPROTOCOL])
+            .on_upgrade(move |socket| handle_socket(socket, state))
     }
 
     let app = Router::new()

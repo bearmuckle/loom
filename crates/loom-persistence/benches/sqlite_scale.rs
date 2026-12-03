@@ -11,8 +11,8 @@ use loom_core::{
     WorkspaceId,
 };
 use loom_core::{
-    CURRENT_PROTOCOL_VERSION, Checkpoint, CheckpointFile, ContextAssemblyOptions,
-    SessionFilesystemChange, WorkspaceChangeKind, WorkspaceControl,
+    Checkpoint, CheckpointFile, ContextAssemblyOptions, SessionFilesystemChange,
+    WorkspaceChangeKind, WorkspaceControl,
 };
 use loom_model::ModelId;
 use loom_model::{
@@ -293,7 +293,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         backend: None,
                     };
                     Ok(ServerEventEnvelope {
-                        protocol_version: CURRENT_PROTOCOL_VERSION,
                         sequence: EventSequence::new(sequence),
                         session_id: *session_id,
                         event: ServerEvent::AgentSessionCreated { snapshot },

@@ -5,10 +5,9 @@
 //! runtime do not depend on the protocol contract crate.
 
 use loom_core::{
-    AgentMessageRecord, AgentSessionId, AgentSessionSnapshot, CURRENT_PROTOCOL_VERSION,
-    DelegatedTaskRecord, EventSequence, ProjectAgentRecord, ProjectWorktreeRecord, ProtocolVersion,
-    SessionEvent, SessionEventRecord, SessionFilesystemChange, TaskEventRecord,
-    TerminalEventRecord, WorkspaceId,
+    AgentMessageRecord, AgentSessionId, AgentSessionSnapshot, DelegatedTaskRecord, EventSequence,
+    ProjectAgentRecord, ProjectWorktreeRecord, SessionEvent, SessionEventRecord,
+    SessionFilesystemChange, TaskEventRecord, TerminalEventRecord, WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +20,6 @@ pub const MAX_AGENT_RUN_TRANSCRIPT_MESSAGE_BYTES: u32 = 32 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ServerEventEnvelope {
-    pub protocol_version: ProtocolVersion,
     pub sequence: EventSequence,
     pub session_id: AgentSessionId,
     pub event: ServerEvent,
@@ -31,7 +29,6 @@ pub struct ServerEventEnvelope {
 /// their own scope and never borrow a session ID.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct WorkspaceEventEnvelope {
-    pub protocol_version: ProtocolVersion,
     pub sequence: EventSequence,
     pub workspace_id: WorkspaceId,
     pub event: WorkspaceEvent,
@@ -210,7 +207,6 @@ impl ServerEventEnvelope {
             },
         };
         Self {
-            protocol_version: CURRENT_PROTOCOL_VERSION,
             sequence,
             session_id,
             event,
@@ -223,7 +219,6 @@ impl ServerEventEnvelope {
         event: AgentEvent,
     ) -> Self {
         Self {
-            protocol_version: CURRENT_PROTOCOL_VERSION,
             sequence,
             session_id,
             event: ServerEvent::Agent { event },
@@ -269,8 +264,7 @@ pub fn merge_adjacent_deltas(events: Vec<ServerEventEnvelope>) -> Vec<ServerEven
 /// Appends `next`'s text to `previous` when they are adjacent deltas of one
 /// message that still fit together, and reports whether it did.
 fn append_delta(previous: &mut ServerEventEnvelope, next: &ServerEventEnvelope) -> bool {
-    if previous.session_id != next.session_id || previous.protocol_version != next.protocol_version
-    {
+    if previous.session_id != next.session_id {
         return false;
     }
     let Some((kept, text)) = delta_text(&mut previous.event, &next.event) else {
@@ -374,7 +368,6 @@ mod tests {
 
     fn other_event(sequence: u64, session_id: AgentSessionId) -> ServerEventEnvelope {
         ServerEventEnvelope {
-            protocol_version: CURRENT_PROTOCOL_VERSION,
             sequence: EventSequence::new(sequence),
             session_id,
             event: ServerEvent::AgentSessionArchived { session_id },

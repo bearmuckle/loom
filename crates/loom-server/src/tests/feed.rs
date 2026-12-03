@@ -523,7 +523,6 @@ fn concurrent_server_event_appends_keep_the_pending_feed_ordered() {
             workers.push(thread::spawn(move || {
                 for _ in 0..250 {
                     journal.lock().unwrap().append_server_event(
-                        CURRENT_PROTOCOL_VERSION,
                         session_id,
                         ServerEvent::AgentSessionArchived { session_id },
                     );

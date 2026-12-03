@@ -102,7 +102,7 @@ async fn remote_websocket_rejects_unauthenticated_upgrade_and_protocol_9() {
     .await
     .unwrap();
 
-    match connect_async(server.websocket_url()).await {
+    match connect_async(wire_request(server.websocket_url())).await {
         Err(TungsteniteClientError::Http(response)) => {
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         }
@@ -114,10 +114,12 @@ async fn remote_websocket_rejects_unauthenticated_upgrade_and_protocol_9() {
         .await
         .unwrap();
     let protocol_9 = connection
-        .request(RequestEnvelope::with_version(
-            ProtocolVersion::new(9, 0),
-            ClientRequest::Control(ControlRequest::DiscoverCapabilities),
-        ))
+        .request(RequestEnvelope::new(ClientRequest::Control(
+            ControlRequest::Negotiate {
+                client_version: ProtocolVersion::new(11, 22),
+                capabilities: loom_core::CapabilitySet::default(),
+            },
+        )))
         .await
         .unwrap();
     assert_eq!(
@@ -312,16 +314,13 @@ fn request_auth_prefers_a_valid_bearer_header_over_a_subprotocol() {
         SEC_WEBSOCKET_PROTOCOL,
         HeaderValue::from_static("loom.bearer.subprotocol-secret"),
     );
-    assert_eq!(
-        request_auth(&headers).unwrap(),
-        ("subprotocol-secret", Some("loom.bearer.subprotocol-secret"))
-    );
+    assert_eq!(request_auth(&headers).unwrap(), "subprotocol-secret");
     headers.insert(
         AUTHORIZATION,
         HeaderValue::from_static("Bearer header-secret"),
     );
     assert_eq!(bearer_token(&headers).unwrap(), "header-secret");
-    assert_eq!(request_auth(&headers).unwrap(), ("header-secret", None));
+    assert_eq!(request_auth(&headers).unwrap(), "header-secret");
 }
 
 #[test]
@@ -493,10 +492,10 @@ async fn remote_frame_processing_rejects_large_malformed_and_cancel_frames() {
     )
     .await;
     assert!(close.is_none());
-    let Some(axum::extract::ws::Message::Text(text)) = received.recv().await else {
+    let Some(axum::extract::ws::Message::Binary(text)) = received.recv().await else {
         panic!("expected an oversized-request response")
     };
-    let response = decode_response(text.as_bytes()).unwrap();
+    let response = decode_response(&text).unwrap();
     assert_eq!(response.request_id, request.request_id);
     assert_eq!(
         response.result.unwrap_err(),
@@ -512,15 +511,11 @@ async fn remote_frame_processing_rejects_large_malformed_and_cancel_frames() {
         &test_limits(100),
     )
     .await;
-    let Some(axum::extract::ws::Message::Text(text)) = received.recv().await else {
+    let Some(axum::extract::ws::Message::Binary(text)) = received.recv().await else {
         panic!("expected malformed-frame response")
     };
     assert_eq!(
-        decode_response(text.as_bytes())
-            .unwrap()
-            .result
-            .unwrap_err()
-            .code,
+        decode_response(&text).unwrap().result.unwrap_err().code,
         ErrorCode::MalformedPayload
     );
 
@@ -535,10 +530,10 @@ async fn remote_frame_processing_rejects_large_malformed_and_cancel_frames() {
         &test_limits(100),
     )
     .await;
-    let Some(axum::extract::ws::Message::Text(text)) = received.recv().await else {
+    let Some(axum::extract::ws::Message::Binary(text)) = received.recv().await else {
         panic!("expected cancelled-request response")
     };
-    let response = decode_response(text.as_bytes()).unwrap();
+    let response = decode_response(&text).unwrap();
     assert_eq!(response.request_id, request_id);
     assert_eq!(
         response.result.unwrap_err().code,
@@ -557,10 +552,10 @@ async fn remote_frame_processing_rejects_large_malformed_and_cancel_frames() {
         &test_limits(1024),
     )
     .await;
-    let Some(axum::extract::ws::Message::Text(text)) = received.recv().await else {
+    let Some(axum::extract::ws::Message::Binary(text)) = received.recv().await else {
         panic!("expected wrapped request response")
     };
-    assert!(decode_response(text.as_bytes()).is_ok());
+    assert!(decode_response(&text).is_ok());
 }
 
 #[test]
@@ -689,10 +684,10 @@ async fn remote_frame_processing_tracks_plain_requests_and_cancels_pending_work(
         &test_limits(1024),
     )
     .await;
-    let Some(Message::Text(text)) = received.recv().await else {
+    let Some(Message::Binary(text)) = received.recv().await else {
         panic!("expected cancellation response")
     };
-    let response = decode_response(text.as_bytes()).unwrap();
+    let response = decode_response(&text).unwrap();
     assert_eq!(response.request_id, request_id);
     assert_eq!(
         response.result.unwrap_err().code,
@@ -823,10 +818,10 @@ async fn requests_past_the_in_flight_limit_are_refused_and_never_silently_droppe
         &limits,
     )
     .await;
-    let Some(Message::Text(text)) = received.recv().await else {
+    let Some(Message::Binary(text)) = received.recv().await else {
         panic!("a refused request must be answered, not dropped")
     };
-    let response = decode_response(text.as_bytes()).unwrap();
+    let response = decode_response(&text).unwrap();
     assert_eq!(response.request_id, request_id);
     let error = response.result.unwrap_err();
     assert_eq!(error.code, ErrorCode::Backpressure);
@@ -856,10 +851,10 @@ async fn requests_past_the_in_flight_limit_are_refused_and_never_silently_droppe
     )
     .await;
     assert_eq!(pending.len(), 1);
-    let Some(Message::Text(text)) = received.recv().await else {
+    let Some(Message::Binary(text)) = received.recv().await else {
         panic!("a control request must be admitted while ordinary requests are at their limit")
     };
-    let response = decode_response(text.as_bytes()).unwrap();
+    let response = decode_response(&text).unwrap();
     assert_eq!(response.request_id, control_request.request_id);
     assert!(response.result.is_ok());
     drop(held);
@@ -881,13 +876,10 @@ async fn requests_past_the_in_flight_limit_are_refused_and_never_silently_droppe
         &limits,
     )
     .await;
-    let Some(Message::Text(text)) = received.recv().await else {
+    let Some(Message::Binary(text)) = received.recv().await else {
         panic!("a control request past its limit must be answered")
     };
-    let error = decode_response(text.as_bytes())
-        .unwrap()
-        .result
-        .unwrap_err();
+    let error = decode_response(&text).unwrap().result.unwrap_err();
     assert_eq!(error.code, ErrorCode::Backpressure);
     assert_eq!(
         error.message,
@@ -931,10 +923,10 @@ async fn cancelling_a_request_reports_that_its_operation_may_still_complete() {
         &test_limits(1024),
     )
     .await;
-    let Some(Message::Text(text)) = received.recv().await else {
+    let Some(Message::Binary(text)) = received.recv().await else {
         panic!("expected a response to the cancel frame")
     };
-    let response = decode_response(text.as_bytes()).unwrap();
+    let response = decode_response(&text).unwrap();
     assert_eq!(response.request_id, request_id);
     let error = response.result.unwrap_err();
     // The client is told the request was abandoned rather than undone,
@@ -1508,10 +1500,10 @@ async fn next_response(received: &mut mpsc::Receiver<Message>) -> ResponseEnvelo
     let message = tokio::time::timeout(Duration::from_secs(10), received.recv())
         .await
         .expect("a frame should arrive");
-    let Some(Message::Text(text)) = message else {
+    let Some(Message::Binary(text)) = message else {
         panic!("expected a response frame")
     };
-    decode_response(text.as_bytes()).unwrap()
+    decode_response(&text).unwrap()
 }
 
 fn event_count(response: &ResponseEnvelope) -> usize {
@@ -1746,4 +1738,20 @@ fn a_session_events_read_merges_adjacent_text_deltas() {
         .map(|envelope| envelope.sequence)
         .unwrap();
     assert!(last > loom_core::EventSequence::new(0));
+}
+
+/// A handshake that announces the wire format and carries no credential.
+fn wire_request(
+    url: impl AsRef<str>,
+) -> tokio_tungstenite::tungstenite::handshake::client::Request {
+    let mut request =
+        tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
+            url.as_ref(),
+        )
+        .unwrap();
+    request.headers_mut().insert(
+        SEC_WEBSOCKET_PROTOCOL,
+        HeaderValue::from_static(loom_protocol::WIRE_SUBPROTOCOL),
+    );
+    request
 }
