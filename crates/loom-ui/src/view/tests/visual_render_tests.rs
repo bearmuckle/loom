@@ -118,6 +118,16 @@ impl Frame {
     }
 }
 
+/// The output of a task the headless executor has already run to completion.
+fn resolved<T>(task: impl std::future::Future<Output = T>) -> T {
+    let mut task = std::pin::pin!(task);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    match task.as_mut().poll(&mut context) {
+        std::task::Poll::Ready(output) => output,
+        std::task::Poll::Pending => panic!("the window request did not complete"),
+    }
+}
+
 /// Opens the Loom view in a headless window, renders one frame and returns its
 /// pixels. `configure` mutates the view before the first frame, matching the
 /// `render_scenario` helper the interaction suites use.
@@ -130,29 +140,27 @@ fn capture_with(
         HeadlessAppContext::with_platform(text_system(), assets, current_headless_renderer);
     cx.update(gpui_kit::init);
 
-    let (handle, _view) = cx
-        .update(|cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Default::default(),
-                        size: window_size,
-                    })),
-                    focus: false,
-                    show: false,
-                    ..Default::default()
-                },
-                cx,
-                |_window, cx| {
-                    cx.new(|cx| {
-                        let mut view = LoomView::new_for_test(cx.focus_handle());
-                        configure(&mut view);
-                        view
-                    })
-                },
-            )
-        })
-        .expect("open headless window");
+    let opening = cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Default::default(),
+                    size: window_size,
+                })),
+                focus: false,
+                show: false,
+                ..Default::default()
+            },
+            cx,
+            |_window, cx| cx.new(|cx| LoomView::new_for_test(cx.focus_handle())),
+        )
+    });
+    cx.run_until_parked();
+    let (handle, view) = resolved(opening).expect("open headless window");
+    // Configured before the first frame, which is drawn below.
+    cx.update(|cx| {
+        view.update(cx, |view, _| configure(view));
+    });
 
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .expect("render frame");
@@ -551,25 +559,25 @@ fn first_run_worker_setup_paints_cleanly_at_1280x800() {
         ca: None,
         allow_insecure_remote: false,
     };
-    let (handle, _view) = cx
-        .update(|cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Default::default(),
-                        size: view_size(),
-                    })),
-                    focus: false,
-                    show: false,
-                    ..Default::default()
-                },
-                cx,
-                |_window, cx| {
-                    cx.new(|cx| LoomView::new_setup(&options, None, None, cx.focus_handle()))
-                },
-            )
-        })
-        .expect("open headless setup window");
+    let opening = cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Default::default(),
+                    size: view_size(),
+                })),
+                focus: false,
+                show: false,
+                ..Default::default()
+            },
+            cx,
+            move |_window, cx| {
+                cx.new(|cx| LoomView::new_setup(&options, None, None, cx.focus_handle()))
+            },
+        )
+    });
+    cx.run_until_parked();
+    let (handle, _view) = resolved(opening).expect("open headless setup window");
 
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .expect("render first-run setup frame");

@@ -140,7 +140,9 @@ fn main() {
             info!("Loom view initialized");
 
             let bounds = Bounds::centered(None, size(px(1200.), px(780.)), cx);
-            let window = match cx.open_window(
+            // Opening a window is a request the platform answers, so startup
+            // continues once the window exists.
+            let opening = cx.open_window(
                 native_window_options(bounds),
                 // The component `Root` hosts the per-window `WindowState` that
                 // dialogs and inputs require. gpui-component's `window_border` is
@@ -150,35 +152,41 @@ fn main() {
                     let view = cx.new(|_| view);
                     cx.new(|cx| gpui_kit::component::Root::new(view, window, cx))
                 },
-            ) {
-                Ok(window) => window,
-                Err(error) => {
-                    error!("failed to open Loom window: {error}");
-                    cx.quit();
-                    return;
-                }
-            };
-            info!("Loom window opened");
-            if let Err(error) = window.update(cx, |root, window, cx| {
-                let view = root
-                    .view()
-                    .clone()
-                    .downcast::<LoomView>()
-                    .expect("Loom window root should contain LoomView");
-                view.update(cx, |view, cx| {
-                    view.reconnect_configured_worker_nodes(cx);
-                    view.observe_system_appearance(window, cx);
-                    let theme = view.theme_choice;
-                    view.select_theme(theme, window, cx);
-                    view.composer_focus_handle.focus(window, cx);
+            );
+            cx.spawn(async move |cx| {
+                let window = match opening.await {
+                    Ok(window) => window,
+                    Err(error) => {
+                        error!("failed to open Loom window: {error}");
+                        cx.update(|cx| cx.quit());
+                        return;
+                    }
+                };
+                info!("Loom window opened");
+                cx.update(|cx| {
+                    if let Err(error) = window.update(cx, |root, window, cx| {
+                        let view = root
+                            .view()
+                            .clone()
+                            .downcast::<LoomView>()
+                            .expect("Loom window root should contain LoomView");
+                        view.update(cx, |view, cx| {
+                            view.reconnect_configured_worker_nodes(cx);
+                            view.observe_system_appearance(window, cx);
+                            let theme = view.theme_choice;
+                            view.select_theme(theme, window, cx);
+                            view.composer_focus_handle.focus(window, cx);
+                        });
+                        cx.activate(true);
+                    }) {
+                        error!("failed to focus Loom composer: {error}");
+                        cx.quit();
+                    } else {
+                        info!("startup complete");
+                    }
                 });
-                cx.activate(true);
-            }) {
-                error!("failed to focus Loom composer: {error}");
-                cx.quit();
-            } else {
-                info!("startup complete");
-            }
+            })
+            .detach();
         });
 }
 
@@ -213,34 +221,38 @@ fn start_browser_client(cx: &mut App) {
     let focus_handle = cx.focus_handle();
     let auto_connect = options.is_configured() && !options.demo();
     let view = LoomView::new_browser_disconnected(&options, startup_error, focus_handle);
-    let window = match cx.open_window(Default::default(), |window, cx| {
+    let opening = cx.open_window(Default::default(), |window, cx| {
         let view = cx.new(|_| view);
         cx.new(|cx| gpui_kit::component::Root::new(view, window, cx))
-    }) {
-        Ok(window) => window,
-        Err(error) => {
-            return log_error("failed to open Loom window", error);
-        }
-    };
-    if let Err(error) = window.update(cx, |root, window, cx| {
-        root.view()
-            .clone()
-            .downcast::<LoomView>()
-            .unwrap()
-            .update(cx, |view, cx| {
-                view.observe_system_appearance(window, cx);
-                view.observe_page_visibility(window, cx);
-                view.composer_focus_handle.focus(window, cx);
-                let theme = view.theme_choice;
-                view.select_theme(theme, window, cx);
-                if auto_connect {
-                    view.connect_worker_node(cx);
-                }
-            });
-        cx.activate(true);
-    }) {
-        log_error("failed to finish initializing the Loom window", error);
-    }
+    });
+    cx.spawn(async move |cx| {
+        let window = match opening.await {
+            Ok(window) => window,
+            Err(error) => return log_error("failed to open Loom window", error),
+        };
+        cx.update(|cx| {
+            if let Err(error) = window.update(cx, |root, window, cx| {
+                root.view()
+                    .clone()
+                    .downcast::<LoomView>()
+                    .unwrap()
+                    .update(cx, |view, cx| {
+                        view.observe_system_appearance(window, cx);
+                        view.observe_page_visibility(window, cx);
+                        view.composer_focus_handle.focus(window, cx);
+                        let theme = view.theme_choice;
+                        view.select_theme(theme, window, cx);
+                        if auto_connect {
+                            view.connect_worker_node(cx);
+                        }
+                    });
+                cx.activate(true);
+            }) {
+                log_error("failed to finish initializing the Loom window", error);
+            }
+        });
+    })
+    .detach();
 }
 
 /// The font faces embedded in the browser build.
