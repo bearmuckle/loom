@@ -1297,6 +1297,8 @@ impl LoomView {
                 crate::credential_store::clear(&identity_key);
                 self.remembered_identities.remove(node_id);
                 self.collaboration.reset_after_sign_out();
+                // Kept sessions hold what the signed-out person could see.
+                self.session_cache.clear();
                 if self.unsigned_nodes.contains(node_id) {
                     // The connection was accepted without a credential, so
                     // signing out returns it to the pre-login state and to the

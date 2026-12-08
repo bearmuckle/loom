@@ -3,7 +3,17 @@ use super::*;
 impl LoomView {
     pub(crate) fn activate_session(&mut self, session: AgentSessionSnapshot) {
         let workspace_changed = self.active_session.workspace_id != session.workspace_id;
+        let node_before = self.active_node_id().to_owned();
         self.active_session = session;
+        // Who this connection is does not depend on the session, so a switch
+        // on the same worker keeps it instead of asking again.
+        let identity = (self.active_node_id() == node_before).then(|| {
+            (
+                self.collaboration.identity_loaded,
+                self.collaboration.identity.clone(),
+                self.collaboration.support,
+            )
+        });
         self.wake_session_poll();
         self.project_snapshot = None;
         self.project_snapshot_stale = false;
@@ -48,6 +58,11 @@ impl LoomView {
             ..UsageState::default()
         };
         self.collaboration.reset_session();
+        if let Some((loaded, identity, support)) = identity {
+            self.collaboration.identity_loaded = loaded;
+            self.collaboration.identity = identity;
+            self.collaboration.support = support;
+        }
     }
 
     /// Loads a session synchronously.
@@ -567,6 +582,9 @@ impl LoomView {
                 .iter()
                 .any(|agent| agent.session_id == session.id)
         });
+        if session.id != self.active_session.id {
+            self.stash_active_session();
+        }
         self.activate_session(session.clone());
         self.project_snapshot = project_context;
         if let Some(node_id) = self.session_node_ids.get(&session.id).cloned()
@@ -574,11 +592,30 @@ impl LoomView {
         {
             self.refresh_models_for_node_async(node_id, cx);
         }
+        if self.restore_active_session() {
+            // The session is on screen as it was left; its subscription answers
+            // first with the events since, or with a snapshot that rebuilds it.
+            self.ensure_session_task_message(session.id);
+            self.conversation_opening = false;
+            self.finish_browser_startup();
+            if !self.collaboration.identity_loaded {
+                self.refresh_collaboration(cx);
+            }
+            self.schedule_run_poll(cx);
+            cx.notify();
+            return;
+        }
         self.ensure_session_task_message(session.id);
         // The conversation is about to be rebuilt by the reopen ladder, which
         // paints several partial transcripts, so it is held until that ladder
         // ends instead of flashing each one.
         self.conversation_opening = true;
+        // The sources and project are read now rather than after the
+        // conversation, which they do not depend on, saving the round trips
+        // the conversation reads take.
+        self.early_session_reads = Some(session.id);
+        self.refresh_review(cx);
+        self.refresh_active_project_snapshot(cx);
         self.begin_session_data_load(session.id, cx);
         self.refresh_collaboration(cx);
         cx.notify();
@@ -872,12 +909,17 @@ impl LoomView {
             // here too, so a refused load can never strand the placeholder.
             self.finish_browser_startup();
             self.conversation_opening = false;
+            // The load has its cursor, so the session's events are followed
+            // from here.
+            self.schedule_run_poll(cx);
         }
         // Peer chat and attribution are not part of the run transcript, and the
         // event window above can be a partial tail, so read them from history.
         self.load_collaboration_history(cx);
-        self.refresh_review(cx);
-        self.refresh_active_project_snapshot(cx);
+        if self.early_session_reads.take() != Some(session_id) {
+            self.refresh_review(cx);
+            self.refresh_active_project_snapshot(cx);
+        }
         cx.notify();
     }
 

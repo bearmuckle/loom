@@ -597,7 +597,7 @@ impl LoomView {
                 }
                 if view.page_hidden || !view.session_events_should_poll() {
                     view.run_poll_scheduled = false;
-                } else if view.transcript_loading {
+                } else if view.transcript_loading || view.conversation_opening {
                     // A transcript page rebuild replaces the message portion of
                     // the timeline. Defer draining the event stream until the
                     // page has been applied, or events consumed in the meantime

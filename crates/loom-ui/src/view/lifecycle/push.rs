@@ -97,7 +97,12 @@ impl LoomView {
     pub(crate) fn follow_session_events(&mut self, cx: &mut Context<Self>) -> bool {
         // A transcript rebuild would discard events applied in the meantime,
         // and resets the cursor a subscription has to start from.
-        if self.event_push.session_broken || self.reconnecting.is_some() || self.transcript_loading
+        // An opening session has no cursor yet; its load starts the
+        // subscription once it has one.
+        if self.event_push.session_broken
+            || self.reconnecting.is_some()
+            || self.transcript_loading
+            || self.conversation_opening
         {
             self.event_push.session = None;
             return false;

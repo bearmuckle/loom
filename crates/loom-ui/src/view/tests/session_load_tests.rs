@@ -30,7 +30,7 @@ fn async_session_load_and_creation_paths(cx: &mut TestAppContext) {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn wait_for_session_state(
+pub(super) fn wait_for_session_state(
     connection: &ClientConnection,
     session_id: AgentSessionId,
     expected: AgentSessionState,

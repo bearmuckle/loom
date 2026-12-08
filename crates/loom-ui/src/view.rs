@@ -412,6 +412,7 @@ async fn browser_delay(duration: Duration) -> Result<(), LoomError> {
 }
 
 type TranscriptMessage = (u64, u64, ModelMessage);
+use session_cache::SessionCache;
 use tool_detail::{ToolDetail, load_activity_page};
 use transcript_cache::{PageKey, TranscriptPageCache, newest_page_revision};
 
@@ -750,6 +751,12 @@ pub(crate) struct LoomView {
     /// Whole records of opened tool calls, which reduced detail levels only
     /// preview.
     pub(crate) tool_details: BTreeMap<ToolCallId, ToolDetail>,
+    /// View state of recently open sessions, so reopening one follows its new
+    /// events instead of rebuilding it.
+    pub(crate) session_cache: SessionCache,
+    /// The session whose sources and project were read when it was selected,
+    /// so its load does not read them again.
+    pub(crate) early_session_reads: Option<AgentSessionId>,
     /// The timeline position older activities of the active run continue from,
     /// while the worker still holds some.
     pub(crate) older_activities_before: Option<u64>,
@@ -2302,6 +2309,8 @@ impl LoomView {
             activity_records: BTreeMap::new(),
             expanded_tools: BTreeMap::new(),
             tool_details: BTreeMap::new(),
+            session_cache: SessionCache::default(),
+            early_session_reads: None,
             older_activities_before: None,
             pending_page_activities: Vec::new(),
             expanded_tool_groups: BTreeMap::new(),
@@ -2502,6 +2511,7 @@ mod providers;
 mod render;
 mod review;
 mod runs;
+mod session_cache;
 mod sessions;
 mod source;
 mod sub_project;

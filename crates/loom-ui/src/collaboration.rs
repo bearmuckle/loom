@@ -431,6 +431,21 @@ pub(crate) struct CollaborationState {
     pub(crate) access: AccessRequestsState,
 }
 
+/// The session-scoped part of [`CollaborationState`], kept while another
+/// session is open.
+#[derive(Debug, Default)]
+pub(crate) struct SessionCollaboration {
+    roster_session: Option<AgentSessionId>,
+    roster: Vec<RosterEntry>,
+    revision: Option<(RunId, RunRevision)>,
+    session_credential: Option<ProviderCredentialMetadata>,
+    credential_loaded: bool,
+    run_pin: Option<(RunId, Option<RunCredentialPin>)>,
+    message_authors: Vec<(String, Author)>,
+    seen_entries: std::collections::VecDeque<CollaborationEntry>,
+    access: AccessRequestsState,
+}
+
 /// Access request state for the active session.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct AccessRequestsState {
@@ -544,6 +559,35 @@ pub(crate) fn access_outcome_text(decision: &AccessRequestDecision) -> String {
 
 impl CollaborationState {
     /// Clears everything scoped to the previous session.
+    /// Moves out the state that belongs to the active session, leaving what
+    /// belongs to the connection (identity, directory, credentials).
+    pub(crate) fn take_session(&mut self) -> SessionCollaboration {
+        SessionCollaboration {
+            roster_session: self.roster_session.take(),
+            roster: std::mem::take(&mut self.roster),
+            revision: self.revision.take(),
+            session_credential: self.session_credential.take(),
+            credential_loaded: std::mem::take(&mut self.credential_loaded),
+            run_pin: self.run_pin.take(),
+            message_authors: std::mem::take(&mut self.message_authors),
+            seen_entries: std::mem::take(&mut self.seen_entries),
+            access: std::mem::take(&mut self.access),
+        }
+    }
+
+    /// Puts back a session's state taken by [`Self::take_session`].
+    pub(crate) fn restore_session(&mut self, session: SessionCollaboration) {
+        self.roster_session = session.roster_session;
+        self.roster = session.roster;
+        self.revision = session.revision;
+        self.session_credential = session.session_credential;
+        self.credential_loaded = session.credential_loaded;
+        self.run_pin = session.run_pin;
+        self.message_authors = session.message_authors;
+        self.seen_entries = session.seen_entries;
+        self.access = session.access;
+    }
+
     pub(crate) fn reset_session(&mut self) {
         self.identity_loaded = false;
         self.support = CollaborationSupport::Unknown;

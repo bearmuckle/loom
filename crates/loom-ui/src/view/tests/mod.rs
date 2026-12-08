@@ -53,6 +53,7 @@ mod session_load_tests;
 mod session_name_tests;
 mod session_reference_tests;
 mod session_run_action_tests;
+mod session_switch_tests;
 mod settings_workers_tests;
 mod sidebar_navigation_tests;
 mod startup_tests;

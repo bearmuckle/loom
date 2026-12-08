@@ -713,6 +713,9 @@ impl LoomView {
                                 // the whole conversation is on screen and the
                                 // placeholder can go.
                                 view.conversation_opening = false;
+                                // The session is followed from the cursor the
+                                // load reached.
+                                view.schedule_run_poll(cx);
                             }
                             cx.notify();
                             next
@@ -724,6 +727,7 @@ impl LoomView {
                             // The ladder ends here with whatever pages it already
                             // applied, which is all that will ever arrive.
                             view.conversation_opening = false;
+                            view.schedule_run_poll(cx);
                             cx.notify();
                             None
                         }
