@@ -76,8 +76,29 @@ Session event frames after phases 0-2, 4.45 MB as JSON:
 
 Named MessagePack and CBOR miss the 30% gate, so the format adds a published
 string table and per-frame back-references. Encode plus decode takes 1.02x the
-JSON time. The gate's size and CPU conditions are met. Its live browser p95
-condition has not been measured.
+JSON time. The gate's size and CPU conditions are met.
+
+The browser p95 condition was measured with production builds in headless
+Chromium against a local demo worker with six completed runs, timing each
+request from send to answer at the page's WebSocket:
+
+| Client | p50 | p95 | p95, first 3 s |
+| --- | ---: | ---: | ---: |
+| JSON (protocol 11) | 2.6 ms | 49 ms | 50 ms |
+| Binary, decoded with `rmp_serde` | 5.0 ms | 59 ms | 134 ms |
+| Binary, decoded with `wire::de` | 2.7 ms | 48 ms | 49 ms |
+
+Replayed outside the browser, the server and wire round trip were the same for
+JSON and binary (p95 3.2 ms). The `rmp_serde` client regressed only in its
+first seconds: the engine compiles WebAssembly functions on first use, and
+`rmp_serde` repeats its whole marker parser in every message type's decoding
+code (100-140 ms of compilation, against 36-45 ms for the JSON client's
+decoding). `wire::de` reads the body with a non-generic token reader and keeps
+only the dispatch generic; its decoding code compiles in 24-35 ms, and the
+WebAssembly binary shrinks from 25.2 MB to 22.9 MB (JSON client: 21.7 MB).
+Against the JSON client the bootstrapped p50 difference is +0.2 ms (95%
+interval -0.4 to +0.8) and the p95 interval's upper bound is +8 ms, so the
+condition is met. Encoding still uses `rmp_serde`.
 
 ### Phase 4 - per-frame compression
 

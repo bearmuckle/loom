@@ -48,6 +48,10 @@ text message closes the connection. Envelopes and events carry no
   the declared length.
 - Session-scoped event lists carry `session_id` once, and per entry only for an
   entry of another session. Workspace feeds keep it on every entry.
+- Bodies are written with `rmp_serde` and read with `wire::de`, which accepts
+  the same shapes: structs as maps of field names, `None` and unit as nil, a
+  unit struct as an empty array, a unit variant as its name, other variants as
+  a one-entry map, and bytes as binary. Nesting is limited to 128 levels.
 - `loom-cli wire dump <file>` renders a captured frame as JSON. The wire itself
   has no JSON mode.
 - `crates/loom-protocol/tests/fixtures/wire` fixes the encoding of a recorded

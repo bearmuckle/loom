@@ -20,6 +20,7 @@ use std::{collections::HashMap, ops::RangeInclusive};
 use thiserror::Error;
 
 mod compression;
+pub mod de;
 mod table;
 
 pub use compression::COMPRESSION_THRESHOLD_BYTES;

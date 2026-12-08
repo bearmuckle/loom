@@ -40,8 +40,11 @@ pub(super) fn decompress(body: &[u8], limit: usize) -> Result<Vec<u8>, FrameErro
 pub(super) fn decompress(body: &[u8], limit: usize) -> Result<Vec<u8>, FrameError> {
     use ruzstd::io::Read;
 
-    let decoder =
-        ruzstd::decoding::StreamingDecoder::new(body).map_err(|_| FrameError::Compression)?;
+    // A whole-body zstd frame needs no window larger than its content, so a
+    // frame declaring more is refused before anything is allocated for it.
+    let window = (limit as u64).max(1024);
+    let decoder = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(body, window)
+        .map_err(|_| FrameError::Compression)?;
     let mut out = Vec::new();
     decoder
         .take(limit as u64 + 1)

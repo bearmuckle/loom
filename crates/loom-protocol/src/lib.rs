@@ -1323,7 +1323,7 @@ pub enum CodecError {
     #[error("MessagePack encode error: {0}")]
     Encode(#[from] rmp_serde::encode::Error),
     #[error("MessagePack decode error: {0}")]
-    Decode(#[from] rmp_serde::decode::Error),
+    Decode(#[from] wire::de::DecodeError),
     #[error("the frame body is not a known Loom message")]
     Unrecognized,
     #[error("wire frame error: {0}")]
@@ -1340,7 +1340,7 @@ fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, CodecError> {
 }
 
 fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, CodecError> {
-    Ok(rmp_serde::from_slice(&wire::unpack(bytes)?)?)
+    Ok(wire::de::from_slice(&wire::unpack(bytes)?)?)
 }
 
 /// The size a transport's frame limit applies to: the decoded body a frame
@@ -1397,7 +1397,7 @@ pub fn dump_frame(bytes: &[u8]) -> Result<serde_json::Value, CodecError> {
         kind: &str,
         body: &[u8],
     ) -> Option<serde_json::Value> {
-        let frame = serde_json::to_value(rmp_serde::from_slice::<T>(body).ok()?).ok()?;
+        let frame = serde_json::to_value(wire::de::from_slice::<T>(body).ok()?).ok()?;
         Some(serde_json::json!({ "kind": kind, "frame": frame }))
     }
     read::<ResponseEnvelope>("response", &body)
