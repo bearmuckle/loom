@@ -38,14 +38,13 @@ fn view(cursor: u64) -> SessionView {
     }
 }
 
-fn entry(session_id: AgentSessionId, stored_at: u64) -> Entry {
+fn entry(session_id: AgentSessionId, cursor: u64) -> Entry {
     Entry {
         session_id,
         node_id: "node".to_owned(),
         detail: ActivityDetail::Activity,
         stream_epoch: None,
-        stored_at,
-        view: view(stored_at),
+        view: view(cursor),
     }
 }
 
@@ -56,44 +55,28 @@ fn a_kept_session_is_returned_once_and_only_for_the_same_worker_and_detail() {
     cache.insert(entry(session, 5));
     assert!(
         cache
-            .take(session, "other", ActivityDetail::Activity, 6)
+            .take(session, "other", ActivityDetail::Activity)
             .is_none()
     );
     // A miss for another worker drops the entry: it can never be used again.
     assert_eq!(cache.len(), 0);
     cache.insert(entry(session, 5));
-    assert!(
-        cache
-            .take(session, "node", ActivityDetail::Full, 6)
-            .is_none()
-    );
+    assert!(cache.take(session, "node", ActivityDetail::Full).is_none());
     cache.insert(entry(session, 5));
     let taken = cache
-        .take(session, "node", ActivityDetail::Activity, 6)
+        .take(session, "node", ActivityDetail::Activity)
         .expect("a fresh entry for the same worker and detail");
     assert_eq!(taken.view.after_sequence, EventSequence::new(5));
     assert!(
         cache
-            .take(session, "node", ActivityDetail::Activity, 6)
+            .take(session, "node", ActivityDetail::Activity)
             .is_none()
     );
 }
 
 #[test]
-fn entries_expire_and_the_oldest_give_way() {
+fn a_kept_session_outlives_any_idle_time_and_the_oldest_give_way() {
     let mut cache = SessionCache::default();
-    let stale = AgentSessionId::new();
-    cache.insert(entry(stale, 0));
-    assert!(
-        cache
-            .take(
-                stale,
-                "node",
-                ActivityDetail::Activity,
-                SESSION_CACHE_TTL_MILLIS
-            )
-            .is_none()
-    );
 
     let sessions: Vec<_> = (0..=SESSION_CACHE_CAPACITY)
         .map(|_| AgentSessionId::new())
@@ -104,7 +87,7 @@ fn entries_expire_and_the_oldest_give_way() {
     assert_eq!(cache.len(), SESSION_CACHE_CAPACITY);
     assert!(
         cache
-            .take(sessions[0], "node", ActivityDetail::Activity, 10)
+            .take(sessions[0], "node", ActivityDetail::Activity)
             .is_none()
     );
     // Storing a session again moves it to the newest end instead of adding it.

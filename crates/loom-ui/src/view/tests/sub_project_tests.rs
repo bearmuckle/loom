@@ -439,6 +439,22 @@ mod header_shortcuts {
                         }),
                     );
                 }
+                ClientRequest::Repository(RepositoryRequest::ListSessionSources {
+                    session_ids,
+                }) => {
+                    reply(
+                        job,
+                        ServerResponse::Repository(RepositoryResponse::SessionSources {
+                            sources: session_ids
+                                .into_iter()
+                                .map(|session_id| loom_core::SessionSource {
+                                    session_id,
+                                    source: (session_id == root).then(|| repository.source.clone()),
+                                })
+                                .collect(),
+                        }),
+                    );
+                }
                 ClientRequest::Repository(RepositoryRequest::AttachSessionRepository {
                     session_id,
                     source,
@@ -635,6 +651,23 @@ mod header_shortcuts {
                         }),
                     );
                 }
+                ClientRequest::Repository(RepositoryRequest::ListSessionSources {
+                    session_ids,
+                }) => {
+                    reply(
+                        job,
+                        ServerResponse::Repository(RepositoryResponse::SessionSources {
+                            sources: session_ids
+                                .into_iter()
+                                .map(|session_id| loom_core::SessionSource {
+                                    session_id,
+                                    source: (session_id == root)
+                                        .then(|| inside_mount.source.clone()),
+                                })
+                                .collect(),
+                        }),
+                    );
+                }
                 ClientRequest::Repository(RepositoryRequest::AttachSessionRepository {
                     session_id,
                     path,
@@ -761,6 +794,22 @@ mod header_shortcuts {
                 ClientRequest::Repository(RepositoryRequest::ListSessionRepositories {
                     session_id,
                 }) if session_id == root => refuse(job),
+                ClientRequest::Repository(RepositoryRequest::ListSessionSources {
+                    session_ids,
+                }) => {
+                    reply(
+                        job,
+                        ServerResponse::Repository(RepositoryResponse::SessionSources {
+                            sources: session_ids
+                                .into_iter()
+                                .map(|session_id| loom_core::SessionSource {
+                                    session_id,
+                                    source: None,
+                                })
+                                .collect(),
+                        }),
+                    );
+                }
                 ClientRequest::Project(ProjectRequest::GetProjectSnapshotForSession {
                     session_id,
                 }) if session_id == branch_id => reply(

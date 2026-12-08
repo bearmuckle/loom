@@ -66,7 +66,8 @@ impl InProcessConnection {
             ClientRequest::Repository(RepositoryRequest::AttachSessionRepository { .. }) => {
                 self.repository_dispatch(request, request_id)
             }
-            ClientRequest::Repository(RepositoryRequest::ListSessionRepositories { .. }) => {
+            ClientRequest::Repository(RepositoryRequest::ListSessionRepositories { .. })
+            | ClientRequest::Repository(RepositoryRequest::ListSessionSources { .. }) => {
                 self.repository_dispatch(request, request_id)
             }
             ClientRequest::Repository(RepositoryRequest::DetachSessionRepository { .. }) => {

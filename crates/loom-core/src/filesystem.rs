@@ -104,6 +104,15 @@ pub struct SessionRepository {
     pub attached_at: Timestamp,
 }
 
+/// The first source of one session, as a list of sessions needs it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SessionSource {
+    pub session_id: AgentSessionId,
+    /// The first attached repository, else the first mounted folder; `None`
+    /// when the session has neither.
+    pub source: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct SessionDirectory {
     pub source: String,

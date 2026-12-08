@@ -757,6 +757,9 @@ pub(crate) struct LoomView {
     /// The session whose sources and project were read when it was selected,
     /// so its load does not read them again.
     pub(crate) early_session_reads: Option<AgentSessionId>,
+    /// One source read per worker node is outstanding for the sessions whose
+    /// sources are still unknown.
+    pub(crate) session_source_requests_outstanding: usize,
     /// The timeline position older activities of the active run continue from,
     /// while the worker still holds some.
     pub(crate) older_activities_before: Option<u64>,
@@ -2311,6 +2314,7 @@ impl LoomView {
             tool_details: BTreeMap::new(),
             session_cache: SessionCache::default(),
             early_session_reads: None,
+            session_source_requests_outstanding: 0,
             older_activities_before: None,
             pending_page_activities: Vec::new(),
             expanded_tool_groups: BTreeMap::new(),

@@ -777,6 +777,14 @@ impl InProcessConnection {
                     ));
                 }
             }
+            // A batch read may name sessions the token does not cover.
+            ClientRequest::Repository(RepositoryRequest::ListSessionSources { session_ids }) => {
+                for requested in session_ids {
+                    if !auth.scope().allows_session(*requested) {
+                        return Err(unauthorized_session(*requested));
+                    }
+                }
+            }
             ClientRequest::Project(ProjectRequest::SendProjectAgentMessage { message }) => {
                 if !auth.scope().allows_session(message.sender_session_id) {
                     return Err(unauthorized_session(message.sender_session_id));

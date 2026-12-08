@@ -924,7 +924,8 @@ impl LoomView {
     }
 
     /// At most one project is selected for background source discovery.
-    pub(crate) const SESSION_SOURCE_LOOKUPS_PER_REFRESH: usize = 1;
+    /// How many sessions one source read may name.
+    pub(crate) const SESSION_SOURCE_LOOKUPS_PER_REFRESH: usize = 256;
 
     /// Remembers the active project's main source from the sources its session
     /// load just refreshed, so opening a project fills its row's second line.
@@ -974,68 +975,60 @@ impl LoomView {
         }
     }
 
-    /// Discovers sources with one request outstanding across all refreshes.
-    /// Answers advance discovery without waiting for another render.
+    /// Discovers sources with one read per worker node outstanding across all
+    /// refreshes. One read answers every listed session, so a sidebar costs a
+    /// request per node rather than two per row.
     pub(crate) fn refresh_session_source_labels(&mut self, cx: &mut Context<Self>) {
         if self.session_source_request_in_flight {
             return;
         }
-        let Some(session_id) = self.session_source_lookup_candidates().first().copied() else {
+        let candidates = self.session_source_lookup_candidates();
+        if candidates.is_empty() {
             return;
-        };
+        }
+        let active_node = self.active_node_id().to_owned();
+        let mut by_node: BTreeMap<String, Vec<AgentSessionId>> = BTreeMap::new();
+        for session_id in &candidates {
+            let node_id = self
+                .session_node_ids
+                .get(session_id)
+                .cloned()
+                .unwrap_or_else(|| active_node.clone());
+            by_node.entry(node_id).or_default().push(*session_id);
+        }
         self.session_source_request_in_flight = true;
-        self.session_source_lookups.insert(session_id, (None, None));
-        self.dispatch(
-            cx,
-            ClientRequest::Repository(RepositoryRequest::ListSessionRepositories { session_id }),
-            move |view, response, cx| {
-                if let Ok(ServerResponse::Repository(RepositoryResponse::SessionRepositories {
-                    repositories,
-                })) = response.result
-                {
-                    if let Some(repository) = repositories.first() {
-                        view.record_session_source_candidate(
-                            session_id,
-                            Some(repository.source.clone()),
-                            None,
-                        );
-                    } else {
-                        // Keep the single-flight guard set during the fallback.
-                        view.discover_session_directory_source(session_id, cx);
-                        return;
+        for session_id in &candidates {
+            self.session_source_lookups
+                .insert(*session_id, (None, None));
+        }
+        self.session_source_requests_outstanding = by_node.len();
+        for (node_id, session_ids) in by_node {
+            self.dispatch_to_node(
+                cx,
+                node_id,
+                ClientRequest::Repository(RepositoryRequest::ListSessionSources { session_ids }),
+                |view, response, cx| {
+                    if let Ok(ServerResponse::Repository(RepositoryResponse::SessionSources {
+                        sources,
+                    })) = response.result
+                    {
+                        for source in sources {
+                            view.record_session_source_candidate(
+                                source.session_id,
+                                source.source,
+                                None,
+                            );
+                        }
                     }
-                }
-                view.session_source_request_in_flight = false;
-                view.refresh_session_source_labels(cx);
-            },
-        );
-    }
-
-    fn discover_session_directory_source(
-        &mut self,
-        session_id: AgentSessionId,
-        cx: &mut Context<Self>,
-    ) {
-        self.dispatch(
-            cx,
-            ClientRequest::Filesystem(FilesystemRequest::ListSessionDirectories { session_id }),
-            move |view, response, cx| {
-                if let Ok(ServerResponse::Filesystem(FilesystemResponse::SessionDirectories {
-                    directories,
-                })) = response.result
-                {
-                    view.record_session_source_candidate(
-                        session_id,
-                        None,
-                        directories
-                            .first()
-                            .map(|directory| directory.source.clone()),
-                    );
-                }
-                view.session_source_request_in_flight = false;
-                view.refresh_session_source_labels(cx);
-            },
-        );
+                    view.session_source_requests_outstanding =
+                        view.session_source_requests_outstanding.saturating_sub(1);
+                    if view.session_source_requests_outstanding == 0 {
+                        view.session_source_request_in_flight = false;
+                        view.refresh_session_source_labels(cx);
+                    }
+                },
+            );
+        }
     }
 
     /// Projects whose main source is still unknown, in list order and bounded

@@ -33,6 +33,10 @@ pub enum RepositoryResponse {
         repositories: Vec<SessionRepository>,
     },
 
+    SessionSources {
+        sources: Vec<SessionSource>,
+    },
+
     SessionRepositoryAttached(SessionRepository),
 
     SessionRepositoryDetached,

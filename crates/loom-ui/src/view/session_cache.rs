@@ -18,10 +18,6 @@ use crate::state::UsageState;
 /// How many sessions are kept besides the open one.
 pub(crate) const SESSION_CACHE_CAPACITY: usize = 8;
 
-/// How long a kept session is trusted. State that reaches a client only by
-/// reading it, rather than through the session's events, is reread after this.
-pub(crate) const SESSION_CACHE_TTL_MILLIS: u64 = 10 * 60 * 1000;
-
 /// Everything a session load would otherwise rebuild.
 pub(crate) struct SessionView {
     timeline: Vec<TimelineItem>,
@@ -64,7 +60,6 @@ struct Entry {
     node_id: String,
     detail: ActivityDetail,
     stream_epoch: Option<String>,
-    stored_at: u64,
     view: SessionView,
 }
 
@@ -84,21 +79,23 @@ impl SessionCache {
         }
     }
 
-    /// Takes a session's entry when it is still usable as it is.
+    /// Takes a session's entry when it belongs to the same worker and detail.
+    ///
+    /// Age is not a reason to drop it: what changes after the session was left
+    /// arrives as its events, and a cursor the worker no longer serves answers
+    /// with a snapshot that rebuilds it.
     fn take(
         &mut self,
         session_id: AgentSessionId,
         node_id: &str,
         detail: ActivityDetail,
-        now: u64,
     ) -> Option<Entry> {
         let index = self
             .entries
             .iter()
             .position(|entry| entry.session_id == session_id)?;
         let entry = self.entries.remove(index)?;
-        let fresh = now.saturating_sub(entry.stored_at) < SESSION_CACHE_TTL_MILLIS;
-        (fresh && entry.node_id == node_id && entry.detail == detail).then_some(entry)
+        (entry.node_id == node_id && entry.detail == detail).then_some(entry)
     }
 
     pub(crate) fn clear(&mut self) {
@@ -109,10 +106,6 @@ impl SessionCache {
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
-}
-
-fn now_millis() -> u64 {
-    Timestamp::now().as_unix_millis()
 }
 
 impl LoomView {
@@ -175,7 +168,6 @@ impl LoomView {
             node_id: self.active_node_id().to_owned(),
             detail: self.output_detail.activity_detail(self.show_reasoning),
             stream_epoch: self.event_stream_epoch.clone(),
-            stored_at: now_millis(),
             view,
         });
     }
@@ -186,9 +178,9 @@ impl LoomView {
     pub(crate) fn restore_active_session(&mut self) -> bool {
         let detail = self.output_detail.activity_detail(self.show_reasoning);
         let node_id = self.active_node_id().to_owned();
-        let Some(entry) =
-            self.session_cache
-                .take(self.active_session.id, &node_id, detail, now_millis())
+        let Some(entry) = self
+            .session_cache
+            .take(self.active_session.id, &node_id, detail)
         else {
             return false;
         };

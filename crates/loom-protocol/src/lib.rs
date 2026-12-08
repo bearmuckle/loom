@@ -30,11 +30,11 @@ pub use loom_core::{
     MAX_PROJECT_AGENT_CONCURRENCY, MAX_RUN_ADMISSION_TIMEOUT_SECS, MIN_PROJECT_AGENT_CONCURRENCY,
     MIN_RUN_ADMISSION_TIMEOUT_SECS, ProjectJevPolicy, RevertResult, SessionDirectory,
     SessionFilesystemChange, SessionFilesystemFile, SessionFilesystemSnapshot, SessionJevPolicy,
-    SessionRepository, TaskArtifact, TaskEvent, TaskEventRecord, TaskEvidenceLink, TaskKind,
-    TaskSnapshot, TaskSpec, TaskStatus, TerminalEvent, TerminalEventRecord, TerminalSnapshot,
-    TerminalStatus, TerminalStream, UndoResult, WorkerNodeConfig, WorkspaceChangeKind,
-    WorkspaceConfig, WorkspaceControl, WorkspaceEdit, WorkspaceEditResult, WorkspaceEntry,
-    WorkspaceEntryKind, WorkspaceRecord,
+    SessionRepository, SessionSource, TaskArtifact, TaskEvent, TaskEventRecord, TaskEvidenceLink,
+    TaskKind, TaskSnapshot, TaskSpec, TaskStatus, TerminalEvent, TerminalEventRecord,
+    TerminalSnapshot, TerminalStatus, TerminalStream, UndoResult, WorkerNodeConfig,
+    WorkspaceChangeKind, WorkspaceConfig, WorkspaceControl, WorkspaceEdit, WorkspaceEditResult,
+    WorkspaceEntry, WorkspaceEntryKind, WorkspaceRecord,
 };
 pub use loom_core::{
     GitBranch, GitDiff, GitDiffHunk, GitDiffLine, GitDiffLineKind, GitFileStatus,
@@ -461,6 +461,7 @@ impl ClientRequest {
                 Some(Capability::BrowseGitHubRepositories)
             }
             Self::Repository(RepositoryRequest::ListSessionRepositories { .. })
+            | Self::Repository(RepositoryRequest::ListSessionSources { .. })
             | Self::Filesystem(FilesystemRequest::ListSessionDirectories { .. }) => {
                 Some(Capability::ReadSessionFilesystem)
             }
@@ -714,6 +715,9 @@ impl ClientRequest {
                 ..
             })
             | Self::Repository(RepositoryRequest::ListClonedRepositories)
+            // The answer names only the sessions this caller may read, and
+            // each of those is checked against the token scope.
+            | Self::Repository(RepositoryRequest::ListSessionSources { .. })
             | Self::Access(AccessRequest::GetCurrentParticipant)
             | Self::Access(AccessRequest::ResumeGitHubIdentity { .. })
             | Self::Access(AccessRequest::ListParticipants)
@@ -1711,7 +1715,7 @@ mod run_message_protocol_tests {
 
     #[test]
     fn project_snapshot_request_uses_project_capability_and_round_trips() {
-        assert_eq!(CURRENT_PROTOCOL_VERSION, ProtocolVersion::new(12, 0));
+        assert_eq!(CURRENT_PROTOCOL_VERSION, ProtocolVersion::new(12, 1));
         let project_id = ProjectId::new();
         let request = ClientRequest::Project(ProjectRequest::GetProjectSnapshot { project_id });
         assert_eq!(request.required_capability(), Some(Capability::ReadProject));

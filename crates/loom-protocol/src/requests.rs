@@ -103,6 +103,13 @@ pub enum RepositoryRequest {
         session_id: AgentSessionId,
     },
 
+    /// The first source of many sessions at once, so a list of sessions does
+    /// not need two reads per row. A session the caller may not read is left
+    /// out of the answer.
+    ListSessionSources {
+        session_ids: Vec<AgentSessionId>,
+    },
+
     DetachSessionRepository {
         session_id: AgentSessionId,
         repository_id: RepositoryId,

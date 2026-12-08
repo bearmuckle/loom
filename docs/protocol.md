@@ -24,7 +24,7 @@ behind the format.
 
 ## Wire format
 
-Protocol 12.0. A client offers the WebSocket subprotocol `loom.binary.v1`, next
+Protocol 12.1. A client offers the WebSocket subprotocol `loom.binary.v1`, next
 to its `loom.bearer.<token>` entry when it has one, and the listener selects it.
 A handshake without it is answered with HTTP 426 and `unsupported_protocol`; a
 text message closes the connection. Envelopes and events carry no
@@ -52,6 +52,8 @@ text message closes the connection. Envelopes and events carry no
   the same shapes: structs as maps of field names, `None` and unit as nil, a
   unit struct as an empty array, a unit variant as its name, other variants as
   a one-entry map, and bytes as binary. Nesting is limited to 128 levels.
+- A sidebar reads the source of many sessions with one `ListSessionSources`
+  request rather than two requests per session (12.1).
 - `loom-cli wire dump <file>` renders a captured frame as JSON. The wire itself
   has no JSON mode.
 - `crates/loom-protocol/tests/fixtures/wire` fixes the encoding of a recorded
@@ -271,6 +273,8 @@ filesystem or process primitives directly:
 
 ```text
 AttachSessionRepository / DetachSessionRepository / ListSessionRepositories
+ListSessionSources (12.1): the first repository or folder of many sessions in
+one answer, naming only the sessions the caller may read
 GetSessionFilesystemSnapshot / GetSessionFilesystemChanges
 ReadSessionFile / ApplySessionFilesystemEdit / TakeSessionFilesystemControl
 CreateSessionCheckpoint / RevertSessionCheckpoint / UndoSessionEdit

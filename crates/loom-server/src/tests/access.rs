@@ -719,6 +719,73 @@ fn a_revoked_or_missing_credential_is_an_explicit_authentication_error() {
     );
 }
 
+/// A list of sessions reads each session's first source in one answer, and
+/// names only the sessions the caller may read.
+#[test]
+fn a_session_source_list_names_only_readable_sessions() {
+    let backend = InProcessBackend::new();
+    let people = People::new(backend.clone());
+    let owner = person("Owner");
+    let guest = person("Guest");
+    let owner_connection = people.connect(&owner);
+    let guest_connection = people.connect(&guest);
+    let granted = create_session(&owner_connection);
+    let withheld = create_session(&owner_connection);
+    access(
+        &owner_connection,
+        AccessRequest::GrantSessionAccess {
+            session_id: granted,
+            participant_id: guest.id,
+        },
+    )
+    .unwrap();
+
+    // A session the caller may not read is left out instead of being named.
+    let listed = send(
+        &guest_connection,
+        ClientRequest::Repository(RepositoryRequest::ListSessionSources {
+            session_ids: vec![withheld],
+        }),
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            &listed,
+            ServerResponse::Repository(RepositoryResponse::SessionSources { sources })
+                if sources.is_empty()
+        ),
+        "{listed:?}"
+    );
+
+    let listed = send(
+        &guest_connection,
+        ClientRequest::Repository(RepositoryRequest::ListSessionSources {
+            session_ids: vec![granted, withheld],
+        }),
+    );
+    let Ok(ServerResponse::Repository(RepositoryResponse::SessionSources { sources })) = listed
+    else {
+        panic!("expected a source listing: {listed:?}");
+    };
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].session_id, granted);
+    assert_eq!(sources[0].source, None, "the session has no source yet");
+
+    // The owner reads both its sessions, and one with no source answers so.
+    let listed = send(
+        &owner_connection,
+        ClientRequest::Repository(RepositoryRequest::ListSessionSources {
+            session_ids: vec![granted, withheld],
+        }),
+    );
+    let Ok(ServerResponse::Repository(RepositoryResponse::SessionSources { sources })) = listed
+    else {
+        panic!("expected a source listing: {listed:?}");
+    };
+    assert_eq!(sources.len(), 2);
+    assert!(sources.iter().all(|source| source.source.is_none()));
+}
+
 #[test]
 fn only_owners_browse_repositories_and_only_operators_configure_providers() {
     let backend = InProcessBackend::new();
