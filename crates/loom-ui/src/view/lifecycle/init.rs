@@ -734,6 +734,8 @@ impl LoomView {
             session_cache: SessionCache::default(),
             early_session_reads: None,
             session_source_requests_outstanding: 0,
+            missing_project_snapshots_outstanding: 0,
+            missing_project_snapshot_attempts: BTreeSet::new(),
             older_activities_before: None,
             pending_page_activities: Vec::new(),
             expanded_tool_groups: BTreeMap::new(),
@@ -1164,6 +1166,8 @@ impl LoomView {
             session_cache: SessionCache::default(),
             early_session_reads: None,
             session_source_requests_outstanding: 0,
+            missing_project_snapshots_outstanding: 0,
+            missing_project_snapshot_attempts: BTreeSet::new(),
             older_activities_before: None,
             pending_page_activities: Vec::new(),
             expanded_tool_groups: BTreeMap::new(),
@@ -1418,6 +1422,8 @@ impl LoomView {
             session_cache: SessionCache::default(),
             early_session_reads: None,
             session_source_requests_outstanding: 0,
+            missing_project_snapshots_outstanding: 0,
+            missing_project_snapshot_attempts: BTreeSet::new(),
             older_activities_before: None,
             pending_page_activities: Vec::new(),
             expanded_tool_groups: BTreeMap::new(),
@@ -1845,6 +1851,8 @@ impl LoomView {
             session_cache: SessionCache::default(),
             early_session_reads: None,
             session_source_requests_outstanding: 0,
+            missing_project_snapshots_outstanding: 0,
+            missing_project_snapshot_attempts: BTreeSet::new(),
             older_activities_before: None,
             pending_page_activities: Vec::new(),
             expanded_tool_groups: BTreeMap::new(),
@@ -2767,40 +2775,31 @@ impl LoomView {
     }
 }
 
-/// Loads the project snapshot of every session no loaded snapshot covers.
+/// Loads the project snapshots no loaded one covers in one read.
 ///
-/// A returned snapshot covers its root and every delegated agent, so a project
-/// costs one request and the sessions it covers are skipped. This mirrors the
-/// native bootstrap's `refresh_project_snapshots`, but awaits each answer since
-/// nothing may block the page.
+/// A returned snapshot covers its root and every delegated agent, and the
+/// worker answers one entry per project, so the whole page costs one request
+/// however many sessions it lists.
 #[cfg(target_family = "wasm")]
 async fn load_project_snapshots(
     connection: &ClientConnection,
     sessions: &[AgentSessionSnapshot],
 ) -> Vec<loom_core::ProjectSnapshot> {
-    let mut projects = Vec::new();
-    let mut attempted = BTreeSet::new();
-    // A failed request covers nothing, so each session is attempted once. The
-    // loop re-reads the uncovered set after every answer.
-    while let Some(session_id) = uncovered_session_ids(sessions, &projects)
-        .into_iter()
-        .find(|session_id| !attempted.contains(session_id))
-    {
-        attempted.insert(session_id);
-        let response = connection
-            .request(RequestEnvelope::new(ClientRequest::Project(
-                ProjectRequest::GetProjectSnapshotForSession { session_id },
-            )))
-            .await;
-        let Ok(ServerResponse::Project(ProjectResponse::ProjectSnapshot(snapshot))) =
-            response.result
-        else {
-            continue;
-        };
-        projects.retain(|known| known.project_id != snapshot.project_id);
-        projects.push(snapshot);
+    let uncovered = uncovered_session_ids(sessions, &[]);
+    if uncovered.is_empty() {
+        return Vec::new();
     }
-    projects
+    let response = connection
+        .request(RequestEnvelope::new(ClientRequest::Project(
+            ProjectRequest::GetProjectSnapshotsForSessions {
+                session_ids: uncovered,
+            },
+        )))
+        .await;
+    match response.result {
+        Ok(ServerResponse::Project(ProjectResponse::ProjectSnapshots { snapshots })) => snapshots,
+        _ => Vec::new(),
+    }
 }
 
 /// The landing session's repositories and directories, read with the rest of

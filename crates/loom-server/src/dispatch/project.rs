@@ -17,6 +17,35 @@ impl InProcessConnection {
                     self.load_project_snapshot_for_session(session_id)?,
                 )))
             }
+            ClientRequest::Project(ProjectRequest::GetProjectSnapshotsForSessions {
+                session_ids,
+            }) => {
+                let readable = self.readable_sessions()?;
+                let mut snapshots: Vec<loom_core::ProjectSnapshot> = Vec::new();
+                for session_id in session_ids.into_iter().take(MAX_SESSION_SNAPSHOTS) {
+                    if readable
+                        .as_ref()
+                        .is_some_and(|readable| !readable.contains(&session_id))
+                    {
+                        continue;
+                    }
+                    let Ok(snapshot) = self.load_project_snapshot_for_session(session_id) else {
+                        // A session with no project answers for itself; one that
+                        // does not exist is left out.
+                        continue;
+                    };
+                    if snapshots
+                        .iter()
+                        .any(|known| known.project_id == snapshot.project_id)
+                    {
+                        continue;
+                    }
+                    snapshots.push(snapshot);
+                }
+                Ok(ServerResponse::Project(ProjectResponse::ProjectSnapshots {
+                    snapshots,
+                }))
+            }
             ClientRequest::Project(ProjectRequest::CreateSubProject {
                 parent_session_id,
                 name,
@@ -116,3 +145,6 @@ impl InProcessConnection {
         }
     }
 }
+
+/// How many sessions one project-snapshot read may name.
+const MAX_SESSION_SNAPSHOTS: usize = 256;

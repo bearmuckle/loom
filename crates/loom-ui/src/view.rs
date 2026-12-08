@@ -760,6 +760,12 @@ pub(crate) struct LoomView {
     /// One source read per worker node is outstanding for the sessions whose
     /// sources are still unknown.
     pub(crate) session_source_requests_outstanding: usize,
+    /// One project-snapshot read per worker node is outstanding for the
+    /// sessions no known project covers.
+    pub(crate) missing_project_snapshots_outstanding: usize,
+    /// The sessions this scan already read a project snapshot for, so a row
+    /// that is still uncovered is not read again in the same scan.
+    pub(crate) missing_project_snapshot_attempts: BTreeSet<AgentSessionId>,
     /// The timeline position older activities of the active run continue from,
     /// while the worker still holds some.
     pub(crate) older_activities_before: Option<u64>,
@@ -2315,6 +2321,8 @@ impl LoomView {
             session_cache: SessionCache::default(),
             early_session_reads: None,
             session_source_requests_outstanding: 0,
+            missing_project_snapshots_outstanding: 0,
+            missing_project_snapshot_attempts: BTreeSet::new(),
             older_activities_before: None,
             pending_page_activities: Vec::new(),
             expanded_tool_groups: BTreeMap::new(),

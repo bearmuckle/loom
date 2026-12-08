@@ -528,6 +528,7 @@ impl ClientRequest {
             }
             Self::Project(ProjectRequest::GetProjectSnapshot { .. })
             | Self::Project(ProjectRequest::GetProjectSnapshotForSession { .. })
+            | Self::Project(ProjectRequest::GetProjectSnapshotsForSessions { .. })
             | Self::Project(ProjectRequest::GetProjectChildModels { .. }) => {
                 Some(Capability::ReadProject)
             }
@@ -718,6 +719,7 @@ impl ClientRequest {
             // The answer names only the sessions this caller may read, and
             // each of those is checked against the token scope.
             | Self::Repository(RepositoryRequest::ListSessionSources { .. })
+            | Self::Project(ProjectRequest::GetProjectSnapshotsForSessions { .. })
             | Self::Access(AccessRequest::GetCurrentParticipant)
             | Self::Access(AccessRequest::ResumeGitHubIdentity { .. })
             | Self::Access(AccessRequest::ListParticipants)
@@ -1715,7 +1717,7 @@ mod run_message_protocol_tests {
 
     #[test]
     fn project_snapshot_request_uses_project_capability_and_round_trips() {
-        assert_eq!(CURRENT_PROTOCOL_VERSION, ProtocolVersion::new(12, 1));
+        assert_eq!(CURRENT_PROTOCOL_VERSION, ProtocolVersion::new(12, 2));
         let project_id = ProjectId::new();
         let request = ClientRequest::Project(ProjectRequest::GetProjectSnapshot { project_id });
         assert_eq!(request.required_capability(), Some(Capability::ReadProject));

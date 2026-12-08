@@ -643,6 +643,14 @@ pub enum ProjectRequest {
         session_id: AgentSessionId,
     },
 
+    /// The project snapshots of many sessions at once, so a list of sessions
+    /// does not need one read per row. A project's snapshot answers for every
+    /// agent it carries, so it appears once however many were named, and a
+    /// session the caller may not read is left out.
+    GetProjectSnapshotsForSessions {
+        session_ids: Vec<AgentSessionId>,
+    },
+
     /// Creates a project branched out of `parent_session_id`, which must be a
     /// project root in the caller's workspace.
     ///

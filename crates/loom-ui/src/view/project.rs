@@ -113,64 +113,89 @@ impl LoomView {
     /// the sidebar nests delegated sub-tasks even for projects the user has not
     /// opened yet.
     ///
-    /// Requests are issued one project at a time: a returned snapshot covers all
-    /// of its agent sessions, and sessions that become covered are skipped.
+    /// One read answers every uncovered session of a worker node, and a
+    /// returned snapshot covers all of its agent sessions.
     pub(crate) fn refresh_missing_project_snapshots(&mut self, cx: &mut Context<Self>) {
         if self.missing_project_snapshots_refreshing {
             return;
         }
+        let uncovered: Vec<AgentSessionId> =
+            uncovered_session_ids(&self.sessions, &self.project_tree_snapshots)
+                .into_iter()
+                .filter(|session_id| !self.missing_project_snapshot_attempts.contains(session_id))
+                .collect();
+        if uncovered.is_empty() {
+            // Every uncovered row was attempted in this scan; the next scan
+            // starts fresh.
+            self.missing_project_snapshot_attempts.clear();
+            return;
+        }
+        self.missing_project_snapshot_attempts
+            .extend(uncovered.iter().copied());
+        let active_node = self.active_node_id().to_owned();
+        let mut by_node: BTreeMap<String, Vec<AgentSessionId>> = BTreeMap::new();
+        for session_id in uncovered {
+            let node_id = self
+                .session_node_ids
+                .get(&session_id)
+                .cloned()
+                .unwrap_or_else(|| active_node.clone());
+            by_node.entry(node_id).or_default().push(session_id);
+        }
+        if by_node.is_empty() {
+            return;
+        }
         self.missing_project_snapshots_refreshing = true;
-        cx.spawn(async move |view, cx| {
-            // A reload can change the session list while a request is pending.
-            // Re-read it after every response, but attempt each session only
-            // once in this scan, including standalone sessions and failures.
-            let mut attempted = std::collections::HashSet::new();
-            loop {
-                let next = view.update(cx, |view, _| {
-                    let next = uncovered_session_ids(&view.sessions, &view.project_tree_snapshots)
-                        .into_iter()
-                        .filter(|session_id| !attempted.contains(session_id))
-                        .find_map(|session_id| {
-                            let node_id = view.session_node_ids.get(&session_id)?;
-                            let backend = view.node_backends.get(node_id)?.clone();
-                            Some((session_id, backend))
-                        });
-                    if next.is_none() {
-                        view.missing_project_snapshots_refreshing = false;
-                    }
-                    next
-                });
-                let Ok(Some((session_id, backend))) = next else {
-                    break;
-                };
-                attempted.insert(session_id);
-                let request = backend.submit(RequestEnvelope::new(ClientRequest::Project(
-                    ProjectRequest::GetProjectSnapshotForSession { session_id },
-                )));
+        self.missing_project_snapshots_outstanding = by_node.len();
+        let active_session_id = self.active_session.id;
+        for (node_id, session_ids) in by_node {
+            let backend = match self.node_backends.get(&node_id) {
+                Some(backend) => backend.clone(),
+                None => {
+                    self.missing_project_snapshots_outstanding =
+                        self.missing_project_snapshots_outstanding.saturating_sub(1);
+                    continue;
+                }
+            };
+            let request = backend.submit(RequestEnvelope::new(ClientRequest::Project(
+                ProjectRequest::GetProjectSnapshotsForSessions { session_ids },
+            )));
+            cx.spawn(async move |view, cx| {
                 let response = cx
                     .background_spawn(async move { request.wait().await })
                     .await;
                 view.update(cx, |view, cx| {
-                    if let Ok(ServerResponse::Project(ProjectResponse::ProjectSnapshot(snapshot))) =
-                        response.result
+                    // Even without a project open in the pane, the snapshot
+                    // updates the state of every session it covers.
+                    if let Ok(ServerResponse::Project(ProjectResponse::ProjectSnapshots {
+                        snapshots,
+                    })) = response.result
                     {
-                        // Even without a project open in the pane, the snapshot
-                        // updates the state of every session it covers.
-                        apply_project_agent_states(
-                            &mut view.sessions,
-                            &snapshot,
-                            view.active_session.id,
-                        );
-                        view.project_tree_snapshots
-                            .retain(|known| known.project_id != snapshot.project_id);
-                        view.project_tree_snapshots.push(snapshot);
+                        for snapshot in snapshots {
+                            apply_project_agent_states(
+                                &mut view.sessions,
+                                &snapshot,
+                                active_session_id,
+                            );
+                            view.project_tree_snapshots
+                                .retain(|known| known.project_id != snapshot.project_id);
+                            view.project_tree_snapshots.push(snapshot);
+                        }
                         cx.notify();
+                    }
+                    view.missing_project_snapshots_outstanding =
+                        view.missing_project_snapshots_outstanding.saturating_sub(1);
+                    if view.missing_project_snapshots_outstanding == 0 {
+                        view.missing_project_snapshots_refreshing = false;
+                        // Rows that appeared while this read was pending, and
+                        // rows it did not cover, are read next.
+                        view.refresh_missing_project_snapshots(cx);
                     }
                 })
                 .ok();
-            }
-        })
-        .detach();
+            })
+            .detach();
+        }
     }
 
     /// Marks the project whose records a feed event just changed for a fresh

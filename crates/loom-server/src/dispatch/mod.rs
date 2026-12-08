@@ -187,7 +187,8 @@ impl InProcessConnection {
             ClientRequest::Project(ProjectRequest::GetProjectSnapshot { .. }) => {
                 self.project_dispatch(request, request_id)
             }
-            ClientRequest::Project(ProjectRequest::GetProjectSnapshotForSession { .. }) => {
+            ClientRequest::Project(ProjectRequest::GetProjectSnapshotForSession { .. })
+            | ClientRequest::Project(ProjectRequest::GetProjectSnapshotsForSessions { .. }) => {
                 self.project_dispatch(request, request_id)
             }
             ClientRequest::Project(ProjectRequest::CreateSubProject { .. }) => {

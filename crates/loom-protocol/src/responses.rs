@@ -445,6 +445,10 @@ pub enum TaskResponse {
 pub enum ProjectResponse {
     ProjectSnapshot(ProjectSnapshot),
 
+    ProjectSnapshots {
+        snapshots: Vec<ProjectSnapshot>,
+    },
+
     /// The sub project created from a parent project: its own project ID, which
     /// is also its root session ID, and that root session.
     SubProjectCreated {

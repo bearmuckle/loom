@@ -600,6 +600,15 @@ impl InProcessConnection {
                 let snapshot = self.load_project_snapshot(*project_id)?;
                 self.authorize_project_snapshot(&auth, &snapshot)?;
             }
+            ClientRequest::Project(ProjectRequest::GetProjectSnapshotsForSessions {
+                session_ids,
+            }) => {
+                for requested in session_ids {
+                    if !auth.scope().allows_session(*requested) {
+                        return Err(unauthorized_session(*requested));
+                    }
+                }
+            }
             ClientRequest::Project(ProjectRequest::GetProjectSnapshotForSession { session_id }) => {
                 if !auth.scope().allows_session(*session_id) {
                     return Err(unauthorized_session(*session_id));

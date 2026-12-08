@@ -338,6 +338,22 @@ fn delegated_children_and_direct_messages_are_durable_and_bounded() {
                 && snapshot.root_session_id == root
                 && snapshot.agents.len() == 2
     ));
+    // One read answers several rows, and a project whose snapshot covers both
+    // the root and its child appears once.
+    let batched = connection
+        .request(RequestEnvelope::new(ClientRequest::Project(
+            ProjectRequest::GetProjectSnapshotsForSessions {
+                session_ids: vec![root, child.session_id],
+            },
+        )))
+        .result;
+    let Ok(ServerResponse::Project(ProjectResponse::ProjectSnapshots { snapshots })) = batched
+    else {
+        panic!("expected a snapshot listing");
+    };
+    assert_eq!(snapshots.len(), 1, "one project answers both rows");
+    assert_eq!(snapshots[0].root_session_id, root);
+    assert_eq!(snapshots[0].agents.len(), 2);
     assert!(matches!(
         connection.create_project_child(
             request_id,

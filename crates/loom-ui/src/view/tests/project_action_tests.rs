@@ -170,14 +170,35 @@ mod refresh_tests {
         view.read_with(cx, |view, _| assert!(view.project_snapshot.is_none()));
     }
 
+    fn reply_many(job: Job, snapshots: Vec<ProjectSnapshot>) {
+        job.reply
+            .send(ResponseEnvelope::success(
+                job.request.request_id,
+                ServerResponse::Project(ProjectResponse::ProjectSnapshots { snapshots }),
+            ))
+            .unwrap();
+    }
+
+    fn named_sessions(request: &ClientRequest) -> Vec<AgentSessionId> {
+        match request {
+            ClientRequest::Project(ProjectRequest::GetProjectSnapshotsForSessions {
+                session_ids,
+            }) => session_ids.clone(),
+            _ => panic!("unexpected request"),
+        }
+    }
+
     #[gpui_kit::test]
     fn missing_project_scan_coalesces_reloads_and_discovers_new_sessions(cx: &mut TestAppContext) {
         let (view, requests) = setup(cx);
         view.update(cx, |view, cx| view.refresh_missing_project_snapshots(cx));
         cx.run_until_parked();
         let first = requests.try_recv().unwrap();
+        // One read names every uncovered row.
+        let named = named_sessions(&first.request.request);
+        assert!(!named.is_empty());
         // Newly loaded rows must be scanned too, but overlapping reloads must
-        // not rescan the standalone/error rows already attempted in this burst.
+        // not start another read while this one is in flight.
         let new_id = view.update(cx, |view, cx| {
             let mut session = view.sessions[0].clone();
             session.id = AgentSessionId::new();
@@ -190,35 +211,31 @@ mod refresh_tests {
             id
         });
         assert!(requests.try_recv().is_err());
-        fail(first, ErrorCode::NotFound);
+        let covered = named[0];
+        reply_many(first, vec![snapshot(covered)]);
         cx.run_until_parked();
+        // The rows still uncovered are read next, including the one that
+        // appeared while the first read was pending.
         let second = requests.try_recv().unwrap();
-        for _ in 0..20 {
-            view.update(cx, |view, cx| view.refresh_missing_project_snapshots(cx));
+        let remaining = named_sessions(&second.request.request);
+        assert!(remaining.contains(&new_id), "{remaining:?}");
+        assert!(!remaining.contains(&covered));
+        reply_many(second, vec![snapshot(new_id)]);
+        cx.run_until_parked();
+        let third = requests.try_recv();
+        if let Ok(third) = third {
+            // Whatever was still uncovered is read once more, then nothing.
+            reply_many(third, vec![snapshot(new_id)]);
+            cx.run_until_parked();
         }
-        fail(second, ErrorCode::Internal);
-        cx.run_until_parked();
-        let third = requests.try_recv().unwrap();
-        // The remaining original session is scanned before the new row.
-        let third_id = match third.request.request {
-            ClientRequest::Project(ProjectRequest::GetProjectSnapshotForSession { session_id }) => {
-                session_id
-            }
-            _ => panic!("unexpected request"),
-        };
-        reply(third, snapshot(third_id));
-        cx.run_until_parked();
-        let fourth = requests.try_recv().unwrap();
-        assert!(matches!(fourth.request.request,
-            ClientRequest::Project(ProjectRequest::GetProjectSnapshotForSession { session_id })
-                if session_id == new_id));
-        let fresh = snapshot(new_id);
-        reply(fourth, fresh.clone());
-        cx.run_until_parked();
         assert!(requests.try_recv().is_err());
         view.read_with(cx, |view, _| {
-            assert!(view.project_tree_snapshots.contains(&fresh));
             assert!(!view.missing_project_snapshots_refreshing);
+            assert!(
+                view.project_tree_snapshots
+                    .iter()
+                    .any(|known| known.root_session_id == new_id)
+            );
         });
     }
 }
