@@ -12,6 +12,7 @@ mod catalog;
 mod child_models;
 mod content;
 mod feed;
+mod migration;
 mod misc;
 mod project;
 mod runs;

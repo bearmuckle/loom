@@ -48,11 +48,15 @@ mod content;
 mod feed;
 mod filesystem;
 mod lifecycle;
+mod migration;
 mod persistence_trait;
 mod project;
 mod runs;
 mod schema;
 
+pub use migration::{
+    BundleTable, BundleValue, PROJECT_BUNDLE_FORMAT, ProjectBundle, ProjectImportReport,
+};
 pub use persistence_trait::Persistence;
 
 use catalog::*;
