@@ -99,12 +99,19 @@ impl PollPace {
 
 impl LoomView {
     /// Stops polling while nothing of the window is shown, and resumes at the
-    /// base cadence once it is shown again.
+    /// base cadence once it is shown again. With notifications on, the
+    /// workspace feed is still followed, because a hidden window is when they
+    /// matter.
     pub(crate) fn set_page_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
         self.page_hidden = hidden;
         if hidden {
             // Nothing is drawn while hidden, so the render path cannot end these.
-            self.event_push.end_all();
+            if self.notifications {
+                self.event_push.session = None;
+                self.schedule_workspace_feed_poll(cx);
+            } else {
+                self.event_push.end_all();
+            }
         } else {
             self.wake_session_poll();
             self.wake_workspace_feed_poll();
@@ -172,7 +179,7 @@ impl LoomView {
     /// session's own event stream, and each poll applies what changed. The
     /// single-flight flag makes repeated calls from the render path free.
     pub(crate) fn schedule_workspace_feed_poll(&mut self, cx: &mut Context<Self>) {
-        if self.page_hidden || !self.workspace_feed_should_poll() {
+        if (self.page_hidden && !self.notifications) || !self.workspace_feed_should_poll() {
             self.event_push.workspace = None;
             return;
         }
@@ -206,7 +213,7 @@ impl LoomView {
                 if !view.workspace_feed_poll.fire(timer) {
                     return;
                 }
-                if !view.page_hidden && view.workspace_feed_should_poll() {
+                if (!view.page_hidden || view.notifications) && view.workspace_feed_should_poll() {
                     view.poll_workspace_feed_once(cx);
                 } else {
                     view.workspace_feed_poll_scheduled = false;
@@ -285,6 +292,10 @@ impl LoomView {
                 stream_epoch,
                 ..
             })) if response_workspace == workspace_id => {
+                // A read from the start returns history, which is not news.
+                if request_cursor.is_none() {
+                    self.workspace_feed_live = false;
+                }
                 self.workspace_feed_epoch = stream_epoch;
                 self.event_push.workspace_broken = false;
                 self.workspace_feed_poll
@@ -316,6 +327,9 @@ impl LoomView {
                 // events this subscription filtered out; a page that
                 // named a continuation advances to that instead.
                 self.advance_workspace_feed_cursor(latest_sequence, next_page);
+                if next_page.is_none() {
+                    self.workspace_feed_live = true;
+                }
                 if reload {
                     // A restored session carries no snapshot in its
                     // event, so the list is read again.

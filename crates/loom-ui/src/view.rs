@@ -892,6 +892,15 @@ pub(crate) struct LoomView {
     /// Keeps the page-visibility observer alive; a set value also marks the
     /// observer as registered so it is never registered twice.
     visibility_subscription: Option<Subscription>,
+    activation_subscription: Option<Subscription>,
+    /// Whether the window has focus, so the session on screen is not
+    /// announced.
+    window_active: bool,
+    /// Whether to post system notifications.
+    pub(crate) notifications: bool,
+    /// Whether the workspace feed has caught up, so what it reports next is
+    /// news rather than history.
+    workspace_feed_live: bool,
     /// Single-flight guard for the resume probe and the reconnect bootstrap,
     /// so overlapping visibility changes cannot start two of either.
     #[cfg(target_family = "wasm")]
@@ -2236,6 +2245,10 @@ impl LoomView {
             event_push: Default::default(),
             page_hidden: false,
             visibility_subscription: None,
+            activation_subscription: None,
+            window_active: true,
+            notifications: true,
+            workspace_feed_live: false,
             project_list: None,
             project_list_subscription: None,
             project_list_view: None,
@@ -2521,6 +2534,7 @@ mod connectivity;
 mod helpers;
 mod lifecycle;
 mod mark;
+mod notifications;
 mod offline;
 mod project;
 mod providers;

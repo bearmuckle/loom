@@ -1997,6 +1997,24 @@ impl LoomView {
                 .child(
                     settings_card()
                         .child(settings_row(
+                            "Notifications",
+                            "Notify when an agent finishes or needs an answer",
+                            Switch::new("notifications-toggle")
+                                .checked(self.notifications)
+                                .accessibility_label("Notifications")
+                                .on_change({
+                                    let view = cx.entity();
+                                    move |checked, _window, cx| {
+                                        let enabled = *checked;
+                                        view.update(cx, |view, cx| {
+                                            view.set_notifications(enabled, cx);
+                                        });
+                                    }
+                                }),
+                            true,
+                            phone,
+                        ))
+                        .child(settings_row(
                             "Theme",
                             "Follow the system or choose a palette",
                             settings_choice_container(

@@ -8,7 +8,7 @@ use super::*;
 
 /// A session with one finished `deterministic/demo` run.
 #[cfg(not(target_family = "wasm"))]
-fn finished_session(
+pub(super) fn finished_session(
     connection: &ClientConnection,
     workspace_id: WorkspaceId,
     name: &str,

@@ -62,6 +62,18 @@ installed from an archive, AppImage, or `.deb` may ship `loom-server` next to
 itself, but the setup install still puts its own copy under the state
 directory so the service has a stable path.
 
+## Notifications
+
+The client sends a system notification when an agent finishes or fails, asks a
+question, or waits for approval, for any session of the open workspace. The
+session on screen is not announced while its window has focus. Clicking a
+notification opens the session.
+
+- The desktop client has them on by default.
+- The browser client has them off until **Settings → Appearance →
+  Notifications** is switched on and the browser grants permission. The tab has
+  to stay open. Some mobile browsers do not allow notifications from a page.
+
 ## AppImage launcher entry
 
 On start, the AppImage writes `loom-ui.desktop` and the Loom icon under

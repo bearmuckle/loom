@@ -647,6 +647,10 @@ impl LoomView {
             event_push: Default::default(),
             page_hidden: false,
             visibility_subscription: None,
+            activation_subscription: None,
+            window_active: true,
+            notifications: preferences.notifications,
+            workspace_feed_live: false,
             project_list: None,
             project_list_subscription: None,
             project_list_view: None,
@@ -1063,6 +1067,10 @@ impl LoomView {
             event_push: Default::default(),
             page_hidden: false,
             visibility_subscription: None,
+            activation_subscription: None,
+            window_active: true,
+            notifications: preferences.notifications,
+            workspace_feed_live: false,
             project_list: None,
             project_list_subscription: None,
             project_list_view: None,
@@ -1341,6 +1349,10 @@ impl LoomView {
             event_push: Default::default(),
             page_hidden: false,
             visibility_subscription: None,
+            activation_subscription: None,
+            window_active: true,
+            notifications: preferences.notifications,
+            workspace_feed_live: false,
             project_list: None,
             project_list_subscription: None,
             project_list_view: None,
@@ -1768,6 +1780,10 @@ impl LoomView {
             event_push: Default::default(),
             page_hidden: false,
             visibility_subscription: None,
+            activation_subscription: None,
+            window_active: true,
+            notifications: preferences.notifications,
+            workspace_feed_live: false,
             project_list: None,
             project_list_subscription: None,
             project_list_view: None,
@@ -2577,6 +2593,7 @@ impl LoomView {
         if self.visibility_subscription.is_some() {
             return;
         }
+        self.observe_notifications(window, cx);
         let view = cx.entity().downgrade();
         self.visibility_subscription = Some(window.observe_window_visibility(
             move |visibility, _window, cx| {

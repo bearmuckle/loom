@@ -300,7 +300,8 @@ fn a_quiet_poll_slows_down_to_its_cap_and_news_restores_the_base_cadence() {
     assert_eq!(pace.delay_millis(2_000, 10_000), 2_000);
 }
 
-/// A hidden window asks for nothing, and showing it again resumes the poll.
+/// Without notifications a hidden window asks for nothing, and showing it
+/// again resumes the poll.
 #[gpui_kit::test]
 fn a_hidden_window_stops_polling_until_it_is_shown(cx: &mut TestAppContext) {
     let (backend, requests) = crate::backend_host::BackendWorker::deferred_for_test();
@@ -317,7 +318,10 @@ fn a_hidden_window_stops_polling_until_it_is_shown(cx: &mut TestAppContext) {
         view.schedule_workspace_feed_poll(cx);
         view
     });
-    view.update(cx, |view, cx| view.set_page_hidden(true, cx));
+    view.update(cx, |view, cx| {
+        view.notifications = false;
+        view.set_page_hidden(true, cx);
+    });
     cx.background_executor
         .advance_clock(std::time::Duration::from_secs(60));
     cx.run_until_parked();
@@ -460,10 +464,19 @@ fn a_pushing_worker_replaces_the_timed_polls(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(requests.try_recv().is_err(), "nothing is polled");
 
-    // A hidden window ends both subscriptions.
+    // A hidden window ends the session subscription but keeps the workspace
+    // feed, which notifications come from.
     view.update(cx, |view, cx| view.set_page_hidden(true, cx));
     cx.run_until_parked();
     assert!(session.answers.is_closed());
+    assert!(!workspace.answers.is_closed());
+
+    // With notifications off, hiding ends that one too.
+    view.update(cx, |view, cx| {
+        view.notifications = false;
+        view.set_page_hidden(true, cx);
+    });
+    cx.run_until_parked();
     assert!(workspace.answers.is_closed());
 }
 

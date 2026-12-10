@@ -27,6 +27,8 @@ pub(crate) struct UiPreferences {
     pub(crate) show_issue_references: bool,
     /// Whether the session header links to the session's related pull request.
     pub(crate) show_pull_request_references: bool,
+    /// Whether to notify when an agent finishes or needs an answer.
+    pub(crate) notifications: bool,
 }
 
 impl Default for UiPreferences {
@@ -39,6 +41,8 @@ impl Default for UiPreferences {
             // Both kinds show by default; switching both off is "off".
             show_issue_references: true,
             show_pull_request_references: true,
+            // A browser asks the person for permission first.
+            notifications: cfg!(not(target_family = "wasm")),
         }
     }
 }
@@ -287,6 +291,7 @@ mod tests {
             font_scale_percent: 120,
             show_issue_references: false,
             show_pull_request_references: true,
+            notifications: false,
         };
 
         UiPreferences::save_to(&path, preferences).unwrap();

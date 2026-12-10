@@ -107,6 +107,9 @@ web-sys = { version = "0.3.105", features = [
     "CloseEvent",
     "Event",
     "UrlSearchParams",
+    "Notification",
+    "NotificationOptions",
+    "NotificationPermission",
 ] }
 getrandom = { version = "0.4.3", features = ["wasm_js"] }
 futures-channel = "0.3.34"

@@ -446,6 +446,7 @@ impl LoomView {
         cx: &mut Context<Self>,
     ) -> bool {
         let mut reload = false;
+        let mut state_changes = std::collections::BTreeMap::new();
         for envelope in events {
             let session_id = envelope.session_id;
             // The open session's own event stream and durable projection own
@@ -469,7 +470,10 @@ impl LoomView {
                         self.refresh_missing_project_snapshots(cx);
                     }
                 }
-                ServerEvent::AgentSessionStateChanged { current, .. } => {
+                ServerEvent::AgentSessionStateChanged { previous, current } => {
+                    if previous != current {
+                        state_changes.insert(session_id, current);
+                    }
                     if !stale_for_active {
                         self.apply_workspace_session_state(session_id, current);
                     }
@@ -547,6 +551,9 @@ impl LoomView {
             }
         }
         self.refresh_stale_project_snapshots(cx);
+        if self.workspace_feed_live {
+            self.notify_session_changes(state_changes, cx);
+        }
         reload
     }
 
