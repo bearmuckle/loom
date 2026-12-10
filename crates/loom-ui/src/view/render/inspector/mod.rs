@@ -115,10 +115,12 @@ impl LoomView {
                     // The phone inspector covers the panes, so it must capture
                     // taps instead of letting them reach the header behind it.
                     .occlude()
+                    .window_rounded_bottom_left()
             })
             .when(!layout.phone, |element| element.size_full())
             .flex()
             .flex_col()
+            .window_rounded_bottom_right()
             .bg(rgb(0x17191f))
             .child(header)
             .child(

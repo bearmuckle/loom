@@ -1032,6 +1032,11 @@ impl LoomView {
             .flex()
             .flex_col()
             .gap_2()
+            .window_rounded_bottom_left()
+            // The phone drawer spans the whole window.
+            .when(layout.phone, |element| {
+                element.window_rounded_bottom_right()
+            })
             .bg(rgb(0x17191f))
             .child(
                 div()

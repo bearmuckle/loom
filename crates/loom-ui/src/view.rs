@@ -86,7 +86,7 @@ use crate::{
     syntax::{self, Language},
     theme::{
         BASE_FONT_SIZE, CONVERSATION_FONT_SIZE, ERROR_CARD_ACCENT, ERROR_CARD_FOREGROUND,
-        ERROR_CARD_SURFACE, change_color, mono_font, mono_size, rgb,
+        ERROR_CARD_SURFACE, WindowCorners as _, change_color, mono_font, mono_size, rgb,
     },
     view::timeline_scroller::{TimelineScroller, TimelineScrollerState},
 };

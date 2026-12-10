@@ -80,6 +80,7 @@ impl LoomView {
             // Reserve the space hidden by an on-screen keyboard so the field
             // and send action stay visible while typing on mobile.
             .pb(px(12.) + bottom_occlusion(window))
+            .window_rounded_conversation()
             .bg(rgb(0x17191f))
             .border_t_1()
             .border_color(rgb(0x30343f))
@@ -407,6 +408,7 @@ impl LoomView {
             .px_3()
             .pt_3()
             .pb(px(12.))
+            .window_rounded_conversation()
             .bg(rgb(0x17191f))
             .border_t_1()
             .border_color(rgb(0x30343f))
@@ -669,6 +671,7 @@ impl LoomView {
             .items_start()
             .justify_center()
             .pt(px(110.))
+            .window_rounded()
             .bg(gpui_kit::hsla(0., 0., 0., 0.5))
             .on_click(cx.listener(|this, _, _, cx| this.close_command_palette(cx)))
             .child(

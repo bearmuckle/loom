@@ -132,6 +132,7 @@ impl LoomView {
         div()
             .size_full()
             .relative()
+            .window_rounded()
             .bg(rgb(0x111318))
             .text_color(rgb(0xe5e7eb))
             .child(
@@ -348,6 +349,7 @@ impl LoomView {
         div()
             .size_full()
             .relative()
+            .window_rounded()
             .bg(rgb(0x111318))
             .text_color(rgb(0xe5e7eb))
             .child(

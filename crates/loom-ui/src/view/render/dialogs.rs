@@ -110,6 +110,7 @@ impl LoomView {
             .flex()
             .items_center()
             .justify_center()
+            .window_rounded()
             .bg(gpui_kit::hsla(0., 0., 0., 0.55))
             .child(
                 card.child(
@@ -862,6 +863,7 @@ impl LoomView {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .window_rounded_conversation()
             .bg(rgb(0x111318))
             .text_color(rgb(0xe5e7eb))
             .child(
@@ -1252,6 +1254,7 @@ impl LoomView {
             .p_6()
             .flex()
             .flex_col()
+            .window_rounded_conversation()
             .bg(rgb(0x111318))
             .text_color(rgb(0xe5e7eb))
             .child(
@@ -2204,6 +2207,7 @@ impl LoomView {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .window_rounded_conversation()
             .bg(rgb(0x111318))
             .text_color(rgb(0xe5e7eb))
             .child(
@@ -2537,6 +2541,7 @@ fn dialog_surface(id: &'static str, phone: bool, card: impl IntoElement) -> gpui
                 .flex()
                 .items_center()
                 .justify_center()
+                .window_rounded_conversation()
                 .bg(gpui_kit::hsla(0., 0., 0., 0.55))
         })
         .when(!phone, |element| element.top(px(120.)).left(px(280.)))

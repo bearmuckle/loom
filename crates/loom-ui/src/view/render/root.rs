@@ -12,6 +12,7 @@ impl Render for LoomView {
             BASE_FONT_SIZE * self.font_scale_percent as f32 / DEFAULT_FONT_SCALE_PERCENT as f32
         ));
         window.set_window_title(&format!("Loom - {}", self.active_session.name));
+        crate::theme::sync_window_corners(window, cx);
         #[cfg(not(target_family = "wasm"))]
         if self.setup.is_some() {
             window.set_window_title("Loom - Set up a worker");
@@ -381,6 +382,7 @@ impl Render for LoomView {
             self.sessions.len(),
             self.covering_surface(),
         );
+        crate::theme::sync_conversation_corners(layout.phone, !review_panel_visible);
         let panel_layout = h_resizable("loom-sessionfs-panels")
             .with_handle_appearance(Rc::new(|handle, _, _| {
                 let active = handle.is_active();
@@ -955,6 +957,7 @@ impl Render for LoomView {
                         .items_center()
                         .justify_center()
                         .gap_4()
+                        .window_rounded_conversation()
                         .bg(rgb(0x111318))
                         .child(
                             div()
@@ -1021,6 +1024,7 @@ impl Render for LoomView {
             .relative()
             .flex()
             .flex_col()
+            .window_rounded()
             .bg(rgb(0x111318))
             .text_color(rgb(0xe5e7eb))
             .text_size(gpui_kit::rems(0.8125))
@@ -1038,6 +1042,7 @@ impl Render for LoomView {
                         .flex()
                         .items_center()
                         .justify_between()
+                        .window_rounded_top()
                         .bg(rgb(0x1b1d24))
                         .border_b_1()
                         .border_color(rgb(0x30343f))
@@ -1121,6 +1126,7 @@ impl Render for LoomView {
                                 .absolute()
                                 .top(px(0.))
                                 .left(px(0.))
+                                .window_rounded_bottom()
                                 .bg(gpui_kit::hsla(0., 0., 0., 0.55))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.session_drawer_open = false;

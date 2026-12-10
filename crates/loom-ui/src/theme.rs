@@ -2,8 +2,8 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode};
-use gpui_kit::{App, Rgba, SharedString, WindowAppearance};
+use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, window_corner_radii};
+use gpui_kit::{App, Corners, Pixels, Rgba, SharedString, Styled, Window, WindowAppearance};
 
 pub(crate) const ERROR_CARD_SURFACE: u32 = 0x171c25;
 pub(crate) const ERROR_CARD_FOREGROUND: u32 = 0xe5e7eb;
@@ -19,6 +19,9 @@ pub(crate) const BASE_FONT_SIZE: f32 = 14.7;
 
 /// The monospace size used for code, diffs, and commands.
 pub(crate) const MONO_FONT_SIZE: f32 = 12.6;
+
+/// Corner radius of the application window.
+const WINDOW_RADIUS: usize = 10;
 
 /// The body size for conversation text in the timeline.
 pub(crate) const CONVERSATION_FONT_SIZE: f32 = 13.65;
@@ -194,7 +197,6 @@ struct Catppuccin {
     surface2: u32,
     overlay0: u32,
     overlay1: u32,
-    overlay2: u32,
     text: u32,
     subtext1: u32,
     subtext0: u32,
@@ -227,7 +229,6 @@ const MOCHA: Catppuccin = Catppuccin {
     surface2: 0x585b70,
     overlay0: 0x6c7086,
     overlay1: 0x7f849c,
-    overlay2: 0x9399b2,
     text: 0xcdd6f4,
     subtext1: 0xbac2de,
     subtext0: 0xa6adc8,
@@ -258,7 +259,6 @@ const LATTE: Catppuccin = Catppuccin {
     surface2: 0xacb0be,
     overlay0: 0x9ca0b0,
     overlay1: 0x8c8fa1,
-    overlay2: 0x7c7f93,
     text: 0x4c4f69,
     subtext1: 0x5c5f77,
     subtext0: 0x6c6f85,
@@ -416,7 +416,7 @@ fn catppuccin_theme(name: &str, mode: ThemeMode, p: Catppuccin) -> Rc<ThemeConfi
     c.warning_active = Some(hex(p.peach));
     c.warning_foreground = Some(hex(p.on_accent));
     c.warning_hover = Some(hex(p.peach));
-    c.window_border = Some(hex(p.overlay2));
+    c.window_border = Some(hex(p.surface0));
     // `ThemeConfig` is non-exhaustive, so it is filled in field by field.
     let mut theme = ThemeConfig::default();
     theme.name = name.into();
@@ -429,10 +429,63 @@ fn catppuccin_theme(name: &str, mode: ThemeMode, p: Catppuccin) -> Rc<ThemeConfi
     theme.mono_font_size = Some(MONO_FONT_SIZE);
     theme.radius = Some(4);
     theme.radius_lg = Some(6);
+    theme.window_radius = Some(WINDOW_RADIUS);
     theme.shadow = Some(false);
     theme.colors = c;
     Rc::new(theme)
 }
+
+/// Records the window's corner radii for the frame being rendered. They are
+/// zero for server-side decorations and next to tiled edges.
+pub(crate) fn sync_window_corners(window: &Window, cx: &App) {
+    WINDOW_CORNERS.set(window_corner_radii(window, cx));
+}
+
+/// Records which bottom window corners the conversation pane reaches: the left
+/// one without a sidebar beside it, the right one without a side panel.
+pub(crate) fn sync_conversation_corners(left: bool, right: bool) {
+    CONVERSATION_CORNERS.set((left, right));
+}
+
+/// Rounds the corners of a surface that paints into the window's corners. GPUI
+/// clips children to a rectangle, so the frame's radius does not apply to them.
+pub(crate) trait WindowCorners: Styled + Sized {
+    fn window_rounded_top(self) -> Self {
+        let radii = WINDOW_CORNERS.get();
+        self.rounded_tl(radii.top_left).rounded_tr(radii.top_right)
+    }
+
+    fn window_rounded_bottom_left(self) -> Self {
+        self.rounded_bl(WINDOW_CORNERS.get().bottom_left)
+    }
+
+    fn window_rounded_bottom_right(self) -> Self {
+        self.rounded_br(WINDOW_CORNERS.get().bottom_right)
+    }
+
+    fn window_rounded_bottom(self) -> Self {
+        self.window_rounded_bottom_left()
+            .window_rounded_bottom_right()
+    }
+
+    /// For surfaces that reach the bottom of the conversation pane.
+    fn window_rounded_conversation(mut self) -> Self {
+        let (left, right) = CONVERSATION_CORNERS.get();
+        if left {
+            self = self.window_rounded_bottom_left();
+        }
+        if right {
+            self = self.window_rounded_bottom_right();
+        }
+        self
+    }
+
+    fn window_rounded(self) -> Self {
+        self.window_rounded_top().window_rounded_bottom()
+    }
+}
+
+impl<T: Styled> WindowCorners for T {}
 
 fn mocha_theme() -> Rc<ThemeConfig> {
     catppuccin_theme("Loom Mocha", ThemeMode::Dark, MOCHA)
@@ -446,6 +499,8 @@ thread_local! {
     static ACTIVE_THEME: RefCell<Option<ThemePalette>> = const { RefCell::new(None) };
     static MONO_FONT: RefCell<Option<SharedString>> = const { RefCell::new(None) };
     static MONO_SIZE: std::cell::Cell<f32> = const { std::cell::Cell::new(13.) };
+    static WINDOW_CORNERS: std::cell::Cell<Corners<Pixels>> = std::cell::Cell::default();
+    static CONVERSATION_CORNERS: std::cell::Cell<(bool, bool)> = std::cell::Cell::default();
 }
 
 /// Synchronizes the app-local color helper with gpui-component's active theme.
@@ -508,7 +563,11 @@ pub(crate) fn change_color(kind: loom_protocol::WorkspaceChangeKind) -> Rgba {
 
 #[cfg(test)]
 mod tests {
-    use super::{change_color, latte_theme, legacy_color_role, mocha_theme};
+    use super::{
+        WINDOW_CORNERS, WindowCorners as _, change_color, latte_theme, legacy_color_role,
+        mocha_theme, sync_conversation_corners,
+    };
+    use gpui_kit::{Corners, Styled as _, div, px};
 
     #[test]
     fn theme_configs_define_canonical_catppuccin_palettes() {
@@ -542,6 +601,9 @@ mod tests {
         assert_eq!(latte.colors.info.as_deref(), Some("#8839ef"));
 
         for theme in [&mocha, &latte] {
+            // The window frame is rounded and as subtle as other borders.
+            assert_eq!(theme.window_radius, Some(10));
+            assert_eq!(theme.colors.window_border, theme.colors.border);
             // A selected row must not look identical to a hovered row.
             assert_ne!(theme.colors.list_active, theme.colors.list_hover);
             // `accent` is the neutral highlight fill; the blue action color
@@ -591,6 +653,21 @@ mod tests {
                 unmapped.is_empty(),
                 "ui source uses colors that are not mapped to a theme role: {unmapped:06x?}"
             );
+        }
+    }
+
+    #[test]
+    fn only_corners_the_conversation_pane_reaches_are_rounded() {
+        let radius = px(10.);
+        WINDOW_CORNERS.set(Corners::all(radius));
+        for (left, right) in [(false, false), (true, false), (false, true), (true, true)] {
+            sync_conversation_corners(left, right);
+            let mut surface = div().window_rounded_conversation();
+            let corners = &surface.style().corner_radii;
+            assert_eq!(corners.bottom_left, left.then(|| radius.into()));
+            assert_eq!(corners.bottom_right, right.then(|| radius.into()));
+            assert_eq!(corners.top_left, None);
+            assert_eq!(corners.top_right, None);
         }
     }
 

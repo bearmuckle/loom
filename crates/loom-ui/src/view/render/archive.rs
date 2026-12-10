@@ -180,6 +180,7 @@ impl LoomView {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .window_rounded_conversation()
             .bg(rgb(0x111318))
             .text_color(rgb(0xe5e7eb))
             .child(
