@@ -1,6 +1,6 @@
 # Wire optimization plan
 
-Status: phases 0-4 are implemented (protocol 12.0). Phase 5 is not started.
+Status: phases 0-4 are implemented (protocol 12.0). Phase 5 was measured and dropped.
 Measurements below come from one worker's persisted event journal, exported
 locally and not checked in. They are a corpus, not a benchmark; the benchmark is
 `cargo bench -p loom-protocol --bench wire_codecs`, which replays the export
@@ -107,12 +107,14 @@ smaller than JSON, and encode plus decode takes about 1.5x the JSON time,
 spent only on large frames. Levels -1 and -5 gave up size without a clear CPU
 gain.
 
-### Phase 5 - stored journal codec (not started)
+### Phase 5 - stored journal codec (dropped)
 
-`feed_events.payload_codec` distinguishes raw from zlib JSON. A binary payload
-would be a new value with a schema migration. It waits for the wire codec to
-have run in production, so the stored form inherits a proven codec. Stored
-frames must stay readable across later wire format versions.
+Storing journal entries as binary frames was implemented on
+`feat/482-journal-codec` and not landed. On one worker's journal of 24,576
+events, frames took 6.5 MB against 7.8 MB for zlib JSON (17% smaller) and
+encoded about 5x faster, but journal payloads were only about 8 MB of a 69 MB
+database. The saving does not justify a schema migration that older releases
+cannot open, or keeping frame format version 1 readable forever.
 
 ## Compatibility
 
