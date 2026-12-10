@@ -208,29 +208,21 @@ fn a_narrow_phone_wraps_the_copy_instead_of_overflowing_the_card(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn a_spent_reconnect_schedule_stops_the_spinner_and_keeps_the_retry(cx: &mut TestAppContext) {
+fn a_long_reconnect_keeps_spinning_and_offers_a_retry(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let handle = open_status_window(cx, 1280., 800., |view| {
         if let Some(state) = view.reconnecting.as_mut() {
-            while state.take_attempt().is_some() {}
+            for _ in 0..100 {
+                state.take_attempt();
+            }
         }
     });
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        // The schedule stopped on its own, so the card stops claiming work is
-        // in flight and offers the control that starts it again.
-        assert!(
-            window.try_find("workspace-status-spinner").is_none(),
-            "a spent schedule must not keep spinning"
-        );
-        assert!(
-            window.find("workspace-status-primary").visible(),
-            "a spent schedule has to leave a way to try again"
-        );
-        assert!(
-            window.find("workspace-status-progress").visible(),
-            "the card says the automatic attempts stopped"
-        );
+        // The client is still trying, and the control lets the person try now.
+        assert!(window.find("workspace-status-spinner").visible());
+        assert!(window.find("workspace-status-primary").visible());
+        assert!(window.find("workspace-status-progress").visible());
     })
     .unwrap();
 }

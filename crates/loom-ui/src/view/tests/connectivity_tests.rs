@@ -125,29 +125,24 @@ fn connectivity_copy_is_plain_language_and_keeps_the_raw_detail(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn reconnect_backoff_doubles_to_a_cap_and_then_stops(cx: &mut TestAppContext) {
+fn reconnect_backoff_doubles_to_a_cap_and_never_gives_up(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     cx.update(|_| {
         let mut schedule = RetrySchedule::reconnect();
-        let delays = (0..schedule.max_attempts())
-            .map(|_| {
-                schedule
-                    .take_attempt()
-                    .expect("attempt within the schedule")
-            })
-            .collect::<Vec<_>>();
+        let delays = (0..8).map(|_| schedule.take_attempt()).collect::<Vec<_>>();
         assert_eq!(
             delays,
             vec![500, 1000, 2000, 4000, 8000, 15_000, 15_000, 15_000]
         );
-        assert!(schedule.exhausted());
-        assert_eq!(schedule.take_attempt(), None);
+        // An hour of outage later it is still trying at the same pace.
+        for _ in 0..240 {
+            assert_eq!(schedule.take_attempt(), 15_000);
+        }
 
         // A retry the user asked for starts the schedule over.
         schedule.reset();
-        assert!(!schedule.exhausted());
         assert_eq!(schedule.attempts(), 0);
-        assert_eq!(schedule.take_attempt(), Some(500));
+        assert_eq!(schedule.take_attempt(), 500);
         assert_eq!(schedule.attempts(), 1);
         assert_eq!(schedule.next_delay_millis(), 1_000);
     });
@@ -160,10 +155,7 @@ fn reconnecting_state_keeps_one_message_with_a_moving_attempt_indicator(cx: &mut
         let mut state =
             Reconnecting::new(ConnectivityFailure::ConnectionLost, &closed_connection());
         assert_eq!(state.failure(), ConnectivityFailure::ConnectionLost);
-        assert_eq!(
-            state.progress(),
-            "Attempt 1 of 8 · next attempt in about 1s"
-        );
+        assert_eq!(state.progress(), "Attempt 1 · next attempt in about 1s");
         assert_eq!(state.retry_label(), "Retry now");
         assert!(state.text().starts_with(CONNECTION_LOST_COPY));
         assert_eq!(
@@ -171,8 +163,8 @@ fn reconnecting_state_keeps_one_message_with_a_moving_attempt_indicator(cx: &mut
             "request_cancelled: the connection closed (code 1006)"
         );
 
-        assert_eq!(state.take_attempt(), Some(500));
-        assert!(state.progress().contains("Attempt 2 of 8"));
+        assert_eq!(state.take_attempt(), 500);
+        assert!(state.progress().contains("Attempt 2 ·"));
 
         // A later failure of the same kind keeps the state and its counter: one
         // state, not a stream of coded errors.
@@ -184,20 +176,18 @@ fn reconnecting_state_keeps_one_message_with_a_moving_attempt_indicator(cx: &mut
                 true,
             ),
         );
-        assert!(state.progress().contains("Attempt 2 of 8"));
+        assert!(state.progress().contains("Attempt 2 ·"));
         assert!(
             state
                 .details()
                 .contains("the browser connection closed before answering")
         );
 
-        while state.take_attempt().is_some() {}
-        assert!(state.schedule().exhausted());
-        assert_eq!(
-            state.progress(),
-            "Automatic reconnection stopped after 8 attempts."
-        );
-        assert_eq!(state.retry_label(), "Try again");
+        for _ in 0..20 {
+            state.take_attempt();
+        }
+        assert_eq!(state.progress(), "Attempt 22 · next attempt in about 15s");
+        assert_eq!(state.retry_label(), "Retry now");
         state.reset_schedule();
         assert_eq!(state.schedule().attempts(), 0);
     });
@@ -231,13 +221,13 @@ fn a_connectivity_failure_shows_one_plain_language_reconnecting_state(cx: &mut T
             banner
                 .progress
                 .as_deref()
-                .is_some_and(|progress| progress.contains("Attempt 1 of 8"))
+                .is_some_and(|progress| progress.contains("Attempt 1 ·"))
         );
         // The manual path is a control, not a sentence.
         assert!(banner.retryable);
         assert!(
             view.reconnect_progress()
-                .is_some_and(|progress| progress.contains("Attempt 1 of 8"))
+                .is_some_and(|progress| progress.contains("Attempt 1 ·"))
         );
 
         // A later transport failure updates the same state and its counter.
@@ -435,4 +425,82 @@ fn the_reconnecting_banner_offers_working_details_and_retry_controls(cx: &mut Te
         view.update(cx, |view, cx| view.dismiss_status_banner(cx));
     })
     .unwrap()
+}
+
+/// A real worker goes away for longer than the client used to keep trying,
+/// then comes back on the same address.
+#[cfg(not(target_family = "wasm"))]
+#[gpui_kit::test]
+fn a_client_reconnects_after_its_worker_was_away_for_a_long_time(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let backend = loom_server::InProcessBackend::new();
+    let auth = std::sync::Arc::new(loom_server::AuthTokenStore::new());
+    let token = auth
+        .insert("reconnect-test", loom_server::AuthorizationScope::all())
+        .unwrap()
+        .token;
+    let start = |config: loom_server::RemoteServerConfig| {
+        runtime
+            .block_on(loom_server::RemoteServer::new(backend.clone(), auth.clone(), config).bind())
+            .unwrap()
+    };
+    let server = start(loom_server::RemoteServerConfig::local_ephemeral());
+    let address = server.local_addr();
+    let url = server.websocket_url().to_owned();
+
+    let options = UiOptions {
+        project: None,
+        task: String::new(),
+        model: ModelId::new("deterministic/demo"),
+        remote: Some(url.clone()),
+        token: Some(token.clone()),
+        session: None,
+        reset_state: false,
+        server_binary: None,
+        ca: None,
+        allow_insecure_remote: false,
+    };
+    let view =
+        cx.new(|cx| LoomView::bootstrap(&options, &url, &token, false, cx.focus_handle()).unwrap());
+    cx.run_until_parked();
+    runtime.block_on(server.stop()).unwrap();
+
+    view.update(cx, |view, _| {
+        view.record_backend_error(
+            "session poll",
+            LoomError::new(
+                ErrorCode::RequestCancelled,
+                "remote server disconnected",
+                true,
+            ),
+        );
+        assert!(view.reconnecting.is_some(), "the loss is recognised");
+    });
+    for _ in 0..12 {
+        view.update(cx, |view, cx| view.run_connectivity_attempt(cx));
+        cx.run_until_parked();
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_secs(15));
+        cx.run_until_parked();
+    }
+    view.read_with(cx, |view, _| {
+        assert!(view.reconnecting.is_some(), "still trying");
+    });
+
+    let mut config = loom_server::RemoteServerConfig::local_ephemeral();
+    config.bind_addr = address;
+    let server = start(config);
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_secs(15));
+    cx.run_until_parked();
+
+    view.read_with(cx, |view, _| {
+        assert!(view.reconnecting.is_none(), "reconnected on its own");
+        assert!(view.is_connected());
+    });
+    runtime.block_on(server.stop()).unwrap();
 }

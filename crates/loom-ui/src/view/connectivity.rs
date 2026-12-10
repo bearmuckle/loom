@@ -39,6 +39,7 @@ const TRANSPORT_MESSAGE_HINTS: &[&str] = &[
     "reset",
     "stream",
     "worker",
+    "disconnected",
 ];
 
 /// Phrases an unavailable worker carries when the socket could not be opened.
@@ -112,12 +113,10 @@ pub(crate) fn error_details(error: &LoomError) -> String {
 /// restarted is picked up quickly, and a worker that is down is not hammered.
 pub(crate) const RECONNECT_BASE_MILLIS: u64 = 500;
 
-/// The longest automatic reconnect wait.
+/// The longest automatic reconnect wait. Attempts continue at this pace for
+/// as long as the worker is away, so a client left through a sleep or an outage
+/// comes back on its own.
 pub(crate) const RECONNECT_MAX_MILLIS: u64 = 15_000;
-
-/// Automatic reconnect attempts before the client stops and asks the user to
-/// retry. Eight attempts reach the 15 s cap and cover about a minute.
-pub(crate) const RECONNECT_MAX_ATTEMPTS: u32 = 8;
 
 /// Exponential backoff: `base` doubled once per attempt, capped at `cap`.
 pub(crate) const fn backoff_millis(attempt: u32, base_millis: u64, cap_millis: u64) -> u64 {
@@ -136,7 +135,7 @@ fn delay_seconds(millis: u64) -> u64 {
     millis.div_ceil(1_000)
 }
 
-/// A bounded, exponentially backing-off schedule for one reconnect.
+/// An exponentially backing-off schedule for one reconnect.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct RetrySchedule {
     attempts: u32,
@@ -148,19 +147,9 @@ impl RetrySchedule {
         Self { attempts: 0 }
     }
 
-    /// How many automatic attempts have been consumed.
+    /// How many automatic attempts have been made.
     pub(crate) const fn attempts(&self) -> u32 {
         self.attempts
-    }
-
-    /// How many automatic attempts the schedule allows.
-    pub(crate) const fn max_attempts(&self) -> u32 {
-        RECONNECT_MAX_ATTEMPTS
-    }
-
-    /// Whether every automatic attempt has been consumed.
-    pub(crate) const fn exhausted(&self) -> bool {
-        self.attempts >= RECONNECT_MAX_ATTEMPTS
     }
 
     /// The delay the next attempt waits, without consuming the attempt.
@@ -171,15 +160,11 @@ impl RetrySchedule {
         backoff_millis(self.attempts, RECONNECT_BASE_MILLIS, RECONNECT_MAX_MILLIS)
     }
 
-    /// Consumes one attempt and returns the delay before it, or `None` once
-    /// the schedule is spent.
-    pub(crate) fn take_attempt(&mut self) -> Option<u64> {
-        if self.exhausted() {
-            return None;
-        }
+    /// Consumes one attempt and returns the delay before it.
+    pub(crate) fn take_attempt(&mut self) -> u64 {
         let delay = self.next_delay_millis();
-        self.attempts += 1;
-        Some(delay)
+        self.attempts = self.attempts.saturating_add(1);
+        delay
     }
 
     /// Starts the schedule over for a retry the user asked for.
@@ -246,32 +231,20 @@ impl Reconnecting {
     /// card and the status banner can show them without repeating the copy
     /// above them.
     pub(crate) fn progress(&self) -> String {
-        if self.schedule.exhausted() {
-            return format!(
-                "Automatic reconnection stopped after {} attempts.",
-                self.schedule.attempts()
-            );
-        }
         format!(
-            "Attempt {} of {} · next attempt in about {}s",
-            self.schedule.attempts() + 1,
-            self.schedule.max_attempts(),
+            "Attempt {} · next attempt in about {}s",
+            self.schedule.attempts().saturating_add(1),
             delay_seconds(self.schedule.next_delay_millis())
         )
     }
 
-    /// The retry control's label, which asks for a retry the schedule cannot
-    /// start on its own once it is spent.
+    /// The retry control's label.
     pub(crate) fn retry_label(&self) -> &'static str {
-        if self.schedule.exhausted() {
-            "Try again"
-        } else {
-            "Retry now"
-        }
+        "Retry now"
     }
 
-    /// Consumes one automatic attempt, or `None` once the schedule is spent.
-    pub(crate) fn take_attempt(&mut self) -> Option<u64> {
+    /// Consumes one automatic attempt and returns the delay before it.
+    pub(crate) fn take_attempt(&mut self) -> u64 {
         self.schedule.take_attempt()
     }
 

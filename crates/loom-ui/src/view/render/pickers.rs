@@ -112,13 +112,8 @@ impl LoomView {
         }
         .with_progress(self.reconnect_progress());
         // The spinner reports work in flight: a bootstrap, or an automatic
-        // reconnect whose schedule still has attempts left. A spent schedule
-        // stopped on its own, so it offers the retry control instead.
-        let busy = self.browser_starting
-            || self
-                .reconnecting
-                .as_ref()
-                .is_some_and(|state| !state.schedule().exhausted());
+        // reconnect.
+        let busy = self.browser_starting || self.reconnecting.is_some();
         let retry_label = self
             .reconnecting
             .as_ref()

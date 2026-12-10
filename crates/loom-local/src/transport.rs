@@ -28,8 +28,11 @@ pub const DEFAULT_MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_FRAME_BYTES_FLAG: &str = "--max-frame-bytes";
 /// Environment variable that sets the frame-size limit when the flag is absent.
 pub const MAX_FRAME_BYTES_ENV: &str = "LOOM_MAX_FRAME_BYTES";
-/// How long the client waits for the next frame while awaiting a response.
-const CLIENT_FRAME_DEADLINE: Duration = Duration::from_secs(60);
+/// How long the socket may stay silent while a response is awaited before the
+/// client checks that it is still alive.
+const CLIENT_QUIET_BEFORE_PING: Duration = Duration::from_secs(20);
+/// How long that check waits for any frame back.
+const CLIENT_PING_DEADLINE: Duration = Duration::from_secs(10);
 /// Most events buffered while a request is in flight.
 const CLIENT_EVENT_BUFFER_CAPACITY: usize = 1024;
 
@@ -222,6 +225,8 @@ impl WebSocketTransport {
             max_frame_bytes: self.max_frame_bytes,
             events: VecDeque::new(),
             secure_for_secrets,
+            quiet_before_ping: CLIENT_QUIET_BEFORE_PING,
+            ping_deadline: CLIENT_PING_DEADLINE,
         })
     }
 }
@@ -235,6 +240,8 @@ pub struct WebSocketConnection {
     /// Whether the connected worker URL satisfies
     /// [`remote_url_is_secure_for_secrets`] (`wss://` or loopback `ws://`).
     secure_for_secrets: bool,
+    quiet_before_ping: Duration,
+    ping_deadline: Duration,
 }
 
 impl WebSocketConnection {
@@ -266,26 +273,12 @@ impl WebSocketConnection {
             .await
             .map_err(socket_error)?;
         loop {
-            // A half-open socket never yields a frame, so each individual wait
-            // is bounded instead of blocking the calling thread forever.
-            let next = timeout(CLIENT_FRAME_DEADLINE, self.socket.next()).await;
-            let message = match next {
-                Ok(Some(message)) => message,
-                Ok(None) => {
-                    return Err(LoomError::new(
-                        ErrorCode::RequestCancelled,
-                        "remote server disconnected",
-                        true,
-                    ));
-                }
-                Err(_) => {
-                    return Err(LoomError::new(
-                        ErrorCode::DeadlineExceeded,
-                        "remote server sent no frame within the read deadline; the connection may \
-                         be stalled",
-                        true,
-                    ));
-                }
+            let Some(message) = self.next_frame().await? else {
+                return Err(LoomError::new(
+                    ErrorCode::RequestCancelled,
+                    "remote server disconnected",
+                    true,
+                ));
             };
             match message.map_err(socket_error)? {
                 ClientMessage::Text(_) => return Err(text_frame_error()),
@@ -328,6 +321,35 @@ impl WebSocketConnection {
                 ClientMessage::Frame(_) => {}
             }
         }
+    }
+
+    /// Waits for the next frame, and tells a slow worker from a dead socket.
+    ///
+    /// After a sleep or a network change a socket can stay open and never
+    /// deliver anything. A silent socket is therefore pinged: a live worker
+    /// answers even while it is busy with a request, so silence after the ping
+    /// means the connection is gone and the caller should reconnect.
+    async fn next_frame(
+        &mut self,
+    ) -> Result<Option<std::result::Result<ClientMessage, TungsteniteError>>> {
+        if let Ok(next) = timeout(self.quiet_before_ping, self.socket.next()).await {
+            return Ok(next);
+        }
+        let answered = timeout(self.ping_deadline, async {
+            self.socket
+                .send(ClientMessage::Ping(Vec::new().into()))
+                .await
+                .map_err(socket_error)?;
+            Ok::<_, LoomError>(self.socket.next().await)
+        })
+        .await;
+        answered.unwrap_or_else(|_| {
+            Err(LoomError::new(
+                ErrorCode::RequestCancelled,
+                "the connection to the worker stopped responding",
+                true,
+            ))
+        })
     }
 
     /// Decides what an inbound frame above the configured limit does to the
@@ -671,6 +693,73 @@ mod tests {
     use loom_protocol::{ClientRequest, ControlRequest, encode_response};
 
     use super::*;
+
+    /// A worker that accepts the socket and then either keeps reading it, which
+    /// answers pings, or goes silent like a socket lost to a network change.
+    async fn quiet_worker(
+        keeps_reading: bool,
+    ) -> (WebSocketConnection, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let worker = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_hdr_async(
+                stream,
+                |_: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                 mut response: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                    response.headers_mut().insert(
+                        SEC_WEBSOCKET_PROTOCOL,
+                        loom_protocol::WIRE_SUBPROTOCOL.parse().unwrap(),
+                    );
+                    Ok(response)
+                },
+            )
+            .await
+            .unwrap();
+            if keeps_reading {
+                while let Some(Ok(_)) = socket.next().await {}
+            } else {
+                std::future::pending::<()>().await;
+            }
+        });
+        let mut connection = WebSocketTransport::new(url, "token")
+            .connect()
+            .await
+            .unwrap();
+        connection.quiet_before_ping = Duration::from_millis(50);
+        connection.ping_deadline = Duration::from_millis(500);
+        (connection, worker)
+    }
+
+    fn any_request() -> RequestEnvelope {
+        RequestEnvelope::new(loom_protocol::ClientRequest::Workspace(
+            loom_protocol::WorkspaceRequest::ListWorkspaces,
+        ))
+    }
+
+    #[tokio::test]
+    async fn a_socket_that_stops_responding_is_reported_as_a_lost_connection() {
+        let (mut connection, worker) = quiet_worker(false).await;
+
+        let error = timeout(Duration::from_secs(10), connection.request(any_request()))
+            .await
+            .expect("the client gives the socket up")
+            .unwrap_err();
+
+        assert_eq!(error.code, ErrorCode::RequestCancelled);
+        assert!(error.message.contains("stopped responding"), "{error:?}");
+        worker.abort();
+    }
+
+    #[tokio::test]
+    async fn a_slow_worker_that_answers_pings_is_not_given_up_on() {
+        let (mut connection, worker) = quiet_worker(true).await;
+
+        let waited = timeout(Duration::from_secs(2), connection.request(any_request())).await;
+
+        assert!(waited.is_err(), "still waiting for the answer: {waited:?}");
+        worker.abort();
+    }
 
     const TEST_CA_PEM: &[u8] = include_bytes!("../../loom-server/tests/fixtures/tls/ca-cert.pem");
 

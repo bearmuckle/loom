@@ -98,20 +98,12 @@ impl LoomView {
     ///
     /// Called after every request that could have failed and once per attempt,
     /// so a lost connection is retried with backoff and recovers without a
-    /// click. One attempt is in flight at a time, and a spent schedule stops
-    /// and leaves the banner's Retry control to the user.
+    /// click. One attempt is in flight at a time.
     pub(crate) fn schedule_connectivity_retry(&mut self, cx: &mut Context<Self>) {
         if self.connectivity_attempt_in_flight {
             return;
         }
-        let Some(delay) = self
-            .reconnecting
-            .as_mut()
-            .and_then(Reconnecting::take_attempt)
-        else {
-            // Either there is no reconnecting state, or its automatic attempts
-            // are spent; refreshing the notice shows the spent wording.
-            self.show_reconnecting_notice();
+        let Some(delay) = self.reconnecting.as_mut().map(Reconnecting::take_attempt) else {
             return;
         };
         self.connectivity_attempt_in_flight = true;
@@ -176,33 +168,7 @@ impl LoomView {
         // losing that connection left only a client restart, which then asked
         // to install a worker that was already there.
         if let Some(startup) = self.startup.clone() {
-            if startup.local
-                && let Err(error) = loom_local::local::ensure_running()
-            {
-                log::warn!(
-                    "[loom-ui] could not start the installed local worker: {}",
-                    error.message
-                );
-            }
-            match LoomView::bootstrap(
-                &startup.options,
-                &startup.url,
-                &startup.token,
-                startup.local,
-                self.composer_focus_handle.clone(),
-            ) {
-                Ok(mut rebuilt) => {
-                    rebuilt.startup = Some(startup);
-                    std::mem::swap(self, &mut rebuilt);
-                }
-                Err(error) => {
-                    if let Some(failure) = classify_connectivity_failure(&error) {
-                        self.record_connectivity_failure("reconnect", failure, &error);
-                    } else {
-                        self.record_backend_error("Reconnect", error);
-                    }
-                }
-            }
+            self.reach_startup_worker(startup, cx);
             return;
         }
         // The native client re-establishes its saved worker-node connections;
@@ -211,12 +177,93 @@ impl LoomView {
         self.reload_sessions(cx);
     }
 
+    /// Checks from a background thread that the startup worker answers, then
+    /// rebuilds the workspace from it. Connecting to a host that has gone quiet
+    /// can take many seconds, which must not freeze the window on every
+    /// attempt.
+    #[cfg(not(target_family = "wasm"))]
+    fn reach_startup_worker(
+        &mut self,
+        startup: crate::worker_setup::StartupConnection,
+        cx: &mut Context<Self>,
+    ) {
+        self.connectivity_attempt_in_flight = true;
+        let remote_options = self.remote_options.clone();
+        cx.spawn(async move |view, cx| {
+            let target = startup.clone();
+            let reached = cx
+                .background_spawn(async move {
+                    if target.local
+                        && let Err(error) = loom_local::local::ensure_running()
+                    {
+                        log::warn!(
+                            "[loom-ui] could not start the installed local worker: {}",
+                            error.message
+                        );
+                    }
+                    let key = crate::identity_store::worker_key(Some(target.url.as_str()));
+                    crate::connection::connect_remote(
+                        &target.url,
+                        &target.token,
+                        &remote_options,
+                        &key,
+                    )
+                    .map(|connection| {
+                        let _ = connection.close();
+                    })
+                })
+                .await;
+            view.update(cx, |view, cx| {
+                view.connectivity_attempt_in_flight = false;
+                if view.reconnecting.is_none() {
+                    return;
+                }
+                match reached {
+                    Ok(()) => view.rebuild_from_startup(startup),
+                    Err(error) => view.record_reconnect_failure(error),
+                }
+                view.schedule_connectivity_retry(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn rebuild_from_startup(&mut self, startup: crate::worker_setup::StartupConnection) {
+        match LoomView::bootstrap(
+            &startup.options,
+            &startup.url,
+            &startup.token,
+            startup.local,
+            self.composer_focus_handle.clone(),
+        ) {
+            Ok(mut rebuilt) => {
+                rebuilt.startup = Some(startup);
+                // What belongs to the client rather than to the connection.
+                rebuilt.client_update = self.client_update.take();
+                std::mem::swap(self, &mut rebuilt);
+            }
+            Err(error) => self.record_reconnect_failure(error),
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn record_reconnect_failure(&mut self, error: LoomError) {
+        if let Some(failure) = classify_connectivity_failure(&error) {
+            self.record_connectivity_failure("reconnect", failure, &error);
+        } else {
+            log::warn!("[loom-ui] could not reconnect: {}", error.message);
+            self.record_backend_error("Reconnect", error);
+        }
+    }
+
     /// Runs the retry control of the reconnecting notice and the reconnect
     /// card.
     ///
     /// Both surfaces show the same state, so a retry restarts the schedule and
-    /// attempts immediately: a spent schedule can run again, and a running one
-    /// is asked to try now instead of waiting out its backoff.
+    /// attempts immediately instead of waiting out its backoff.
     pub(crate) fn retry_status_action(&mut self, cx: &mut Context<Self>) {
         let Some(state) = self.reconnecting.as_mut() else {
             return;
