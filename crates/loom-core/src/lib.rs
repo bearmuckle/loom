@@ -88,7 +88,8 @@ pub use project::{
     MAX_PROJECT_CHILD_SCOPE_PATH_BYTES, MAX_PROJECT_CHILD_SCOPE_PATHS,
     MAX_PROJECT_CHILD_SCOPE_REASON_BYTES, ProjectAgentPermissions, ProjectAgentRecord,
     ProjectChildPauseReason, ProjectChildScope, ProjectChildScopeMode, ProjectManagerWaitRecord,
-    ProjectManagerWaitStatus, ProjectSnapshot, ProjectWorktreeBaseRefresh,
+    ProjectManagerWaitStatus, ProjectMigrationPreflight, ProjectMigrationWarning,
+    ProjectMigrationWarningKind, ProjectSnapshot, ProjectWorktreeBaseRefresh,
     ProjectWorktreeCleanupDisposition, ProjectWorktreeIntegration,
     ProjectWorktreeIntegrationStrategy, ProjectWorktreeLandedBy, ProjectWorktreeRebase,
     ProjectWorktreeRecord, ProjectWorktreeScopeOverride, ProjectWorktreeStatus,
@@ -107,8 +108,8 @@ pub use title::{
 };
 pub use vcs::{
     GitBranch, GitDiff, GitDiffHunk, GitDiffLine, GitDiffLineKind, GitFileStatus,
-    GitFileStatusKind, GitRepositoryStatus, GitRevisionChangeKind, GitRevisionDiff,
-    GitRevisionFileDiff, GitRevisionFileStat,
+    GitFileStatusKind, GitLocalState, GitRepositoryStatus, GitRevisionChangeKind, GitRevisionDiff,
+    GitRevisionFileDiff, GitRevisionFileStat, GitUnpushedBranch,
 };
 pub use version::{CURRENT_PROTOCOL_VERSION, ProtocolVersion};
 pub use workspace::{WorkspaceManagerState, WorkspaceRecord};

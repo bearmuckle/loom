@@ -9,6 +9,9 @@ pub enum Capability {
     ReadAgentSession,
     ControlAgentSession,
     DeleteAgentSession,
+    /// Allows a client to export a project's stored state from this worker or
+    /// import one into it.
+    MigrateProject,
     /// Allows a client to change the archive-retention policy this worker
     /// applies. Reading the policy stays on [`Capability::ReadWorkerNodeStatus`].
     ConfigureArchiveRetention,

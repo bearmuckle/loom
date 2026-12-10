@@ -529,8 +529,13 @@ impl ClientRequest {
             Self::Project(ProjectRequest::GetProjectSnapshot { .. })
             | Self::Project(ProjectRequest::GetProjectSnapshotForSession { .. })
             | Self::Project(ProjectRequest::GetProjectSnapshotsForSessions { .. })
+            | Self::Project(ProjectRequest::PreflightProjectMigration { .. })
             | Self::Project(ProjectRequest::GetProjectChildModels { .. }) => {
                 Some(Capability::ReadProject)
+            }
+            Self::Project(ProjectRequest::ExportProject { .. })
+            | Self::Project(ProjectRequest::ImportProject { .. }) => {
+                Some(Capability::MigrateProject)
             }
             // The child model policy is project configuration, changed with the
             // capability that changes a session's name and goal.
@@ -720,6 +725,9 @@ impl ClientRequest {
             // each of those is checked against the token scope.
             | Self::Repository(RepositoryRequest::ListSessionSources { .. })
             | Self::Project(ProjectRequest::GetProjectSnapshotsForSessions { .. })
+            // The project it creates does not exist yet; the token scope
+            // governs the workspace it lands in, and the caller becomes owner.
+            | Self::Project(ProjectRequest::ImportProject { .. })
             | Self::Access(AccessRequest::GetCurrentParticipant)
             | Self::Access(AccessRequest::ResumeGitHubIdentity { .. })
             | Self::Access(AccessRequest::ListParticipants)
@@ -847,6 +855,10 @@ impl ClientRequest {
             // Choosing the models a project's children run on changes what the
             // project spends, so it needs the role that may change the project.
             Self::Project(ProjectRequest::SetProjectChildModels { .. }) => Some(Owner),
+            // Moving a project out copies all of its history, so it needs the
+            // role that may delete it.
+            Self::Project(ProjectRequest::PreflightProjectMigration { .. })
+            | Self::Project(ProjectRequest::ExportProject { .. }) => Some(Owner),
         }
     }
 
@@ -988,6 +1000,10 @@ impl ClientRequest {
             }
             Self::Project(ProjectRequest::SendProjectAgentMessage { message }) => {
                 Some(Project(message.project_id))
+            }
+            Self::Project(ProjectRequest::PreflightProjectMigration { project_id })
+            | Self::Project(ProjectRequest::ExportProject { project_id, .. }) => {
+                Some(Session(*project_id))
             }
             _ => None,
         }
@@ -1716,8 +1732,64 @@ mod run_message_protocol_tests {
     }
 
     #[test]
+    fn project_migration_requests_are_scoped_and_round_trip_their_bytes() {
+        let project_id = AgentSessionId::new();
+        let preflight =
+            ClientRequest::Project(ProjectRequest::PreflightProjectMigration { project_id });
+        assert_eq!(
+            preflight.required_capability(),
+            Some(Capability::ReadProject)
+        );
+        assert_eq!(preflight.required_session_role(), Some(SessionRole::Owner));
+        assert_eq!(
+            preflight.access_target(),
+            Some(AccessTarget::Session(project_id))
+        );
+        let export = ClientRequest::Project(ProjectRequest::ExportProject {
+            project_id,
+            acknowledge_local_state: true,
+            offset: 7,
+            max_bytes: 1024,
+        });
+        assert_eq!(
+            export.required_capability(),
+            Some(Capability::MigrateProject)
+        );
+        assert_eq!(export.required_session_role(), Some(SessionRole::Owner));
+
+        // The target session does not exist yet, so the import is governed by
+        // the token scope, not by a session role.
+        let import = ClientRequest::Project(ProjectRequest::ImportProject {
+            upload_id: "upload".to_owned(),
+            workspace_id: WorkspaceId::new(),
+            total_bytes: 4,
+            digest: "d".to_owned(),
+            offset: 0,
+            data: vec![0, 1, 254, 255],
+        });
+        assert_eq!(
+            import.required_capability(),
+            Some(Capability::MigrateProject)
+        );
+        assert_eq!(import.required_session_role(), None);
+        assert_eq!(import.access_target(), None);
+        let encoded = encode_request(&RequestEnvelope::new(import.clone())).unwrap();
+        assert_eq!(decode_request(&encoded).unwrap().request, import);
+
+        let chunk = ServerResponse::Project(ProjectResponse::ProjectExportChunk {
+            total_bytes: 3,
+            digest: "d".to_owned(),
+            offset: 0,
+            data: vec![9, 8, 7],
+        });
+        let encoded =
+            encode_response(&ResponseEnvelope::success(RequestId::new(), chunk.clone())).unwrap();
+        assert_eq!(decode_response(&encoded).unwrap().result, Ok(chunk));
+    }
+
+    #[test]
     fn project_snapshot_request_uses_project_capability_and_round_trips() {
-        assert_eq!(CURRENT_PROTOCOL_VERSION, ProtocolVersion::new(12, 2));
+        assert_eq!(CURRENT_PROTOCOL_VERSION, ProtocolVersion::new(12, 3));
         let project_id = ProjectId::new();
         let request = ClientRequest::Project(ProjectRequest::GetProjectSnapshot { project_id });
         assert_eq!(request.required_capability(), Some(Capability::ReadProject));

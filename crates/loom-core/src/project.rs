@@ -1165,3 +1165,48 @@ mod tests {
         }
     }
 }
+
+/// Why moving a project's stored state to another worker would leave
+/// something behind. The move never carries working files, so each of these is
+/// state the person has to re-establish, or lose.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum ProjectMigrationWarningKind {
+    /// A Git checkout holds uncommitted files or commits no remote has.
+    LocalGitState(crate::GitLocalState),
+    /// A folder of the source worker mounted into the session. It stays on
+    /// that worker's disk.
+    MountedFolder { source: String },
+    /// The checkout could not be inspected, so nothing can be said about it.
+    Unreadable { reason: String },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ProjectMigrationWarning {
+    pub session_id: AgentSessionId,
+    /// The checkout's path inside the session, or the mount point.
+    pub location: String,
+    pub kind: ProjectMigrationWarningKind,
+}
+
+/// What a move of one project would do, read without changing anything.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ProjectMigrationPreflight {
+    pub project_id: AgentSessionId,
+    pub session_count: u32,
+    /// Conditions that refuse the move: work that is still running.
+    pub blockers: Vec<String>,
+    /// State the move leaves behind. A move with any warning needs the
+    /// caller to acknowledge it.
+    pub warnings: Vec<ProjectMigrationWarning>,
+}
+
+impl ProjectMigrationPreflight {
+    pub fn can_move(&self) -> bool {
+        self.blockers.is_empty()
+    }
+
+    pub fn needs_acknowledgement(&self) -> bool {
+        !self.warnings.is_empty()
+    }
+}

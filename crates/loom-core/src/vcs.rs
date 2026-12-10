@@ -142,3 +142,31 @@ pub struct GitBranch {
     pub current: bool,
     pub upstream: Option<String>,
 }
+
+/// Commits of one local branch that no remote-tracking ref contains.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct GitUnpushedBranch {
+    /// The branch name, or `(detached HEAD)`.
+    pub branch: String,
+    pub commits: u32,
+    pub has_upstream: bool,
+}
+
+/// What exists only in one checkout: work that moving the project's stored
+/// state to another worker would not carry.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct GitLocalState {
+    /// Files with uncommitted changes, including untracked files.
+    pub uncommitted_files: u32,
+    /// Branches holding commits that are on no remote.
+    pub unpushed: Vec<GitUnpushedBranch>,
+    /// Whether the checkout has any remote to push to.
+    pub has_remote: bool,
+}
+
+impl GitLocalState {
+    /// Whether a fresh clone of the remote would lose nothing.
+    pub fn is_fully_pushed(&self) -> bool {
+        self.uncommitted_files == 0 && self.unpushed.is_empty()
+    }
+}

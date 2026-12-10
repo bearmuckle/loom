@@ -16,8 +16,8 @@ use git2::{
 use loom_core::{ErrorCode, LoomError, Result, Timestamp};
 pub use loom_core::{
     GitBranch, GitDiff, GitDiffHunk, GitDiffLine, GitDiffLineKind, GitFileStatus,
-    GitFileStatusKind, GitRepositoryStatus, GitRevisionChangeKind, GitRevisionDiff,
-    GitRevisionFileDiff, GitRevisionFileStat,
+    GitFileStatusKind, GitLocalState, GitRepositoryStatus, GitRevisionChangeKind, GitRevisionDiff,
+    GitRevisionFileDiff, GitRevisionFileStat, GitUnpushedBranch,
 };
 
 #[derive(Clone, Debug)]
@@ -887,6 +887,79 @@ impl GitService {
             .ok()
             .filter(|head| head.is_branch())
             .and_then(|head| head.shorthand().ok().map(str::to_owned)))
+    }
+
+    /// Reports what exists only in this checkout: uncommitted files, and
+    /// commits on local branches (or a detached `HEAD`) that no remote-tracking
+    /// ref contains. It reads local refs only and never contacts a remote, so
+    /// a remote that moved on is not seen; the answer is what a fresh clone of
+    /// the last fetched remote state would lose.
+    pub fn local_state(&self) -> Result<GitLocalState> {
+        let repository = self.repository()?;
+        let mut options = StatusOptions::new();
+        options.include_untracked(true).recurse_untracked_dirs(true);
+        let uncommitted = repository
+            .statuses(Some(&mut options))
+            .map_err(|error| git_error("could not read Git status", error))?
+            .iter()
+            .filter(|entry| !entry.status().contains(Status::IGNORED))
+            .count();
+        let has_remote = !repository
+            .remotes()
+            .map_err(|error| git_error("could not list Git remotes", error))?
+            .is_empty();
+        let unpushed_commits = |tip: Oid| -> Result<u32> {
+            let mut walk = repository
+                .revwalk()
+                .map_err(|error| git_error("could not walk Git history", error))?;
+            walk.push(tip)
+                .map_err(|error| git_error("could not walk Git history", error))?;
+            // A repository without remote-tracking refs has nothing to hide.
+            let _ = walk.hide_glob("refs/remotes/*");
+            Ok(u32::try_from(walk.count()).unwrap_or(u32::MAX))
+        };
+        let mut unpushed = Vec::new();
+        let branches = repository
+            .branches(Some(BranchType::Local))
+            .map_err(|error| git_error("could not list Git branches", error))?;
+        for branch in branches {
+            let (branch, _) =
+                branch.map_err(|error| git_error("could not read a Git branch", error))?;
+            let Some(tip) = branch.get().target() else {
+                continue;
+            };
+            let commits = unpushed_commits(tip)?;
+            if commits > 0 {
+                unpushed.push(GitUnpushedBranch {
+                    branch: branch
+                        .name()
+                        .ok()
+                        .flatten()
+                        .unwrap_or("(unnamed)")
+                        .to_owned(),
+                    commits,
+                    has_upstream: branch.upstream().is_ok(),
+                });
+            }
+        }
+        if repository.head_detached().unwrap_or(false)
+            && let Some(tip) = repository.head().ok().and_then(|head| head.target())
+        {
+            let commits = unpushed_commits(tip)?;
+            if commits > 0 {
+                unpushed.push(GitUnpushedBranch {
+                    branch: "(detached HEAD)".to_owned(),
+                    commits,
+                    has_upstream: false,
+                });
+            }
+        }
+        unpushed.sort_by(|left, right| left.branch.cmp(&right.branch));
+        Ok(GitLocalState {
+            uncommitted_files: u32::try_from(uncommitted).unwrap_or(u32::MAX),
+            unpushed,
+            has_remote,
+        })
     }
 
     /// Returns the configured fetch URL for a remote, if the remote exists.
@@ -3753,6 +3826,51 @@ mod tests {
         let target = git.repository().unwrap().head().unwrap().target().unwrap();
         run(root, &["checkout", "-q", &parent_branch]);
         (target, child_branch, parent_branch)
+    }
+
+    #[test]
+    fn local_state_reports_uncommitted_files_and_commits_no_remote_has() {
+        let (git, root) = repository();
+        let clean = git.local_state().unwrap();
+        // The seed commit is on no remote, and there is no remote at all.
+        assert!(!clean.has_remote);
+        assert_eq!(clean.uncommitted_files, 0);
+        assert_eq!(clean.unpushed.len(), 1);
+        assert_eq!(clean.unpushed[0].commits, 1);
+        assert!(!clean.unpushed[0].has_upstream);
+
+        // A clone of it has the remote and nothing local.
+        let clone_root = std::env::temp_dir().join(format!("loom-git-{}", AgentSessionId::new()));
+        run(
+            &root,
+            &[
+                "clone",
+                "-q",
+                root.to_str().unwrap(),
+                clone_root.to_str().unwrap(),
+            ],
+        );
+        let clone = GitService::open(&clone_root).unwrap();
+        let state = clone.local_state().unwrap();
+        assert!(state.has_remote);
+        assert!(state.is_fully_pushed());
+
+        // Work in the clone is reported until it is on the remote.
+        fs::write(clone_root.join("new.txt"), "x").unwrap();
+        run(&clone_root, &["config", "user.email", "loom@example.test"]);
+        run(&clone_root, &["config", "user.name", "Loom Test"]);
+        assert_eq!(clone.local_state().unwrap().uncommitted_files, 1);
+        run(&clone_root, &["add", "--", "new.txt"]);
+        run(&clone_root, &["commit", "-qm", "local"]);
+        let state = clone.local_state().unwrap();
+        assert_eq!(state.uncommitted_files, 0);
+        assert_eq!(state.unpushed.len(), 1);
+        assert_eq!(state.unpushed[0].commits, 1);
+        assert!(state.unpushed[0].has_upstream);
+        assert!(!state.is_fully_pushed());
+
+        let _ = fs::remove_dir_all(clone_root);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

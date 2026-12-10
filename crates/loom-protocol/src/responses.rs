@@ -449,6 +449,32 @@ pub enum ProjectResponse {
         snapshots: Vec<ProjectSnapshot>,
     },
 
+    /// What moving a project would leave behind (protocol 12.3).
+    ProjectMigrationPreflight(loom_core::ProjectMigrationPreflight),
+
+    /// One chunk of an exported project (protocol 12.3).
+    ProjectExportChunk {
+        total_bytes: u64,
+        digest: String,
+        offset: u64,
+        #[serde(with = "serde_bytes")]
+        data: Vec<u8>,
+    },
+
+    /// An import chunk was stored and more are expected (protocol 12.3).
+    ProjectImportProgress {
+        received: u64,
+    },
+
+    /// The project was imported (protocol 12.3). `digest` is read back from the
+    /// stored rows, so it equals the exported digest only when every row
+    /// survived.
+    ProjectImported {
+        project_id: AgentSessionId,
+        sessions: u32,
+        digest: String,
+    },
+
     /// The sub project created from a parent project: its own project ID, which
     /// is also its root session ID, and that root session.
     SubProjectCreated {

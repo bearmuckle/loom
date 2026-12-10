@@ -27,6 +27,7 @@ loom-protocol.workspace = true
 loom-providers.workspace = true
 loom-process.workspace = true
 loom-persistence.workspace = true
+rmp-serde.workspace = true
 loom-session.workspace = true
 loom-tools.workspace = true
 loom-vcs.workspace = true

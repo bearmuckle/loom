@@ -479,6 +479,8 @@ pub struct InProcessBackend {
     /// Serializes session deletion with the retention sweep, so no caller ever
     /// observes a partially deleted session.
     archive_gate: Mutex<()>,
+    /// Project moves in flight on this worker.
+    project_transfers: backend::ProjectTransfers,
     #[cfg(test)]
     fail_next_state_save: AtomicBool,
     #[cfg(test)]

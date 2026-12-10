@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 /// Major 12 is the binary-wire break: frames are MessagePack and no build
 /// decodes the JSON form, so every client and worker on a peer must share this
 /// major.
-pub const CURRENT_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(12, 2);
+pub const CURRENT_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(12, 3);
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct ProtocolVersion {

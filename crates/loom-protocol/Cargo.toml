@@ -12,6 +12,7 @@ loom-model.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rmp-serde.workspace = true
+serde_bytes = "0.11"
 thiserror.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
@@ -24,7 +25,6 @@ ruzstd.workspace = true
 ciborium.workspace = true
 postcard.workspace = true
 uuid.workspace = true
-serde_bytes = "0.11"
 
 # The `browser_decode` example runs in a WebAssembly engine.
 [target.'cfg(target_family = "wasm")'.dev-dependencies]

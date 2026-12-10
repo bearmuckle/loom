@@ -107,7 +107,7 @@ impl InProcessBackend {
 
     /// Locks the archive gate, which serializes every deletion with the
     /// retention sweep so no caller observes a partially deleted session.
-    fn archive_gate(&self) -> Result<MutexGuard<'_, ()>> {
+    pub(crate) fn archive_gate(&self) -> Result<MutexGuard<'_, ()>> {
         self.archive_gate.lock().map_err(|_| {
             LoomError::new(
                 ErrorCode::Internal,
@@ -358,7 +358,7 @@ impl InProcessBackend {
     /// make the session permanently undeletable, for example an archived session
     /// left by a crash between the archive write and the run checkpoint, which
     /// the retention sweep would then skip forever.
-    fn non_terminal_runs_of_sessions(
+    pub(crate) fn non_terminal_runs_of_sessions(
         &self,
         sessions: &BTreeSet<AgentSessionId>,
     ) -> Result<Vec<String>> {

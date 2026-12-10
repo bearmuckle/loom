@@ -6,6 +6,7 @@ mod collaboration;
 mod constructors;
 mod filesystem;
 mod jev;
+mod migration;
 mod persistence;
 mod person_tokens;
 mod process_service;
@@ -17,6 +18,7 @@ mod session_filesystem_service;
 mod session_service;
 mod workspace_service;
 
+pub(crate) use migration::{ProjectImportChunk, ProjectImportOutcome, ProjectTransfers};
 pub(crate) use process_service::ProcessService;
 pub(crate) use repository_service::{CachedMirrorRefresh, MirrorFreshness, RepositoryService};
 pub(crate) use run_service::RunService;

@@ -609,6 +609,29 @@ impl InProcessConnection {
                     }
                 }
             }
+            ClientRequest::Project(ProjectRequest::PreflightProjectMigration { project_id })
+            | ClientRequest::Project(ProjectRequest::ExportProject { project_id, .. }) => {
+                if !auth.scope().allows_session(*project_id) {
+                    return Err(unauthorized_session(*project_id));
+                }
+                let session = self.backend.sessions()?.get(*project_id)?;
+                if !auth.scope().allows_workspace(session.workspace_id) {
+                    return Err(LoomError::new(
+                        ErrorCode::AuthorizationDenied,
+                        "token is not authorized for the project's workspace",
+                        false,
+                    ));
+                }
+            }
+            ClientRequest::Project(ProjectRequest::ImportProject { workspace_id, .. }) => {
+                if !auth.scope().allows_workspace(*workspace_id) {
+                    return Err(LoomError::new(
+                        ErrorCode::AuthorizationDenied,
+                        "token is not authorized for the target workspace",
+                        false,
+                    ));
+                }
+            }
             ClientRequest::Project(ProjectRequest::GetProjectSnapshotForSession { session_id }) => {
                 if !auth.scope().allows_session(*session_id) {
                     return Err(unauthorized_session(*session_id));

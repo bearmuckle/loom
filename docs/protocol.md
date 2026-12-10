@@ -24,7 +24,7 @@ behind the format.
 
 ## Wire format
 
-Protocol 12.2. A client offers the WebSocket subprotocol `loom.binary.v1`, next
+Protocol 12.3. A client offers the WebSocket subprotocol `loom.binary.v1`, next
 to its `loom.bearer.<token>` entry when it has one, and the listener selects it.
 A handshake without it is answered with HTTP 426 and `unsupported_protocol`; a
 text message closes the connection. Envelopes and events carry no
@@ -279,6 +279,12 @@ ListSessionSources (12.1): the first repository or folder of many sessions in
 one answer, naming only the sessions the caller may read
 GetProjectSnapshotsForSessions (12.2): the projects of many sessions in one
 answer, one entry per project, naming only sessions the caller may read
+PreflightProjectMigration / ExportProject / ImportProject (12.3): move a
+project's stored state to another worker. The preflight lists work that refuses
+the move and local Git state or mounted folders it would leave behind; export
+and import move the serialized project in chunks, and the final import chunk
+stores it in one transaction and reads it back against the exported digest.
+Working files, grants, credentials and event cursors are not carried
 GetSessionFilesystemSnapshot / GetSessionFilesystemChanges
 ReadSessionFile / ApplySessionFilesystemEdit / TakeSessionFilesystemControl
 CreateSessionCheckpoint / RevertSessionCheckpoint / UndoSessionEdit

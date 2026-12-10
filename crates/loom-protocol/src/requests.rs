@@ -651,6 +651,41 @@ pub enum ProjectRequest {
         session_ids: Vec<AgentSessionId>,
     },
 
+    /// Reads what moving a project to another worker would leave behind
+    /// (protocol 12.3): running work that refuses the move, and local Git state
+    /// and mounted folders it does not carry. Changes nothing.
+    PreflightProjectMigration {
+        project_id: AgentSessionId,
+    },
+
+    /// Serves one chunk of a project's serialized stored state (protocol 12.3).
+    ///
+    /// The chunk at `offset` 0 runs the preflight, refuses a project with
+    /// running work, refuses one with local state unless
+    /// `acknowledge_local_state` is set, and takes the snapshot later chunks
+    /// read. The answer carries the total size and digest. At most
+    /// `max_bytes` (and never more than the worker's chunk limit) come back.
+    ExportProject {
+        project_id: AgentSessionId,
+        acknowledge_local_state: bool,
+        offset: u64,
+        max_bytes: u32,
+    },
+
+    /// Delivers one chunk of an exported project to this worker (protocol
+    /// 12.3). Chunks arrive in order under one client-chosen `upload_id`,
+    /// starting at offset 0; the chunk that completes `total_bytes` imports the
+    /// project under `workspace_id` and makes the caller its owner.
+    ImportProject {
+        upload_id: String,
+        workspace_id: WorkspaceId,
+        total_bytes: u64,
+        digest: String,
+        offset: u64,
+        #[serde(with = "serde_bytes")]
+        data: Vec<u8>,
+    },
+
     /// Creates a project branched out of `parent_session_id`, which must be a
     /// project root in the caller's workspace.
     ///

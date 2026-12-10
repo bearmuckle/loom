@@ -191,6 +191,11 @@ impl InProcessConnection {
             | ClientRequest::Project(ProjectRequest::GetProjectSnapshotsForSessions { .. }) => {
                 self.project_dispatch(request, request_id)
             }
+            ClientRequest::Project(ProjectRequest::PreflightProjectMigration { .. })
+            | ClientRequest::Project(ProjectRequest::ExportProject { .. })
+            | ClientRequest::Project(ProjectRequest::ImportProject { .. }) => {
+                self.project_dispatch(request, request_id)
+            }
             ClientRequest::Project(ProjectRequest::CreateSubProject { .. }) => {
                 self.project_dispatch(request, request_id)
             }

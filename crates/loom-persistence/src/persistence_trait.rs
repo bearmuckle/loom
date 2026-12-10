@@ -806,6 +806,14 @@ pub trait ProjectRepository: Send + Sync {
         &self,
         session_id: AgentSessionId,
     ) -> Result<Option<ProjectSnapshot>>;
+    /// Reads a project's stored state for a move to another worker.
+    fn export_project(&self, project_id: AgentSessionId) -> Result<crate::ProjectBundle>;
+    /// Stores an exported project under `workspace_id`.
+    fn import_project(
+        &self,
+        bundle: &crate::ProjectBundle,
+        workspace_id: WorkspaceId,
+    ) -> Result<crate::ProjectImportReport>;
     fn load_project_worktree_by_task(
         &self,
         task_id: TaskId,
@@ -1016,6 +1024,16 @@ impl ProjectRepository for FilePersistence {
         session_id: AgentSessionId,
     ) -> Result<Option<ProjectSnapshot>> {
         FilePersistence::load_project_snapshot_for_session(self, session_id)
+    }
+    fn export_project(&self, project_id: AgentSessionId) -> Result<crate::ProjectBundle> {
+        FilePersistence::export_project(self, project_id)
+    }
+    fn import_project(
+        &self,
+        bundle: &crate::ProjectBundle,
+        workspace_id: WorkspaceId,
+    ) -> Result<crate::ProjectImportReport> {
+        FilePersistence::import_project(self, bundle, workspace_id)
     }
     fn load_project_worktree_by_task(
         &self,
@@ -1238,6 +1256,16 @@ impl<T: ProjectRepository + ?Sized> ProjectRepository for Arc<T> {
         session_id: AgentSessionId,
     ) -> Result<Option<ProjectSnapshot>> {
         (**self).load_project_snapshot_for_session(session_id)
+    }
+    fn export_project(&self, project_id: AgentSessionId) -> Result<crate::ProjectBundle> {
+        (**self).export_project(project_id)
+    }
+    fn import_project(
+        &self,
+        bundle: &crate::ProjectBundle,
+        workspace_id: WorkspaceId,
+    ) -> Result<crate::ProjectImportReport> {
+        (**self).import_project(bundle, workspace_id)
     }
     fn load_project_worktree_by_task(
         &self,

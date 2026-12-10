@@ -353,6 +353,7 @@ impl InProcessBackend {
         if persistence.is_some() {
             supported_capabilities.extend([
                 Capability::DeleteAgentSession,
+                Capability::MigrateProject,
                 Capability::ConfigureArchiveRetention,
                 Capability::CreateProjectChild,
                 Capability::ControlProjectChild,
@@ -403,6 +404,7 @@ impl InProcessBackend {
             persistence_failed: AtomicBool::new(false),
             state_persist_gate: RwLock::new(()),
             archive_gate: Mutex::new(()),
+            project_transfers: Default::default(),
             #[cfg(test)]
             fail_next_state_save: AtomicBool::new(false),
             #[cfg(test)]

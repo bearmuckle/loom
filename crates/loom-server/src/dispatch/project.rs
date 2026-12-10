@@ -46,6 +46,66 @@ impl InProcessConnection {
                     snapshots,
                 }))
             }
+            ClientRequest::Project(ProjectRequest::PreflightProjectMigration { project_id }) => Ok(
+                ServerResponse::Project(ProjectResponse::ProjectMigrationPreflight(
+                    self.backend.project_migration_preflight(project_id)?,
+                )),
+            ),
+            ClientRequest::Project(ProjectRequest::ExportProject {
+                project_id,
+                acknowledge_local_state,
+                offset,
+                max_bytes,
+            }) => {
+                let chunk = self.backend.project_export_chunk(
+                    project_id,
+                    acknowledge_local_state,
+                    offset,
+                    max_bytes,
+                )?;
+                Ok(ServerResponse::Project(
+                    ProjectResponse::ProjectExportChunk {
+                        total_bytes: chunk.total_bytes,
+                        digest: chunk.digest,
+                        offset: chunk.offset,
+                        data: chunk.data,
+                    },
+                ))
+            }
+            ClientRequest::Project(ProjectRequest::ImportProject {
+                upload_id,
+                workspace_id,
+                total_bytes,
+                digest,
+                offset,
+                data,
+            }) => {
+                let owner = self.participant().map(|participant| participant.id);
+                Ok(ServerResponse::Project(
+                    match self.backend.project_import_chunk(
+                        crate::backend::ProjectImportChunk {
+                            upload_id,
+                            workspace_id,
+                            total_bytes,
+                            digest,
+                            offset,
+                            data,
+                        },
+                        owner,
+                    )? {
+                        crate::backend::ProjectImportOutcome::Progress { received } => {
+                            ProjectResponse::ProjectImportProgress { received }
+                        }
+                        crate::backend::ProjectImportOutcome::Imported(report) => {
+                            ProjectResponse::ProjectImported {
+                                project_id: report.project_id,
+                                sessions: u32::try_from(report.sessions).unwrap_or(u32::MAX),
+                                digest: report.digest,
+                            }
+                        }
+                    },
+                ))
+            }
             ClientRequest::Project(ProjectRequest::CreateSubProject {
                 parent_session_id,
                 name,
