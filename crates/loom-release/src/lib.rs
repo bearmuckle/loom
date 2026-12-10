@@ -260,9 +260,19 @@ pub fn fetch_verified(
     release: &ReleaseInfo,
     platform: &str,
 ) -> Result<(Vec<u8>, ArchiveKind)> {
+    let (name, kind) = asset_name(release.tag_name.as_str(), platform);
+    Ok((fetch_verified_asset(source, release, &name)?, kind))
+}
+
+/// Downloads the asset `name` of `release` and checks it against the release's
+/// `SHA256SUMS`.
+pub fn fetch_verified_asset(
+    source: &dyn ReleaseSource,
+    release: &ReleaseInfo,
+    name: &str,
+) -> Result<Vec<u8>> {
     let tag = release.tag_name.as_str();
-    let (name, kind) = asset_name(tag, platform);
-    let asset = release.asset(&name).ok_or_else(|| {
+    let asset = release.asset(name).ok_or_else(|| {
         LoomError::new(
             ErrorCode::NotFound,
             format!("release {tag} has no asset '{name}'"),
@@ -279,16 +289,26 @@ pub fn fetch_verified(
     log::info!("downloading {name} from release {tag}");
     let sums = source.download(&sums_asset.browser_download_url)?;
     let sums = parse_sha256sums(&String::from_utf8_lossy(&sums));
-    let archive = source.download(&asset.browser_download_url)?;
-    verify_checksum(&sums, &name, &archive)?;
-    Ok((archive, kind))
+    let bytes = source.download(&asset.browser_download_url)?;
+    verify_checksum(&sums, name, &bytes)?;
+    Ok(bytes)
 }
 
 /// Extracts the `loom-server` executable from a release archive into
 /// `destination`. Only a regular file whose base name is the executable name is
 /// taken, so archive paths can never write outside `destination`.
 pub fn extract_server(archive: &[u8], kind: ArchiveKind, destination: &Path) -> Result<()> {
-    let wanted = server_executable_name();
+    extract_executable(archive, kind, server_executable_name(), destination)
+}
+
+/// Extracts the executable called `wanted` from a release archive into
+/// `destination`, under the same rule as [`extract_server`].
+pub fn extract_executable(
+    archive: &[u8],
+    kind: ArchiveKind,
+    wanted: &str,
+    destination: &Path,
+) -> Result<()> {
     let malformed = |error: String| LoomError::malformed_payload(error);
     let mut output =
         fs::File::create(destination).map_err(|error| io_error("create", destination, error))?;
@@ -297,18 +317,18 @@ pub fn extract_server(archive: &[u8], kind: ArchiveKind, destination: &Path) -> 
             let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
             let entries = tar
                 .entries()
-                .map_err(|error| malformed(format!("server archive is not a tarball: {error}")))?;
+                .map_err(|error| malformed(format!("release archive is not a tarball: {error}")))?;
             let mut found = false;
             for entry in entries {
                 let mut entry = entry
-                    .map_err(|error| malformed(format!("server archive is damaged: {error}")))?;
-                let is_server = entry.header().entry_type().is_file()
+                    .map_err(|error| malformed(format!("release archive is damaged: {error}")))?;
+                let is_wanted = entry.header().entry_type().is_file()
                     && entry
                         .path()
                         .ok()
                         .and_then(|path| path.file_name().map(|name| name == wanted))
                         .unwrap_or(false);
-                if is_server {
+                if is_wanted {
                     io::copy(&mut entry, &mut output)
                         .map_err(|error| io_error("write", destination, error))?;
                     found = true;
@@ -319,21 +339,21 @@ pub fn extract_server(archive: &[u8], kind: ArchiveKind, destination: &Path) -> 
         }
         ArchiveKind::Zip => {
             let mut zip = zip::ZipArchive::new(io::Cursor::new(archive))
-                .map_err(|error| malformed(format!("server archive is not a zip: {error}")))?;
+                .map_err(|error| malformed(format!("release archive is not a zip: {error}")))?;
             let mut found = false;
             for index in 0..zip.len() {
                 let mut file = zip
                     .by_index(index)
-                    .map_err(|error| malformed(format!("server archive is damaged: {error}")))?;
-                let is_server = file.is_file()
+                    .map_err(|error| malformed(format!("release archive is damaged: {error}")))?;
+                let is_wanted = file.is_file()
                     && file
                         .enclosed_name()
                         .and_then(|path| path.file_name().map(|name| name == wanted))
                         .unwrap_or(false);
-                if is_server {
+                if is_wanted {
                     let mut bytes = Vec::new();
                     file.read_to_end(&mut bytes).map_err(|error| {
-                        malformed(format!("server archive is damaged: {error}"))
+                        malformed(format!("release archive is damaged: {error}"))
                     })?;
                     output
                         .write_all(&bytes)
@@ -347,7 +367,7 @@ pub fn extract_server(archive: &[u8], kind: ArchiveKind, destination: &Path) -> 
     };
     if !found {
         return Err(malformed(format!(
-            "server archive does not contain '{wanted}'"
+            "release archive does not contain '{wanted}'"
         )));
     }
     output
@@ -356,7 +376,8 @@ pub fn extract_server(archive: &[u8], kind: ArchiveKind, destination: &Path) -> 
     make_executable(destination)
 }
 
-fn make_executable(path: &Path) -> Result<()> {
+/// Marks a downloaded executable as runnable where the platform needs it.
+pub fn make_executable(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

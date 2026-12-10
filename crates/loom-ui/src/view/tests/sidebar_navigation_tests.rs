@@ -837,3 +837,52 @@ fn header_toolbar_buttons_show_tooltips_on_hover(cx: &mut TestAppContext) {
         cx.run_until_parked();
     }
 }
+
+#[gpui_kit::test]
+fn the_sidebar_offers_a_restart_once_a_client_update_is_installed(cx: &mut TestAppContext) {
+    use crate::view::client_update::UpdateNotice;
+
+    cx.update(gpui_kit::init);
+    let (handle, view) = open_view_window(cx, |_| {});
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("client-update-restart").is_none(),
+            "no notice without an update"
+        );
+    })
+    .unwrap();
+
+    view.update(cx, |view, cx| {
+        view.client_update = Some(UpdateNotice::Ready {
+            tag: "v9.0.0".to_owned(),
+            relaunch: std::path::PathBuf::from("/nonexistent/loom-ui"),
+        });
+        cx.notify();
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let button = window.find("client-update-restart");
+        assert!(button.visible());
+        assert_eq!(button.label(), Some("Restart to update to v9.0.0"));
+    })
+    .unwrap();
+
+    // A relaunch that cannot start keeps this client running with the notice.
+    view.update(cx, |view, cx| {
+        view.restart_into_update(cx);
+        assert!(view.client_update.is_some());
+    });
+
+    view.update(cx, |view, cx| {
+        view.client_update = Some(UpdateNotice::Available {
+            tag: "v9.0.0".to_owned(),
+        });
+        cx.notify();
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("client-update-restart").is_none());
+    })
+    .unwrap();
+}

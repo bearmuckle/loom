@@ -19,6 +19,7 @@ use loom_core::{AgentSessionId, ErrorCode, LoomError, WorkspaceId};
 use loom_model::{CredentialRef, GITHUB_COPILOT_DEFAULT_MODEL, ModelId};
 use sha2::{Digest, Sha256};
 
+pub mod client_update;
 mod connection;
 pub mod local;
 pub mod ssh;

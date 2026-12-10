@@ -62,6 +62,24 @@ installed from an archive, AppImage, or `.deb` may ship `loom-server` next to
 itself, but the setup install still puts its own copy under the state
 directory so the service has a stable path.
 
+## Client auto-update
+
+The native client checks for a newer stable release 30 seconds after it starts
+and then every six hours. Downloads are verified against the release's
+`SHA256SUMS`.
+
+| Install | What happens |
+| --- | --- |
+| AppImage | The image file is replaced. |
+| Release archive, or `install.sh --client` | `loom-ui` and the `loom-server` beside it are replaced. |
+| `.deb`, or a directory the user cannot write | The sidebar says a newer release exists; update it with the package manager. |
+| Development build | No check. |
+
+After a replacement the sidebar shows **Restart to update**. Nothing restarts on
+its own; the new version is also used on the next ordinary start.
+`LOOM_NO_AUTO_UPDATE=1` disables the check. The browser client is updated by its
+own deployment.
+
 ### Protocol 12 upgrade
 
 Protocol 12 replaces the JSON wire with binary frames and accepts no older

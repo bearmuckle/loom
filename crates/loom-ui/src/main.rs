@@ -172,6 +172,7 @@ fn main() {
                             .expect("Loom window root should contain LoomView");
                         view.update(cx, |view, cx| {
                             view.reconnect_configured_worker_nodes(cx);
+                            view.watch_for_client_updates(cx);
                             view.observe_system_appearance(window, cx);
                             let theme = view.theme_choice;
                             view.select_theme(theme, window, cx);

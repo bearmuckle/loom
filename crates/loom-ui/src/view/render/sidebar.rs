@@ -1108,5 +1108,6 @@ impl LoomView {
                     .aria_label("Projects")
                     .child(self.render_session_list()),
             )
+            .children(self.render_client_update_notice(cx))
     }
 }

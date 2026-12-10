@@ -847,6 +847,8 @@ pub(crate) struct LoomView {
     session_directories: Vec<SessionDirectory>,
     selected_repository_id: Option<RepositoryId>,
     session_drawer_open: bool,
+    /// A newer client release, once a check has found one.
+    client_update: Option<client_update::UpdateNotice>,
     pub(crate) rename_dialog: Option<RenameDialogState>,
     /// The sub project dialog: its parent project, while the branch is named.
     pub(crate) sub_project_dialog: Option<SubProjectDialogState>,
@@ -2375,6 +2377,7 @@ impl LoomView {
             session_directories: Vec::new(),
             selected_repository_id: None,
             session_drawer_open: false,
+            client_update: None,
             rename_dialog: None,
             project_delete_dialog: None,
             source_dialog: None,
@@ -2511,6 +2514,7 @@ impl LoomView {
 }
 
 mod archive;
+pub(crate) mod client_update;
 mod collaboration;
 mod composer;
 mod connectivity;
