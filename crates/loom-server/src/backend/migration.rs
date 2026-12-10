@@ -11,8 +11,8 @@ use std::{
 };
 
 use loom_core::{
-    GitLocalState, ParticipantId, ProjectMigrationPreflight, ProjectMigrationWarning,
-    ProjectMigrationWarningKind,
+    GitLocalState, ParticipantId, ProjectDetachedSource, ProjectMigrationPreflight,
+    ProjectMigrationWarning, ProjectMigrationWarningKind,
 };
 use loom_persistence::{ProjectBundle, ProjectImportReport};
 
@@ -66,8 +66,13 @@ pub(crate) struct ProjectImportChunk {
 
 /// The result of one import chunk.
 pub(crate) enum ProjectImportOutcome {
-    Progress { received: u64 },
-    Imported(ProjectImportReport),
+    Progress {
+        received: u64,
+    },
+    Imported {
+        report: ProjectImportReport,
+        detached: Vec<ProjectDetachedSource>,
+    },
 }
 
 fn unsupported() -> LoomError {
@@ -371,8 +376,11 @@ impl InProcessBackend {
                 "the project transfer does not match its announced digest",
             ));
         }
-        self.adopt_imported_project(&bundle, workspace_id, owner)
-            .map(ProjectImportOutcome::Imported)
+        let (report, detached) = self.adopt_imported_project(&bundle, workspace_id, owner)?;
+        // Writes the relocated filesystems; the adoption holds the save gate,
+        // so this has to follow it.
+        self.persist_state()?;
+        Ok(ProjectImportOutcome::Imported { report, detached })
     }
 
     /// Stores an imported project and makes the live worker see it.
@@ -387,7 +395,7 @@ impl InProcessBackend {
         bundle: &ProjectBundle,
         workspace_id: WorkspaceId,
         owner: Option<ParticipantId>,
-    ) -> Result<ProjectImportReport> {
+    ) -> Result<(ProjectImportReport, Vec<ProjectDetachedSource>)> {
         let persistence = self.persistence.as_ref().ok_or_else(unsupported)?;
         let _archive = self.archive_gate()?;
         self.workspace_records()?.get(workspace_id)?;
@@ -409,32 +417,38 @@ impl InProcessBackend {
         })?;
         let report = persistence.import_project(bundle, workspace_id)?;
         let ids = bundle.session_ids.iter().copied().collect::<BTreeSet<_>>();
-        if let Err(error) = self.adopt_stored_sessions(&ids, owner) {
-            log::error!(
-                "[loom-server] could not adopt imported project {}: {}; removing it",
-                bundle.project_id,
-                error.message
-            );
-            for id in &ids {
-                let _ = self.sessions().map(|mut sessions| sessions.remove(*id));
+        let detached = match self.adopt_stored_sessions(&ids, owner) {
+            Ok(detached) => detached,
+            Err(error) => {
+                log::error!(
+                    "[loom-server] could not adopt imported project {}: {}; removing it",
+                    bundle.project_id,
+                    error.message
+                );
+                for id in &ids {
+                    let _ = self.sessions().map(|mut sessions| sessions.remove(*id));
+                    self.session_filesystems()?.remove(id);
+                    self.persisted_session_filesystems()?.remove(id);
+                    self.session_repositories()?.remove(id);
+                }
+                persistence.delete_sessions(&ids)?;
+                return Err(error);
             }
-            persistence.delete_sessions(&ids)?;
-            return Err(error);
-        }
+        };
         log::info!(
             "[loom-server] imported project {} with {} session(s), {} row(s)",
             bundle.project_id,
             report.sessions,
             report.rows
         );
-        Ok(report)
+        Ok((report, detached))
     }
 
     fn adopt_stored_sessions(
         &self,
         ids: &BTreeSet<AgentSessionId>,
         owner: Option<ParticipantId>,
-    ) -> Result<()> {
+    ) -> Result<Vec<ProjectDetachedSource>> {
         let persistence = self.persistence.as_ref().ok_or_else(unsupported)?;
         let stored = persistence
             .load_sessions()?
@@ -460,9 +474,10 @@ impl InProcessBackend {
                 self.auto_approve_actions()?.insert(*id, *auto);
             }
         }
+        let mut detached = Vec::new();
         for id in persistence.list_filesystem_sessions()? {
             if ids.contains(&id) {
-                self.persisted_session_filesystems()?.insert(id);
+                detached.extend(self.relocate_session_filesystem(id)?);
             }
         }
         if let Some(owner) = owner {
@@ -470,6 +485,63 @@ impl InProcessBackend {
                 self.access.add_owner(*id, owner);
             }
         }
-        Ok(())
+        Ok(detached)
+    }
+
+    /// Gives an imported session an empty filesystem on this worker.
+    ///
+    /// The stored record names a directory of the source worker, and its
+    /// repositories and folders do not exist here, so the session gets a fresh
+    /// root with its history (checkpoints, edits) and no attachments. A
+    /// delegated session that shared its project root's filesystem shares the
+    /// new one.
+    fn relocate_session_filesystem(
+        &self,
+        session_id: AgentSessionId,
+    ) -> Result<Vec<ProjectDetachedSource>> {
+        self.persisted_session_filesystems()?.insert(session_id);
+        let Some(mut persisted) = self.persisted_filesystem_record(session_id)? else {
+            return Ok(Vec::new());
+        };
+        let workspace_id = self.sessions()?.get(session_id)?.workspace_id;
+        let shared_with = self.project_root_owner(session_id)?.filter(|owner| {
+            *owner != session_id && persisted.filesystem.root.contains(&owner.to_string())
+        });
+        let directory =
+            self.session_filesystem_dir(workspace_id, shared_with.unwrap_or(session_id));
+        let root = fs::create_dir_all(&directory)
+            .and_then(|()| fs::canonicalize(&directory))
+            .map_err(|error| {
+                LoomError::new(
+                    ErrorCode::WorkspaceAccessDenied,
+                    format!("could not create the filesystem of session {session_id}: {error}"),
+                    false,
+                )
+            })?;
+        let detached = persisted
+            .repositories
+            .values()
+            .map(|repository| (repository.path.clone(), repository.source.clone()))
+            .chain(
+                persisted
+                    .directories
+                    .iter()
+                    .map(|directory| (directory.path.clone(), directory.source.clone())),
+            )
+            .map(|(path, source)| ProjectDetachedSource {
+                session_id,
+                path,
+                source,
+            })
+            .collect();
+        persisted.filesystem.root = root.display().to_string();
+        let filesystem = Workspace::open_for_restore(session_id, &root)?;
+        filesystem.restore_state(persisted.filesystem)?;
+        filesystem.mark_state_dirty()?;
+        self.session_filesystems()?.insert(session_id, filesystem);
+        self.session_repositories()?
+            .insert(session_id, BTreeMap::new());
+        self.persisted_session_filesystems()?.remove(&session_id);
+        Ok(detached)
     }
 }

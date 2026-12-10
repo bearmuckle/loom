@@ -284,7 +284,9 @@ project's stored state to another worker. The preflight lists work that refuses
 the move and local Git state or mounted folders it would leave behind; export
 and import move the serialized project in chunks, and the final import chunk
 stores it in one transaction and reads it back against the exported digest.
-Working files, grants, credentials and event cursors are not carried
+Working files, grants, credentials and event cursors are not carried; each
+moved session gets an empty filesystem on the target, and the final response
+lists the repositories and folders to attach again
 GetSessionFilesystemSnapshot / GetSessionFilesystemChanges
 ReadSessionFile / ApplySessionFilesystemEdit / TakeSessionFilesystemControl
 CreateSessionCheckpoint / RevertSessionCheckpoint / UndoSessionEdit

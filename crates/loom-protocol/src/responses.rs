@@ -473,6 +473,8 @@ pub enum ProjectResponse {
         project_id: AgentSessionId,
         sessions: u32,
         digest: String,
+        /// Attachments the target dropped because their files did not move.
+        detached: Vec<loom_core::ProjectDetachedSource>,
     },
 
     /// The sub project created from a parent project: its own project ID, which

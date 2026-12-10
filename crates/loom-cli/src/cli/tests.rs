@@ -8356,11 +8356,11 @@ fn the_parser_covers_the_lifecycle_verbs() {
     );
     assert!(parse_error(&["project"]).contains(
         "requires 'get', 'tree', 'tasks', 'children', 'messages', 'send', 'child', 'archive', \
-             'delete', 'worktrees', 'worktree', or 'models'"
+             'delete', 'migrate', 'worktrees', 'worktree', or 'models'"
     ));
     assert!(parse_error(&["project", "nope"]).contains(
-        "use get, tree, tasks, children, messages, send, child, archive, delete, worktrees, \
-                 worktree, or models"
+        "use get, tree, tasks, children, messages, send, child, archive, delete, migrate, \
+                 worktrees, worktree, or models"
     ));
     assert!(
         parse_error(&["project", "worktree"])
@@ -12688,6 +12688,7 @@ fn every_nested_command_and_group_has_its_own_help() {
         "project send",
         "project archive",
         "project delete",
+        "project migrate",
         "project models",
         "project models get",
         "project models set",
@@ -14055,4 +14056,155 @@ async fn wire_dump_renders_a_captured_frame_without_a_worker() {
         crate::cli::exit::USAGE
     );
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// Runs `project migrate` between two in-process workers.
+fn migrate_in_process(
+    source: &Fixture,
+    target: &Fixture,
+    extra: &[&str],
+) -> (Result<serde_json::Value, String>, String) {
+    let session = source.session.id.to_string();
+    let mut arguments = vec![
+        "project",
+        "migrate",
+        &session,
+        "--to",
+        "ws://target.invalid/ws",
+    ];
+    arguments.extend_from_slice(extra);
+    let invocation = invocation(&arguments);
+    let Verb::ProjectMigrate { args, .. } = &invocation.verb else {
+        panic!("expected a migration");
+    };
+    let mut from = InProcessClient::new(&source.backend);
+    let mut to = InProcessClient::new(&target.backend);
+    let mut out = Vec::new();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let result = runtime.block_on(verbs::migrate::migrate_between(
+        &mut from,
+        Some(&mut to),
+        &invocation,
+        source.session.id,
+        args,
+        &mut out,
+    ));
+    (
+        result
+            .map(|outcome| outcome.data)
+            .map_err(|failure| failure.message().to_string()),
+        String::from_utf8(out).unwrap(),
+    )
+}
+
+/// The session as a fresh connection to `fixture`'s worker reads it.
+fn stored_session(fixture: &Fixture, session_id: AgentSessionId) -> AgentSessionSnapshot {
+    match fixture
+        .control
+        .request(RequestEnvelope::new(ClientRequest::Session(
+            SessionRequest::GetAgentSession { session_id },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Session(SessionResponse::AgentSession(session)) => session,
+        response => panic!("unexpected session response: {response:?}"),
+    }
+}
+
+#[test]
+fn project_migrate_copies_the_project_then_archives_the_source() {
+    let (source, source_dir) = persistent_fixture("migrate-source");
+    let (target, target_dir) = persistent_fixture("migrate-target");
+
+    let (result, text) = migrate_in_process(&source, &target, &[]);
+    let data = result.unwrap();
+    assert_eq!(data["sessions"], 1);
+    assert_eq!(data["source_archived"], true);
+    assert!(text.contains("copied "), "{text}");
+    assert!(text.contains("archived the project"), "{text}");
+    let moved = source.session.id;
+    assert_eq!(
+        stored_session(&source, moved).state,
+        AgentSessionState::Archived
+    );
+    assert_eq!(
+        stored_session(&target, moved).name,
+        "persistent test session"
+    );
+
+    close_persistent_fixture(source, source_dir);
+    close_persistent_fixture(target, target_dir);
+}
+
+#[test]
+fn project_migrate_can_keep_the_source_and_reports_a_refused_target() {
+    let (source, source_dir) = persistent_fixture("migrate-keep-source");
+    let (target, target_dir) = persistent_fixture("migrate-keep-target");
+
+    let (result, text) = migrate_in_process(&source, &target, &["--keep-source"]);
+    assert_eq!(result.unwrap()["source_archived"], false);
+    assert!(text.contains("kept the project"), "{text}");
+
+    // The target already holds it, so a second move stops there and leaves the
+    // source alone.
+    let (result, _) = migrate_in_process(&source, &target, &[]);
+    assert!(result.unwrap_err().contains("already exists"));
+    assert_ne!(
+        stored_session(&source, source.session.id).state,
+        AgentSessionState::Archived
+    );
+
+    close_persistent_fixture(source, source_dir);
+    close_persistent_fixture(target, target_dir);
+}
+
+#[test]
+fn project_migrate_dry_run_reports_without_a_target() {
+    let (source, directory) = persistent_fixture("migrate-dry-run");
+    let session = source.session.id.to_string();
+    let mut client = InProcessClient::new(&source.backend);
+
+    let outcome = run(&mut client, &["project", "migrate", &session, "--dry-run"]);
+    assert_eq!(outcome.code, exit::OK, "{}", outcome.stderr);
+    assert!(
+        outcome
+            .stdout
+            .contains("nothing local would be left behind"),
+        "{}",
+        outcome.stdout
+    );
+
+    assert!(
+        parse_error(&["project", "migrate", &session]).contains("--to <url>"),
+        "a move needs a target"
+    );
+    close_persistent_fixture(source, directory);
+}
+
+#[test]
+fn project_migrate_creates_a_workspace_on_a_fresh_target() {
+    let (source, source_dir) = persistent_fixture("migrate-fresh-source");
+    let target_dir = temporary_path("migrate-fresh-target");
+    std::fs::create_dir_all(&target_dir).unwrap();
+    let backend = InProcessBackend::new_persistent(target_dir.join("state.sqlite")).unwrap();
+    let control = backend.connect();
+    negotiate(&control);
+    let target = Fixture {
+        backend,
+        control,
+        workspace: source.workspace.clone(),
+        session: source.session.clone(),
+    };
+
+    let (result, _) = migrate_in_process(&source, &target, &[]);
+    let workspace = result.unwrap()["workspace_id"].as_str().unwrap().to_owned();
+    let moved = stored_session(&target, source.session.id);
+    assert_eq!(moved.workspace_id.to_string(), workspace);
+
+    close_persistent_fixture(source, source_dir);
+    close_persistent_fixture(target, target_dir);
 }

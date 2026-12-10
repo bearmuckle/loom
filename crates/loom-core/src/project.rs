@@ -1189,6 +1189,18 @@ pub struct ProjectMigrationWarning {
     pub kind: ProjectMigrationWarningKind,
 }
 
+/// A repository or folder a moved session had attached. Its files stay on the
+/// source worker, so the target drops the attachment and reports it here to be
+/// attached again.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ProjectDetachedSource {
+    pub session_id: AgentSessionId,
+    /// Where it was inside the session.
+    pub path: String,
+    /// What was attached: a clone URL or a folder of the source worker.
+    pub source: String,
+}
+
 /// What a move of one project would do, read without changing anything.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ProjectMigrationPreflight {

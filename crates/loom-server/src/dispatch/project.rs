@@ -96,11 +96,12 @@ impl InProcessConnection {
                         crate::backend::ProjectImportOutcome::Progress { received } => {
                             ProjectResponse::ProjectImportProgress { received }
                         }
-                        crate::backend::ProjectImportOutcome::Imported(report) => {
+                        crate::backend::ProjectImportOutcome::Imported { report, detached } => {
                             ProjectResponse::ProjectImported {
                                 project_id: report.project_id,
                                 sessions: u32::try_from(report.sessions).unwrap_or(u32::MAX),
                                 digest: report.digest,
+                                detached,
                             }
                         }
                     },

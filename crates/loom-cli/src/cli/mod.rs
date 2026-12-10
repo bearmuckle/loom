@@ -57,6 +57,7 @@
 //! | `project models set` | `Project/GetProjectSnapshotForSession`, `Project/GetProjectChildModels`, `Project/SetProjectChildModels` |
 //! | `project archive` | `Project/GetProjectSnapshotForSession`, `Session/ArchiveAgentSession` |
 //! | `project delete` | `Project/GetProjectSnapshotForSession`, `Session/DeleteAgentSession` |
+//! | `project migrate` | `Project/PreflightProjectMigration`, `Project/ExportProject`, `Session/ArchiveAgentSession` on the source; `Workspace/ListWorkspaces`, `Workspace/CreateWorkspace` (only when it has none), `Project/ImportProject` on the target |
 //! | `project worktrees` | `Project/GetProjectSnapshotForSession` |
 //! | `project worktree get` | `Project/GetProjectSnapshotForSession` |
 //! | `project worktree diff` | `Project/GetProjectSnapshotForSession`, `Project/GetProjectChildReview` |

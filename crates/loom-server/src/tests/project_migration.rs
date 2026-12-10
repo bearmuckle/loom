@@ -158,6 +158,7 @@ fn a_project_moves_in_chunks_and_the_target_serves_it() {
         project_id,
         sessions,
         digest: stored_digest,
+        detached,
     } = import_all(&target, &bytes, &digest, 4096).unwrap()
     else {
         panic!("expected the import to finish");
@@ -165,6 +166,7 @@ fn a_project_moves_in_chunks_and_the_target_serves_it() {
     assert_eq!(project_id, project);
     assert_eq!(sessions, 1);
     assert_eq!(stored_digest, digest);
+    assert!(detached.is_empty());
 
     // The live target serves the project under its own workspace.
     let session = target.backend.sessions().unwrap().get(project).unwrap();
@@ -294,4 +296,65 @@ fn a_damaged_or_out_of_order_transfer_is_refused() {
 
     // The intact bytes still import afterwards.
     assert!(import_all(&target, &bytes, &digest, 4096).is_ok());
+}
+
+#[test]
+fn a_moved_session_opens_on_the_target_without_the_files_it_had_attached() {
+    let source = worker("Source");
+    let target = worker("Target");
+    let project = create_project(&source, "With checkout");
+    let repository = git_repository();
+    let attached = source
+        .connection
+        .request(RequestEnvelope::new(ClientRequest::Repository(
+            RepositoryRequest::AttachSessionRepository {
+                session_id: project,
+                source: repository.display().to_string(),
+                path: "repo".to_owned(),
+                revision: None,
+                reuse_local: false,
+            },
+        )));
+    assert!(attached.result.is_ok(), "{:?}", attached.result);
+
+    let (bytes, digest) = export_all(&source, project, false, 4096).unwrap();
+    let ProjectResponse::ProjectImported { detached, .. } =
+        import_all(&target, &bytes, &digest, 4096).unwrap()
+    else {
+        panic!("expected the import to finish");
+    };
+    assert_eq!(detached.len(), 1);
+    assert_eq!(detached[0].session_id, project);
+    assert_eq!(detached[0].path, "repo");
+    assert_eq!(detached[0].source, repository.display().to_string());
+
+    // The session has a filesystem of its own on the target.
+    let filesystem = target.backend.restore_session_filesystem(project).unwrap();
+    let root = filesystem.root().to_path_buf();
+    assert!(root.starts_with(fs::canonicalize(&target.dir).unwrap()));
+    assert!(!root.join("repo").exists());
+
+    // And it still does after the worker restarts.
+    let dir = target.dir.clone();
+    let Worker {
+        backend,
+        connection,
+        ..
+    } = target;
+    drop(connection);
+    backend.shutdown().unwrap();
+    drop(backend);
+    let reopened = InProcessBackend::new_persistent(dir.join("state.sqlite")).unwrap();
+    assert_eq!(
+        reopened.restore_session_filesystem(project).unwrap().root(),
+        root.as_path()
+    );
+    assert!(
+        reopened
+            .session_repositories()
+            .unwrap()
+            .get(&project)
+            .unwrap()
+            .is_empty()
+    );
 }

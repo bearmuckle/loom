@@ -22,6 +22,7 @@ mod cache;
 mod child_models;
 mod events;
 mod jev;
+pub(crate) mod migrate;
 mod operator;
 mod project;
 mod providers;
@@ -334,6 +335,15 @@ pub(crate) fn used_capabilities(verb: &Verb) -> CapabilitySet {
         }
         Verb::SessionArchive { .. } | Verb::ProjectArchive { .. } => {
             capabilities.extend([Capability::ReadProject, Capability::ControlAgentSession]);
+        }
+        Verb::ProjectMigrate { .. } => {
+            capabilities.extend([
+                Capability::ReadProject,
+                Capability::MigrateProject,
+                Capability::ReadAgentSession,
+                Capability::ManageWorkspaces,
+                Capability::ControlAgentSession,
+            ]);
         }
         Verb::SessionDelete { .. } | Verb::Delete { .. } | Verb::ProjectDelete { .. } => {
             capabilities.extend([Capability::ReadProject, Capability::DeleteAgentSession]);
@@ -871,6 +881,9 @@ pub(crate) async fn run<C: Client>(
                 out,
             )
             .await
+        }
+        Verb::ProjectMigrate { session, args } => {
+            migrate::migrate(client, invocation, session_id(session)?, args, out).await
         }
         Verb::ProjectWorktrees { session } => {
             operator::worktrees(client, invocation, session_id(session)?, out).await

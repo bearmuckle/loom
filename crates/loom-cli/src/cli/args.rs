@@ -211,6 +211,11 @@ Verbs:
                                     delete a project root and its tree; the
                                     id must name such a root, and --yes is
                                     required
+  project migrate <session-id> (--to <url> [--to-token-file <path>]
+                [--to-workspace <id>] [--acknowledge-local-state]
+                [--keep-source] | --dry-run)
+                                    move a project's history to another
+                                    worker; working files are not moved
   project worktrees <session-id>    list the checkouts the project's snapshot
                                     records
   project worktree get <session-id> --task <task-id>
@@ -551,6 +556,18 @@ fn is_session_prefix(value: &str) -> bool {
         digits += 1;
     }
     (1..=32).contains(&digits)
+}
+
+/// The flags of `project migrate`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct MigrateArgs {
+    /// The target worker's URL; absent only for a dry run.
+    pub to: Option<String>,
+    pub to_token_file: Option<PathBuf>,
+    pub to_workspace: Option<WorkspaceId>,
+    pub dry_run: bool,
+    pub acknowledge_local_state: bool,
+    pub keep_source: bool,
 }
 
 /// Settings every verb shares.
@@ -992,6 +1009,11 @@ pub(crate) enum Verb {
         /// open. The project pre-read is never keyed.
         request_id: Option<RequestId>,
     },
+    /// `project migrate`: move a project's stored state to another worker.
+    ProjectMigrate {
+        session: SessionRef,
+        args: MigrateArgs,
+    },
     /// `project worktrees`: every checkout the project's snapshot records.
     ProjectWorktrees {
         session: SessionRef,
@@ -1147,6 +1169,7 @@ impl Verb {
             | Verb::SessionDelete { session, .. }
             | Verb::ProjectArchive { session, .. }
             | Verb::ProjectDelete { session, .. }
+            | Verb::ProjectMigrate { session, .. }
             | Verb::ProjectWorktrees { session }
             | Verb::ProjectWorktreeGet { session, .. }
             | Verb::ProjectWorktreeDiff { session, .. }
@@ -1254,6 +1277,7 @@ pub(crate) fn verb_name(verb: &Verb) -> &'static str {
         Verb::SessionDelete { .. } => "session delete",
         Verb::ProjectArchive { .. } => "project archive",
         Verb::ProjectDelete { .. } => "project delete",
+        Verb::ProjectMigrate { .. } => "project migrate",
         Verb::ProjectWorktrees { .. } => "project worktrees",
         Verb::ProjectWorktreeGet { .. } => "project worktree get",
         Verb::ProjectWorktreeDiff { .. } => "project worktree diff",
@@ -2376,6 +2400,35 @@ Examples:
 "#,
     ),
     (
+        "project migrate",
+        r#"Usage: loom-cli project migrate <session-id> --to <url> [flags]
+       loom-cli project migrate <session-id> --dry-run
+
+Move a project's history (sessions, runs, transcripts, checkpoints and tasks)
+to another worker, then archive it here. Working files, Git checkouts, access
+grants and credentials are not moved: the target lists the repositories and
+folders to attach again. The move is refused while work is
+running, and while a checkout holds uncommitted files or unpushed commits
+unless --acknowledge-local-state is passed.
+
+Flags:
+  --to <url>                  WebSocket URL of the target worker
+  --to-token-file <path>      target bearer token (default: <state dir>/
+                              <host>_<port> of --to)
+  --to-workspace <id>         target workspace (default: the most recently
+                              updated one, or a new "Default")
+  --dry-run                   only report what would be left behind
+  --acknowledge-local-state   move although local work stays behind
+  --keep-source               do not archive the project on this worker
+  --json                      print one JSON envelope instead of text
+Global flags are accepted anywhere; see 'loom-cli --help'.
+
+Examples:
+  loom-cli project migrate <project-root-id> --dry-run
+  loom-cli project migrate <project-root-id> --to wss://other.example/ws
+"#,
+    ),
+    (
         "project delete",
         r#"Usage: loom-cli project delete <session-id> [--force] [--yes] [--request-id <uuid>]
 
@@ -2744,6 +2797,8 @@ fn arity(name: &str) -> Option<bool> {
         "--expected-parent-revision" | "--project" => true,
         "--new" | "--archive" | "--retry-on-conflict" | "--force" | "--yes" | "--tree" => false,
         "--keep" | "--remove" | "--discard" => false,
+        "--to" | "--to-token-file" | "--to-workspace" => true,
+        "--dry-run" | "--acknowledge-local-state" | "--keep-source" => false,
         "--child-model" | "--child-model-for" | "--unset-kind" => true,
         "--no-child-model" | "--clear" => false,
         "--source" | "--state" | "--state-file" | "--question" | "--option" | "--threshold" => true,
@@ -3742,7 +3797,7 @@ fn parse_project(flags: &mut FlagSet, rest: &[String]) -> Result<Verb, String> {
     let Some(sub_verb) = rest.first() else {
         return Err(
             "project requires 'get', 'tree', 'tasks', 'children', 'messages', 'send', \
-             'child', 'archive', 'delete', 'worktrees', 'worktree', or 'models'"
+             'child', 'archive', 'delete', 'migrate', 'worktrees', 'worktree', or 'models'"
                 .to_owned(),
         );
     };
@@ -3862,6 +3917,32 @@ fn parse_project(flags: &mut FlagSet, rest: &[String]) -> Result<Verb, String> {
                 request_id,
             })
         }
+        "migrate" => {
+            let session = one_session_id(flags, rest)?;
+            let to = flags.value("--to");
+            let to_token_file = flags.value("--to-token-file").map(PathBuf::from);
+            let to_workspace = match flags.value("--to-workspace") {
+                Some(value) => Some(parse_id("workspace id", &value)?),
+                None => None,
+            };
+            let dry_run = flags.flag("--dry-run");
+            let acknowledge_local_state = flags.flag("--acknowledge-local-state");
+            let keep_source = flags.flag("--keep-source");
+            if to.is_none() && !dry_run {
+                return Err("project migrate requires --to <url>, or --dry-run".to_owned());
+            }
+            Ok(Verb::ProjectMigrate {
+                session,
+                args: MigrateArgs {
+                    to,
+                    to_token_file,
+                    to_workspace,
+                    dry_run,
+                    acknowledge_local_state,
+                    keep_source,
+                },
+            })
+        }
         "worktrees" => Ok(Verb::ProjectWorktrees {
             session: one_session_id(flags, rest)?,
         }),
@@ -3869,7 +3950,7 @@ fn parse_project(flags: &mut FlagSet, rest: &[String]) -> Result<Verb, String> {
         "models" => parse_project_models(flags, rest),
         other => Err(format!(
             "unknown project sub-verb '{other}'; use get, tree, tasks, children, messages, send, \
-             child, archive, delete, worktrees, worktree, or models"
+             child, archive, delete, migrate, worktrees, worktree, or models"
         )),
     }
 }
