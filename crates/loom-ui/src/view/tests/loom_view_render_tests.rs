@@ -2162,6 +2162,29 @@ fn f11_toggles_window_full_screen_and_hides_the_title_bar(cx: &mut TestAppContex
     .unwrap();
 }
 
+/// A drag that starts on the title bar's empty height, above or below the
+/// label, still moves the window, so the drag area spans the whole bar.
+#[gpui_kit::test]
+fn the_title_bar_drag_area_fills_the_bar(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
+        LoomView::new_for_test(cx.focus_handle())
+    });
+    let window: gpui_kit::AnyWindowHandle = handle.into();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let bar = window.find("window-titlebar").bounds();
+        let drag = window.find("window-titlebar-drag").bounds();
+        // The bar's bounds include its bottom border, which the drag area sits
+        // inside, so allow that one pixel of slack.
+        assert!(
+            drag.size.height >= bar.size.height - px(1.),
+            "the drag area is {drag:?}, shorter than the {bar:?} bar it fills"
+        );
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn github_login_failures_update_account_state(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);

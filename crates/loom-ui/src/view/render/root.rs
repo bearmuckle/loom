@@ -1045,6 +1045,11 @@ impl Render for LoomView {
                         .child(
                             div()
                                 .id("window-titlebar-drag")
+                                .test_support()
+                                // The bar centers its content, so without this the
+                                // drag area is only as tall as its label and the
+                                // empty stretch above and below it ignores drags.
+                                .h_full()
                                 .flex()
                                 .flex_1()
                                 .items_center()
