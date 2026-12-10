@@ -14,6 +14,8 @@ mod browser;
 mod collaboration;
 mod connection;
 mod credential_store;
+#[cfg(target_os = "linux")]
+mod desktop_integration;
 mod identity_store;
 #[cfg(all(not(target_family = "wasm"), test))]
 mod local_backend;
@@ -116,6 +118,8 @@ fn main() {
         },
         options.model.as_str()
     );
+    #[cfg(target_os = "linux")]
+    desktop_integration::integrate_current();
     gpui_kit::platform::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx: &mut App| {

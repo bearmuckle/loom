@@ -62,6 +62,13 @@ installed from an archive, AppImage, or `.deb` may ship `loom-server` next to
 itself, but the setup install still puts its own copy under the state
 directory so the service has a stable path.
 
+## AppImage launcher entry
+
+On start, the AppImage writes `loom-ui.desktop` and the Loom icon under
+`$XDG_DATA_HOME` (`~/.local/share`), so Loom appears in the application menu with
+its icon and handles `loom://` links. It rewrites them when the image moves.
+`LOOM_NO_DESKTOP_INTEGRATION=1` leaves the desktop untouched.
+
 ## Client auto-update
 
 The native client checks for a newer stable release 30 seconds after it starts
