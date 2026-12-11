@@ -12,6 +12,8 @@
 #   --client            install the desktop client and the server it starts
 #   --service           run a worker as a service that starts at boot and
 #                       updates itself (Linux with systemd)
+#   --tailscale         with --service, reach the worker from your other devices
+#                       at a wss:// address on your tailnet
 #   --port <n>          the loopback port of that service (default: 8765)
 #   --version <tag>     install this release (for example v0.16.0), not the latest
 #   --prefix <dir>      install into <dir>/bin (default: ~/.local)
@@ -61,6 +63,8 @@ Options:
   --client            install the desktop client (loom-ui) and the server it starts
   --service           run a worker as a service that starts at boot and updates
                       itself (Linux with systemd); with --uninstall, remove it
+  --tailscale         with --service, publish the worker at a wss:// address on
+                      your tailnet (Tailscale must be installed and signed in)
   --port <n>          the loopback port of that service (default: 8765)
   --version <tag>     install this release (for example v0.16.0), not the latest
   --prefix <dir>      install into <dir>/bin (default: ~/.local)
@@ -193,7 +197,46 @@ require_user_systemd() {
         fail "the systemd user manager is not available; log in as this user directly (for example over ssh) and run this again"
 }
 
-# Installs the verified binary $1 as release $2 and runs it on port $3.
+# This machine's name on the tailnet. Stops with what to do when Tailscale
+# cannot provide one.
+tailnet_name() {
+    sign_in="sign it in with: sudo tailscale up --operator=\$USER"
+    have tailscale ||
+        fail "Tailscale is not installed; get it from https://tailscale.com/download and $sign_in"
+    status="$(tailscale status --json 2>/dev/null)" || fail "Tailscale is not running; $sign_in"
+    printf '%s\n' "$status" | grep -q '"BackendState": *"Running"' ||
+        fail "Tailscale is not signed in; $sign_in"
+    # The first DNSName in the report is this machine's own.
+    name="$(printf '%s\n' "$status" | sed -n 's/.*"DNSName": *"\([A-Za-z0-9.-]*\)\.".*/\1/p' | head -n 1)"
+    [ -n "$name" ] || fail "Tailscale reports no name for this machine; enable MagicDNS for your tailnet"
+    echo "$name"
+}
+
+# Refuses to take over port 443 from something else served on the tailnet.
+require_free_https() { # port
+    config="$(tailscale serve status --json 2>/dev/null)" || return 0
+    case "$config" in
+        *':443"'* | *'"443"'*)
+            case "$config" in
+                *"127.0.0.1:$1\""*) ;;
+                *) fail "something else is already served on your tailnet address; see: tailscale serve status" ;;
+            esac
+            ;;
+    esac
+}
+
+publish() { # port
+    limit=""
+    # With HTTPS off for the tailnet, `serve` waits for a person.
+    have timeout && limit="timeout 30"
+    if ! output="$($limit tailscale serve --bg "$1" </dev/null 2>&1)"; then
+        say "$output"
+        fail "the worker runs but could not be published. If a link is shown above, open it to enable HTTPS; if access was denied, run: sudo tailscale set --operator=\$USER. Then run this again."
+    fi
+}
+
+# Installs the verified binary $1 as release $2 and runs it on port $3; with a
+# tailnet name in $4, publishes it there.
 install_service() {
     home="$(service_home)"
     unit="$(unit_path)"
@@ -242,19 +285,32 @@ UNIT
         say "Run this once to fix that:"
         say "  sudo loginctl enable-linger $user"
     fi
-    say ""
-    say "Connect from the desktop app, in Settings, Workers:"
-    say "  from another machine that can SSH here:  ssh://$user@$(uname -n)"
-    say "  from this machine:                       ws://127.0.0.1:$3/ws"
-    # The token goes to a terminal only, never into a log of this run.
-    if [ -t 1 ]; then
-        say "  token:                                   $(cat "$home/token")"
+    if [ -n "$4" ]; then
+        publish "$3"
+        address="wss://$4/ws"
     else
-        say "  token:                                   in $home/token"
+        address="ws://127.0.0.1:$3/ws"
     fi
     say ""
-    say "The worker listens on this machine only. For other ways in, see"
-    say "https://github.com/$REPOSITORY/blob/main/docs/deployment.md"
+    if [ -n "$4" ]; then
+        say "Connect from any device on your tailnet, in Settings, Workers:"
+    else
+        say "Connect from this machine, in Settings, Workers:"
+    fi
+    say "  address: $address"
+    # The token goes to a terminal only, never into a log of this run.
+    if [ -t 1 ]; then
+        say "  token:   $(cat "$home/token")"
+    else
+        say "  token:   in $home/token"
+    fi
+    if [ -n "$4" ]; then
+        say "  browser: https://bearmuckle.github.io/loom/?remote=$address"
+    else
+        say ""
+        say "The worker listens on this machine only. Run this again with --tailscale"
+        say "to reach it from your other devices."
+    fi
     say "Remove it with --service --uninstall."
 }
 
@@ -271,6 +327,11 @@ uninstall_service() {
         return 0
     fi
     require_user_systemd
+    port="$(sed -n 's/.*--bind 127\.0\.0\.1:\([0-9]*\).*/\1/p' "$unit" | head -n 1)"
+    if have tailscale && [ -n "$port" ] &&
+        tailscale serve status --json 2>/dev/null | grep -q "127.0.0.1:$port\""; then
+        tailscale serve --https=443 off >/dev/null 2>&1 || true
+    fi
     systemctl --user disable --now loom-server.service >/dev/null 2>&1 || true
     rm -f "$unit"
     systemctl --user daemon-reload >/dev/null 2>&1 || true
@@ -281,6 +342,7 @@ uninstall_service() {
 main() {
     client=0
     service=0
+    tailscale=0
     port=8765
     dry_run=0
     uninstall=0
@@ -293,6 +355,7 @@ main() {
         case "$1" in
             --client) client=1 ;;
             --service) service=1 ;;
+            --tailscale) tailscale=1 ;;
             --port)
                 [ $# -ge 2 ] || fail "--port needs a number"
                 port="$2"
@@ -326,6 +389,9 @@ main() {
     case "$port" in
         '' | *[!0-9]*) fail "'$port' is not a port number" ;;
     esac
+    if [ "$tailscale" -eq 1 ] && [ "$service" -eq 0 ]; then
+        fail "--tailscale goes with --service"
+    fi
     if [ "$service" -eq 1 ] && [ "$client" -eq 1 ]; then
         fail "--service and --client cannot be combined; the desktop app installs its own worker"
     fi
@@ -391,6 +457,7 @@ main() {
         say "would verify it against $base_url/SHA256SUMS"
         if [ "$service" -eq 1 ]; then
             say "would install and start $(unit_path) on 127.0.0.1:$port"
+            [ "$tailscale" -eq 0 ] || say "would publish it on your tailnet with tailscale serve"
         else
             for name in $binaries; do
                 say "would install $bin_dir/$name"
@@ -403,6 +470,11 @@ main() {
     if [ "$service" -eq 1 ]; then
         # Checked before anything is downloaded or changed.
         require_user_systemd
+        tailnet=""
+        if [ "$tailscale" -eq 1 ]; then
+            tailnet="$(tailnet_name)"
+            require_free_https "$port"
+        fi
         if [ -e "$(unit_path)" ]; then
             own_unit ||
                 fail "a worker set up by the desktop app already uses $(unit_path); nothing was changed"
@@ -430,7 +502,7 @@ main() {
         [ -f "$work/unpacked/$name" ] || fail "$asset does not contain $name"
     done
     if [ "$service" -eq 1 ]; then
-        install_service "$work/unpacked/loom-server" "$version" "$port"
+        install_service "$work/unpacked/loom-server" "$version" "$port" "$tailnet"
         return 0
     fi
     for name in $binaries; do

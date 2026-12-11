@@ -152,11 +152,13 @@ fn the_systemd_unit_names_the_installed_binary_and_port() {
 fn every_step_has_a_label() {
     for step in [
         ProvisionStep::Probe,
+        ProvisionStep::Tailscale,
         ProvisionStep::Download,
         ProvisionStep::Upload,
         ProvisionStep::Token,
         ProvisionStep::Start,
         ProvisionStep::Health,
+        ProvisionStep::Expose,
     ] {
         assert!(!step.label().is_empty());
     }
@@ -195,6 +197,14 @@ impl SshRunner for LocalRunner {
             .arg(command)
             .env("HOME", &self.home)
             .env("LOOM_NO_SYSTEMD", "1")
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    self.home.join("bin").display(),
+                    env::var("PATH").unwrap_or_default()
+                ),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -282,6 +292,29 @@ fn stop_fake_worker(home: &std::path::Path) {
     }
 }
 
+/// A signed-in `tailscale` on the "remote" host that records what it serves.
+fn fake_tailscale(home: &std::path::Path) {
+    let bin = home.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let served = home.join("served").display().to_string();
+    let script = format!(
+        "#!/bin/sh\n\
+         case \"$*\" in\n\
+           'status --json') echo '{SIGNED_IN}' ;;\n\
+           'serve status --json') [ -f {served} ] && printf '{{\"Web\":{{\"box.tail1234.ts.net:443\":{{\"Handlers\":{{\"/\":{{\"Proxy\":\"http://127.0.0.1:%s\"}}}}}}}}}}\\n' \"$(cat {served})\" || echo '{{}}' ;;\n\
+           'serve --bg '*) echo \"$3\" > {served} ;;\n\
+           'serve --https=443 off') rm -f {served} ;;\n\
+         esac\n"
+    );
+    let path = bin.join("tailscale");
+    fs::write(&path, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
 #[test]
 fn provisions_upgrades_and_removes_a_worker() {
     let Some(platform) = host_uname_platform() else {
@@ -293,6 +326,7 @@ fn provisions_upgrades_and_removes_a_worker() {
         return;
     }
     let home = TempDir::new();
+    fake_tailscale(home.path());
     let runner = LocalRunner {
         home: home.path().to_owned(),
     };
@@ -304,19 +338,27 @@ fn provisions_upgrades_and_removes_a_worker() {
     let worker = provision(&runner, &source, &target, &mut |step| steps.push(step)).unwrap();
     assert_eq!(worker.tag, "v9.9.9");
     assert!(worker.token.starts_with("loom-"));
+    assert_eq!(worker.url, "wss://box.tail1234.ts.net/ws");
     assert!(!worker.supervised);
     assert_eq!(
         steps,
         [
             ProvisionStep::Probe,
+            ProvisionStep::Tailscale,
             ProvisionStep::Download,
             ProvisionStep::Upload,
             ProvisionStep::Token,
             ProvisionStep::Start,
             ProvisionStep::Health,
+            ProvisionStep::Expose,
         ]
     );
     assert_eq!(*source.downloads.borrow(), 2);
+    let served = home.path().join("served");
+    assert_eq!(
+        fs::read_to_string(&served).unwrap().trim(),
+        target.remote_port.to_string()
+    );
     let token_file = home.path().join(".loom/token");
     assert_eq!(fs::read_to_string(&token_file).unwrap(), worker.token);
     #[cfg(unix)]
@@ -340,6 +382,7 @@ fn provisions_upgrades_and_removes_a_worker() {
     );
 
     remove(&runner, &target, false).unwrap();
+    assert!(!served.exists(), "the worker is no longer published");
     assert!(!home.path().join(".loom/server").exists());
     assert!(token_file.exists());
     remove(&runner, &target, true).unwrap();
@@ -370,60 +413,89 @@ fn a_failed_probe_surfaces_the_remote_error() {
     assert_eq!(*source.downloads.borrow(), 0);
 }
 
-#[test]
-fn the_tunnel_forwards_a_port_and_reports_ssh_failures() {
-    let _guard = SSH_BINARY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if Command::new("python3").arg("--version").output().is_err() {
-        return;
-    }
-    let dir = TempDir::new();
-    let shim = dir.path().join("ssh-shim");
-    // Listens on the local end of the `-L` forward, like a live tunnel.
-    fs::write(
-        &shim,
-        "#!/bin/sh\n\
-         while [ $# -gt 0 ]; do\n\
-           if [ \"$1\" = -L ]; then spec=\"$2\"; fi\n\
-           shift\n\
-         done\n\
-         port=\"$(echo \"$spec\" | cut -d: -f2)\"\n\
-         exec python3 -c \"import socket,sys; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('127.0.0.1', int(sys.argv[1]))); s.listen(5)\n\
-while True: s.accept()\" \"$port\"\n",
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    // SAFETY: the lock above serializes every test that touches this variable.
-    unsafe { env::set_var(SSH_BINARY_ENV, &shim) };
-    let mut tunnel = open_tunnel(&target(), None).unwrap();
-    assert!(tunnel.is_alive());
-    assert_eq!(
-        tunnel.websocket_url(),
-        format!("ws://127.0.0.1:{}/ws", tunnel.local_port())
-    );
-    drop(tunnel);
+/// A runner where Tailscale answers as `status` and `serve` say.
+struct Tailscale {
+    status: &'static str,
+    config: &'static str,
+    serve: (bool, &'static str),
+}
 
-    let failing = dir.path().join("ssh-fail");
-    fs::write(
-        &failing,
-        "#!/bin/sh\necho 'Permission denied (publickey).' >&2\nexit 255\n",
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&failing, fs::Permissions::from_mode(0o755)).unwrap();
+impl SshRunner for Tailscale {
+    fn run(&self, _: &SshTarget, command: &str, _: &[u8]) -> Result<SshOutput> {
+        let (success, stdout) = if command.contains("serve --bg") {
+            self.serve
+        } else if command.contains("serve status") {
+            (true, self.config)
+        } else {
+            (true, self.status)
+        };
+        Ok(SshOutput {
+            success,
+            stdout: stdout.to_owned(),
+            stderr: String::new(),
+        })
     }
-    unsafe { env::set_var(SSH_BINARY_ENV, &failing) };
-    let error = match open_tunnel(&target(), None) {
-        Ok(_) => panic!("a failing ssh must not open a tunnel"),
-        Err(error) => error,
+}
+
+const SIGNED_IN: &str = r#"{"BackendState":"Running","Self":{"DNSName":"box.tail1234.ts.net."}}"#;
+
+#[test]
+fn the_tailnet_name_comes_from_a_signed_in_tailscale() {
+    let runner = |status| Tailscale {
+        status,
+        config: "{}",
+        serve: (true, ""),
     };
-    assert!(error.message.contains("ssh-agent"), "{}", error.message);
-    unsafe { env::remove_var(SSH_BINARY_ENV) };
+    assert_eq!(
+        tailnet_name(&runner(SIGNED_IN), &target()).unwrap(),
+        "box.tail1234.ts.net"
+    );
+    let missing = tailnet_name(&runner("missing\n"), &target()).unwrap_err();
+    assert!(missing.message.contains("not installed"), "{missing:?}");
+    for signed_out in [
+        r#"{"BackendState":"NeedsLogin","Self":{"DNSName":""}}"#,
+        r#"{"BackendState":"Running","Self":{"DNSName":"bad name; rm."}}"#,
+    ] {
+        let error = tailnet_name(&runner(signed_out), &target()).unwrap_err();
+        assert!(error.message.contains("tailscale up"), "{error:?}");
+    }
+}
+
+#[test]
+fn something_else_on_the_https_port_is_left_alone() {
+    let free = |config: &str| https_port_is_free_for(&serde_json::from_str(config).unwrap(), 8765);
+    assert!(free("{}"));
+    assert!(free(
+        r#"{"Web":{"box.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8765"}}}}}"#
+    ));
+    assert!(free(
+        r#"{"Web":{"box.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3000"}}}}}"#
+    ));
+    assert!(!free(
+        r#"{"Web":{"box.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3000"}}}}}"#
+    ));
+    assert!(!free(r#"{"TCP":{"443":{"TCPForward":"127.0.0.1:22"}}}"#));
+}
+
+#[test]
+fn a_refused_publish_says_how_to_fix_it() {
+    for (said, fix) in [
+        (
+            "Serve is not enabled. Visit https://login.tailscale.com/f/serve",
+            "HTTPS is switched off",
+        ),
+        ("sending serve config: Access denied", "--operator"),
+        ("something odd", "`tailscale serve` failed"),
+    ] {
+        let runner = Tailscale {
+            status: SIGNED_IN,
+            config: "{}",
+            serve: (false, said),
+        };
+        let error = expose(&runner, &target()).unwrap_err();
+        assert!(error.message.contains(fix), "{}", error.message);
+        assert!(error.message.contains(said), "{}", error.message);
+    }
 }
 
 #[test]

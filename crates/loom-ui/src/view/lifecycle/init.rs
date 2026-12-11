@@ -55,6 +55,20 @@ impl LoomView {
             return Self::bootstrap(options, remote_url, &token, false, focus_handle);
         }
         if let Some(initial) = crate::worker_setup::load_initial_worker() {
+            // Saved by an older client, which reached the worker through an SSH
+            // tunnel. Retrying deploys it again with its own address.
+            if crate::ssh_worker::is_ssh_url(&initial.url) {
+                return Ok(Self::new_setup(
+                    options,
+                    Some(initial),
+                    Some(
+                        "Workers deployed over SSH are now reached through Tailscale. \
+                         Retry to update this one; its sessions are kept."
+                            .to_owned(),
+                    ),
+                    focus_handle,
+                ));
+            }
             info!("connecting to the initial worker '{}'", initial.url);
             if initial.local
                 && let Err(error) = loom_local::local::ensure_running()
@@ -337,9 +351,12 @@ impl LoomView {
             let connect_token = token.clone();
             let background_token = connect_token.clone();
             let remote_options = remote_connection_options(&options);
-            let identity_key = crate::identity_store::worker_key(Some(&connect_url));
             let result = cx
                 .background_spawn(async move {
+                    let (connect_url, background_token) =
+                        crate::ssh_worker::resolve(connect_url, background_token)?;
+                    let identity_key =
+                        crate::identity_store::worker_key(Some(connect_url.as_str()));
                     let unsigned =
                         crate::credential_store::connects_unsigned(&connect_url, &background_token);
                     let connection = connect_remote(
@@ -366,7 +383,14 @@ impl LoomView {
                         && current_participant(&connection)
                             .map(|participant| participant.is_none())
                             .unwrap_or(false);
-                    Ok::<_, LoomError>((connection, negotiation, node_status, pre_login))
+                    Ok::<_, LoomError>((
+                        connection,
+                        negotiation,
+                        node_status,
+                        pre_login,
+                        connect_url,
+                        background_token,
+                    ))
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
@@ -375,7 +399,7 @@ impl LoomView {
                 };
                 let options = setup.options.clone();
                 match result {
-                    Ok((connection, negotiation, node_status, pre_login)) => {
+                    Ok((connection, negotiation, node_status, pre_login, url, connect_token)) => {
                         let offers_sign_in = negotiation
                             .capabilities
                             .contains(loom_core::Capability::GitHubSignIn);
@@ -2116,12 +2140,18 @@ impl LoomView {
         let remote_options = self.remote_options.clone();
         let submitted_url = url.clone();
         let submitted_token = token.clone();
-        let node_url = url.clone();
         let connect_url = url.clone();
         cx.notify();
         cx.spawn(async move |view, cx| {
             let result = cx
                 .background_spawn(async move {
+                    // An ssh:// address is deployed to first; everything after
+                    // this uses the worker's own address and token.
+                    let (connect_url, token) =
+                        crate::ssh_worker::resolve(connect_url.clone(), token).map_err(
+                            |error| (WorkerConnectionStage::SshProvision, error, false),
+                        )?;
+                    let node_url = connect_url.clone();
                     let unsigned = crate::credential_store::connects_unsigned(&connect_url, &token);
                     // The GitHub sign-in the client kept for this worker, if
                     // any: a connection opened without an operator token replays
@@ -2246,6 +2276,7 @@ impl LoomView {
                         if let Some(identity) = remembered {
                             view.remember_identity(status.node_id.clone(), identity);
                         }
+                        view.rename_pending_worker_node(id, &connected_url);
                         view.add_worker_node(
                             connection,
                             status,

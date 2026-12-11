@@ -163,7 +163,7 @@ struct CliOptions {
     archive_retention_sub_agent: Option<String>,
     /// Raw `--max-frame-bytes` value, before it is resolved into a byte count.
     max_frame_bytes: Option<String>,
-    /// `--ssh-worker`: install and start a worker on this host, then tunnel to it.
+    /// `--ssh-worker`: deploy a worker to this host.
     ssh_worker: Option<String>,
     /// `--ssh-remove`: stop and uninstall the worker on this host.
     ssh_remove: Option<String>,
@@ -258,10 +258,10 @@ fn help_text() -> String {
          the --m4-demo client; it defaults to 4194304 (4 MiB) and rejects any frame above \
          it as payload_too_large naming the request, the received size, and the limit.",
         "Use --login github-copilot to authenticate GitHub Copilot.",
-        "Use --ssh-worker <host> to install loom-server on a machine you can reach over SSH, \
-         start it there bound to loopback, and print a local tunnel URL and its token. It uses \
+        "Use --ssh-worker <host> to deploy loom-server to a machine you can reach over SSH and \
+         publish it on your tailnet with Tailscale, printing its wss:// address and token. It uses \
          the system ssh without prompts, so load your key into ssh-agent and trust the host key \
-         first. Running it again upgrades the worker and keeps its token and state. \
+         first. \
          --ssh-remove <host> stops and uninstalls it, and --delete-data also deletes its state.",
         "Use --reset-state to wipe an incompatible state database instead of being prompted.",
         "Use --archive-retention <duration> (or LOOM_ARCHIVE_RETENTION) to delete archived \
@@ -472,8 +472,8 @@ fn ssh_target(
     Ok(target)
 }
 
-/// `--ssh-worker` installs and starts a worker on a host and holds a tunnel to
-/// it open; `--ssh-remove` stops and uninstalls it.
+/// `--ssh-worker` deploys a worker to a host and prints the address to connect
+/// to; `--ssh-remove` stops and uninstalls it.
 fn run_ssh_worker(options: &CliOptions) -> Result<(), LoomError> {
     if let Some(destination) = &options.ssh_remove {
         let target = ssh_target(options, destination)?;
@@ -490,7 +490,6 @@ fn run_ssh_worker(options: &CliOptions) -> Result<(), LoomError> {
     let worker = loom_local::ssh::provision_with_system_ssh(&target, &mut |step| {
         log::info!("{}: {}", target.display(), step.label());
     })?;
-    let mut tunnel = loom_local::ssh::open_tunnel(&target, None)?;
     println!(
         "Worker on {} runs loom-server {} {}.",
         target.display(),
@@ -501,17 +500,9 @@ fn run_ssh_worker(options: &CliOptions) -> Result<(), LoomError> {
             "as a detached process (it will not survive a reboot)"
         }
     );
-    println!("URL:   {}", tunnel.websocket_url());
+    println!("URL:   {}", worker.url);
     println!("Token: {}", worker.token);
-    println!("Tunnel open; press Ctrl-C to close it.");
-    while tunnel.is_alive() {
-        thread::sleep(Duration::from_secs(1));
-    }
-    Err(LoomError::new(
-        ErrorCode::ProviderUnavailable,
-        "the SSH tunnel closed",
-        true,
-    ))
+    Ok(())
 }
 
 fn run_login(provider: &str) -> Result<(), LoomError> {

@@ -153,66 +153,67 @@ curl -fsSL https://github.com/bearmuckle/loom/releases/latest/download/install.s
 - It enables lingering, so the worker starts at boot without a login. If the
   system does not allow that, the script says so and prints the `sudo` command.
 - The worker updates itself from stable releases.
-- It listens on `127.0.0.1:8765` only (`--port` changes the port). Connect from
-  the desktop app with `ssh://user@host`, which tunnels to it. A browser needs
-  `wss://`; see [network policy](#network-policy).
-- It is the same layout as [provisioning over SSH](#provisioning-a-worker-over-ssh),
-  so either can upgrade what the other installed.
+- It listens on `127.0.0.1:8765` only (`--port` changes the port). Add
+  `--tailscale` to publish it at a `wss://` address your other devices can reach;
+  the prerequisites are those of
+  [deploying over SSH](#deploying-a-worker-over-ssh).
+- It is the same layout as deploying over SSH, so either can upgrade what the
+  other installed.
 - It refuses to replace a worker the desktop app installed on that machine.
 - Run it again to upgrade. `--service --uninstall` removes the service and
   keeps the token and state.
 
-## Provisioning a worker over SSH
+## Deploying a worker over SSH
 
-Giving Loom SSH access to a machine is enough to turn it into a worker. In the
-desktop client, enter `ssh://user@host` (or `ssh://user@host:2222`) in
-Settings, Workers, and Connect. From a terminal:
+SSH is only how a worker gets onto a machine. Clients then reach it at a
+`wss://` address on your tailnet, through [Tailscale](https://tailscale.com),
+and SSH is not used again.
 
-The `loom` command is not part of the releases; run it from a source checkout
-(`cargo run -p loom-shell --bin loom -- …`).
+Once, on the worker machine and on each device that connects to it:
+
+1. [Install Tailscale](https://tailscale.com/download) and sign in to the same
+   tailnet. On the worker machine, use `sudo tailscale up --operator=$USER` so
+   your user can publish the worker without root.
+2. Enable HTTPS certificates for the tailnet in the
+   [admin console](https://console.tailscale.com/admin/dns). This publishes your
+   machine names in public certificate logs.
+
+Then enter `ssh://user@host` (or `ssh://user@host:2222`) in the desktop client,
+in Settings, Workers. From a source checkout:
 
 ```sh
-loom --ssh-worker user@host            # install, start, tunnel; prints URL and token
-loom --ssh-remove user@host            # stop and uninstall (keeps the token and state)
-loom --ssh-remove user@host --delete-data
+cargo run -p loom-shell --bin loom -- --ssh-worker user@host      # deploy; prints the address and token
+cargo run -p loom-shell --bin loom -- --ssh-remove user@host      # uninstall (keeps the token and state)
 ```
 
-`--ssh-identity <path>` and `--ssh-jump <host>` map to `ssh -i` and `ssh -J`.
+`--ssh-identity <path>` and `--ssh-jump <host>` map to `ssh -i` and `ssh -J`;
+`--delete-data` also deletes the token and state when removing.
 
-SSH is a deploy step, not a connection type. The native client provisions the
-host, starts the worker on the host's loopback, and reaches it through a local
-`ssh -L` tunnel; the `ssh://` address is never stored as a shared worker-node
-URL, because a browser client cannot open an SSH tunnel. A browser reaches a
-worker only over `ws://` (loopback) or `wss://` (network, with TLS); expose an
-SSH-deployed worker accordingly, or use the native client.
-
-What happens, using only the system `ssh` and no root on the host:
+What happens, using only the system `ssh`:
 
 1. `uname -sm` picks the release platform (Linux x86_64 or aarch64, or macOS).
-2. The client downloads the `loom-server` release that matches its own version,
-   checks it against `SHA256SUMS`, and uploads it over the connection to
-   `~/.loom/server/<tag>/`. The host needs no internet access.
-3. `~/.loom/token` (mode `0600`) is created when absent and read back; the
-   client keeps it in its credential store under the `ssh://` address.
-4. The worker starts bound to `127.0.0.1:8765` on the host, with its state in
+2. Tailscale is checked first, so a machine that cannot be published is left
+   unchanged.
+3. The client downloads the `loom-server` release that matches its own version,
+   checks it against `SHA256SUMS`, and uploads it to `~/.loom/server/<tag>/`.
+4. `~/.loom/token` (mode `0600`) is created when absent and read back; the
+   client keeps it in its credential store.
+5. The worker starts bound to `127.0.0.1:8765`, with its state in
    `~/.loom/state.db`. It is a systemd user unit (`loom-server.service`, with
    linger enabled so it survives logout and reboot) when the host has a user
-   systemd, and a detached process with a pidfile otherwise; a detached worker
-   does not survive a reboot.
-5. The client waits for `GET /health`, then forwards a local loopback port to
-   the worker with `ssh -N -L`. Nothing listens beyond loopback on either side,
-   so no TLS is needed.
+   systemd, and a detached process otherwise; a detached worker does not
+   survive a reboot.
+6. `tailscale serve` publishes it at `wss://<machine>.<tailnet>.ts.net/ws`. This
+   survives a reboot. Only devices on your tailnet can reach it; nothing is
+   exposed to the internet. A machine already serving something else on port
+   443 is left alone.
 
-Running it again is safe: a host that already runs this version is left alone,
-and a different version is replaced while the token and the state database are
-kept. The client reopens a dropped tunnel, and re-provisions first, on every
-reconnect.
+The client saves that address like any other worker. A browser uses the same
+one: `https://bearmuckle.github.io/loom/?remote=wss://<machine>.<tailnet>.ts.net/ws`.
 
-`ssh` runs in `BatchMode` and never prompts. An unknown host key or a key that
-needs a passphrase fails with a message that says what to do: run `ssh host`
-once to trust the host key, and load the key into `ssh-agent`. Set
-`LOOM_SSH_BINARY` to use another `ssh`. Setting `LOOM_NO_SYSTEMD` in the
-remote environment forces the detached-process mode.
+Running it again upgrades the worker and keeps the token and state. `ssh` runs
+in `BatchMode` and never prompts: run `ssh host` once to trust the host key, and
+load the key into `ssh-agent`. Set `LOOM_SSH_BINARY` to use another `ssh`.
 
 ## Shared sessions and GitHub sign-in
 

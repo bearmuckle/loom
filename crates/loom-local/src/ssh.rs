@@ -1,9 +1,12 @@
-//! Provisioning a worker on a remote machine over SSH.
+//! Deploying a worker to a remote machine over SSH.
 //!
-//! [`provision`] takes an [`SshTarget`] and leaves a running `loom-server` on
-//! it, using only the system `ssh` and the login the user already has:
+//! SSH is only how the worker gets there. [`provision`] takes an [`SshTarget`]
+//! and leaves a running `loom-server` on it that clients reach at a `wss://`
+//! address on the person's tailnet, using the system `ssh` and the login the
+//! user already has:
 //!
-//! 1. probe the remote OS and architecture (`uname -sm`);
+//! 1. probe the remote OS and architecture (`uname -sm`), and check that
+//!    Tailscale is signed in there before anything is changed;
 //! 2. install the `loom-server` release that matches this client under
 //!    `~/.loom/server/<tag>/`, downloaded and checked against `SHA256SUMS` on
 //!    the client and uploaded over the connection, so the host needs no
@@ -11,11 +14,12 @@
 //! 3. create `~/.loom/token` (mode `0600`) when absent and read it back;
 //! 4. start the worker bound to the remote loopback, as a systemd user unit
 //!    when the host has one and as a detached process otherwise;
-//! 5. wait for the worker's `GET /health`.
+//! 5. wait for the worker's `GET /health`;
+//! 6. publish it to the tailnet with `tailscale serve`, which terminates TLS
+//!    and keeps running across reboots.
 //!
-//! [`open_tunnel`] then forwards a local loopback port to the worker, so
-//! nothing listens beyond loopback on either side and no TLS is needed. The
-//! whole sequence is idempotent: a host already running this version is left
+//! The worker itself listens on the remote loopback only, so nothing is exposed
+//! to the internet. The whole sequence is idempotent: a host already running this version is left
 //! untouched, and a different version is replaced while the token and the state
 //! database are kept.
 //!
@@ -25,11 +29,8 @@
 use std::{
     env,
     io::Write,
-    net::{Ipv4Addr, SocketAddr, TcpStream},
     path::PathBuf,
-    process::{Child, Command, Stdio},
-    thread,
-    time::{Duration, Instant},
+    process::{Command, Stdio},
 };
 
 use loom_core::{ErrorCode, LoomError, Result};
@@ -44,8 +45,6 @@ pub const SSH_BINARY_ENV: &str = "LOOM_SSH_BINARY";
 pub const DEFAULT_REMOTE_PORT: u16 = 8765;
 /// How long a connection attempt may take before `ssh` gives up.
 const CONNECT_TIMEOUT_SECS: u32 = 15;
-/// How long the tunnel may take to start accepting connections.
-const TUNNEL_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// A machine reachable over SSH.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -268,22 +267,26 @@ fn run_checked(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProvisionStep {
     Probe,
+    Tailscale,
     Download,
     Upload,
     Token,
     Start,
     Health,
+    Expose,
 }
 
 impl ProvisionStep {
     pub fn label(self) -> &'static str {
         match self {
             Self::Probe => "Checking the remote host",
+            Self::Tailscale => "Checking Tailscale",
             Self::Download => "Fetching loom-server",
             Self::Upload => "Installing loom-server",
             Self::Token => "Preparing the access token",
             Self::Start => "Starting the worker",
             Self::Health => "Waiting for the worker",
+            Self::Expose => "Publishing it to your tailnet",
         }
     }
 }
@@ -295,6 +298,8 @@ pub struct ProvisionedWorker {
     /// The `loom-server` release now installed and running.
     pub tag: String,
     pub token: String,
+    /// The `wss://` address clients connect to, on the tailnet.
+    pub url: String,
     /// `true` when the worker runs under systemd and so survives a reboot.
     pub supervised: bool,
 }
@@ -437,6 +442,10 @@ pub fn provision(
     let uname = run_checked(runner, target, "Probing the host", "uname -sm", &[])?;
     let platform = parse_uname(&uname)?;
 
+    progress(ProvisionStep::Tailscale);
+    let name = tailnet_name(runner, target)?;
+    refuse_a_taken_https_port(runner, target)?;
+
     progress(ProvisionStep::Download);
     let resolver = ServerResolver {
         explicit: None,
@@ -496,12 +505,127 @@ pub fn provision(
         &[],
     )?;
 
+    progress(ProvisionStep::Expose);
+    expose(runner, target)?;
+
     Ok(ProvisionedWorker {
         target: target.clone(),
         tag,
         token,
+        url: format!("wss://{name}/ws"),
         supervised: started.trim() == "systemd",
     })
+}
+
+const TAILSCALE_STATUS_SCRIPT: &str = "command -v tailscale >/dev/null 2>&1 || { echo missing; exit 0; }\n\
+     tailscale status --json\n";
+
+/// This host's name on the tailnet, such as `box.tail1234.ts.net`.
+fn tailnet_name(runner: &dyn SshRunner, target: &SshTarget) -> Result<String> {
+    let host = &target.destination;
+    let sign_in =
+        format!("sign it in on {host} with `sudo tailscale up --operator=$USER`, then try again");
+    let output = runner.run(target, TAILSCALE_STATUS_SCRIPT, &[])?;
+    if !output.success {
+        return Err(unavailable(format!(
+            "Tailscale is not running on {host}: {}. Start it and {sign_in}",
+            output.stderr.trim()
+        )));
+    }
+    if output.stdout.trim() == "missing" {
+        return Err(unavailable(format!(
+            "Tailscale is not installed on {host}. Install it \
+             (https://tailscale.com/download) and {sign_in}"
+        )));
+    }
+    let status: serde_json::Value = serde_json::from_str(&output.stdout)
+        .map_err(|error| internal(format!("could not read Tailscale's status: {error}")))?;
+    let name = status["Self"]["DNSName"]
+        .as_str()
+        .unwrap_or_default()
+        .trim_end_matches('.');
+    let valid = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c));
+    if status["BackendState"].as_str() != Some("Running") || !valid {
+        return Err(unavailable(format!(
+            "Tailscale is not signed in on {host}; {sign_in}"
+        )));
+    }
+    Ok(name.to_owned())
+}
+
+/// Refuses to take over HTTPS port 443 when the host already serves something
+/// else there.
+fn refuse_a_taken_https_port(runner: &dyn SshRunner, target: &SshTarget) -> Result<()> {
+    let output = runner.run(target, "tailscale serve status --json", &[])?;
+    // No configuration prints as nothing or `{}`.
+    let Ok(config) = serde_json::from_str::<serde_json::Value>(&output.stdout) else {
+        return Ok(());
+    };
+    if https_port_is_free_for(&config, target.remote_port) {
+        return Ok(());
+    }
+    Err(unavailable(format!(
+        "{} already serves something else on its tailnet address (port 443); \
+         see `tailscale serve status` there",
+        target.destination
+    )))
+}
+
+fn https_port_is_free_for(config: &serde_json::Value, port: u16) -> bool {
+    let ours = format!("http://127.0.0.1:{port}");
+    let web = config["Web"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(address, _)| address.ends_with(":443"))
+        .map(|(_, server)| server)
+        .collect::<Vec<_>>();
+    if web.is_empty() {
+        // A raw TCP forward holds the port without a web entry.
+        return config["TCP"]["443"].is_null();
+    }
+    web.iter()
+        .all(|server| server["Handlers"]["/"]["Proxy"].as_str() == Some(ours.as_str()))
+}
+
+/// `tailscale serve` waits for a person when the tailnet has HTTPS switched
+/// off, so it is given a limit and its output is shown.
+fn expose_script(port: u16) -> String {
+    format!(
+        "limit=''\n\
+         command -v timeout >/dev/null 2>&1 && limit='timeout 30'\n\
+         $limit tailscale serve --bg {port} </dev/null 2>&1\n"
+    )
+}
+
+fn expose(runner: &dyn SshRunner, target: &SshTarget) -> Result<()> {
+    let output = runner.run(target, &expose_script(target.remote_port), &[])?;
+    if output.success {
+        return Ok(());
+    }
+    let said = format!("{}{}", output.stdout, output.stderr);
+    let said = said.trim();
+    let host = &target.destination;
+    let hint = if said.contains("login.tailscale.com") {
+        "HTTPS is switched off for your tailnet. Open the link below to enable it, then try again"
+            .to_owned()
+    } else if said.to_ascii_lowercase().contains("denied") || said.contains("operator") {
+        format!(
+            "allow this user to configure it: run `sudo tailscale set --operator=$USER` on {host}"
+        )
+    } else {
+        "`tailscale serve` failed".to_owned()
+    };
+    Err(unavailable(format!(
+        "The worker runs on {host} but could not be published: {hint}. {said}"
+    )))
+}
+
+fn unavailable(message: String) -> LoomError {
+    LoomError::new(ErrorCode::ProviderUnavailable, message, false)
 }
 
 /// [`provision`] against the real GitHub releases and the system `ssh`.
@@ -519,8 +643,21 @@ fn internal(message: impl Into<String>) -> LoomError {
 /// Stops the worker on `target` and removes its install. `delete_data` also
 /// removes the token and the state database.
 pub fn remove(runner: &dyn SshRunner, target: &SshTarget, delete_data: bool) -> Result<()> {
-    let script = remove_script(delete_data);
+    let script = format!(
+        "{}{}",
+        unexpose_script(target.remote_port),
+        remove_script(delete_data)
+    );
     run_checked(runner, target, "Removing the worker", &script, &[]).map(|_| ())
+}
+
+/// Stops publishing the worker, only when port 443 points at it.
+fn unexpose_script(port: u16) -> String {
+    format!(
+        "if tailscale serve status --json 2>/dev/null | grep -q '127.0.0.1:{port}\"'; then\n\
+           tailscale serve --https=443 off >/dev/null 2>&1 || true\n\
+         fi\n"
+    )
 }
 
 /// The removal script. It only disables the user unit when that unit is the one
@@ -547,100 +684,6 @@ fn remove_script(delete_data: bool) -> String {
          if [ -f \"$home/server.pid\" ]; then kill \"$(cat \"$home/server.pid\")\" 2>/dev/null || true; fi\n\
          {delete}\n"
     )
-}
-
-/// A local port forwarded to the remote worker. Dropping it closes the tunnel.
-pub struct SshTunnel {
-    child: Child,
-    local_port: u16,
-}
-
-impl SshTunnel {
-    /// The WebSocket endpoint of the forwarded worker.
-    pub fn websocket_url(&self) -> String {
-        format!("ws://127.0.0.1:{}/ws", self.local_port)
-    }
-
-    pub fn local_port(&self) -> u16 {
-        self.local_port
-    }
-
-    /// Whether the `ssh` process is still running.
-    pub fn is_alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
-    }
-}
-
-impl Drop for SshTunnel {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-/// Forwards a local loopback port (`local_port`, or a free one) to the worker
-/// on `target`.
-pub fn open_tunnel(target: &SshTarget, local_port: Option<u16>) -> Result<SshTunnel> {
-    let local_port = match local_port {
-        Some(port) => port,
-        None => crate::worker::free_loopback_port()?,
-    };
-    let mut child = Command::new(ssh_binary())
-        .args(target.base_args())
-        .arg("-N")
-        .arg("-o")
-        .arg("ExitOnForwardFailure=yes")
-        .arg("-L")
-        .arg(format!(
-            "127.0.0.1:{local_port}:127.0.0.1:{}",
-            target.remote_port
-        ))
-        .arg("--")
-        .arg(&target.destination)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(spawn_error)?;
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, local_port));
-    let deadline = Instant::now() + TUNNEL_TIMEOUT;
-    loop {
-        if let Ok(Some(status)) = child.try_wait() {
-            let mut stderr = String::new();
-            if let Some(mut pipe) = child.stderr.take() {
-                let _ = std::io::Read::read_to_string(&mut pipe, &mut stderr);
-            }
-            return Err(failure(
-                "Opening the SSH tunnel",
-                target,
-                &SshOutput {
-                    success: false,
-                    stdout: String::new(),
-                    stderr: if stderr.trim().is_empty() {
-                        format!("ssh exited with {status}")
-                    } else {
-                        stderr
-                    },
-                },
-            ));
-        }
-        if TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok() {
-            return Ok(SshTunnel { child, local_port });
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(LoomError::new(
-                ErrorCode::DeadlineExceeded,
-                format!(
-                    "the SSH tunnel to {} did not open in time",
-                    target.destination
-                ),
-                true,
-            ));
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
 }
 
 #[cfg(test)]

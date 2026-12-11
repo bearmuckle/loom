@@ -14,9 +14,10 @@
 //! The [`crate::local`] installer and the SSH provisioner both build on the
 //! release lookup and verified download here; neither embeds a backend.
 
+#[cfg(test)]
+use std::net::{Ipv4Addr, TcpListener};
 use std::{
     env, fs, io,
-    net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
 };
 
@@ -270,6 +271,7 @@ impl<'a> ServerResolver<'a> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn free_loopback_port() -> Result<u16> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .map_err(|error| internal(format!("could not reserve a loopback port: {error}")))?;

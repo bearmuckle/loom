@@ -41,7 +41,7 @@ cargo run -p loom-ui -- --project /path/to/project
 The first launch shows a worker setup screen. "Install a worker on this
 machine" downloads the latest `loom-server` release and runs it as a user
 service that also starts at boot; the same screen connects to an existing
-worker by URL or `ssh://user@host`. Later launches reconnect to the worker you
+worker by URL, or deploys one to `ssh://user@host`. Later launches reconnect to the worker you
 chose, and `--remote URL` overrides it. An installed worker updates itself from
 a newer stable release when no agent run is active; `--no-auto-update` disables
 that.
@@ -59,10 +59,13 @@ On a Linux machine with systemd, one command installs a worker that starts at
 boot and updates itself, then prints how to connect to it:
 
 ```sh
-curl -fsSL https://github.com/bearmuckle/loom/releases/latest/download/install.sh | sh -s -- --service
+curl -fsSL https://github.com/bearmuckle/loom/releases/latest/download/install.sh | sh -s -- --service --tailscale
 ```
 
-See [deployment](docs/deployment.md#a-worker-as-a-service) for details.
+`--tailscale` gives it a `wss://` address your other devices can reach. From the
+desktop client, entering `ssh://user@host` does the same remotely. See
+[deployment](docs/deployment.md#deploying-a-worker-over-ssh) for the Tailscale
+prerequisites.
 
 ## Install from a release
 

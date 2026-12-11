@@ -694,37 +694,8 @@ impl LoomView {
         }
     }
 
-    /// Lists the SSH workers this client remembers, which the shared workspace
-    /// config does not carry.
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn restore_ssh_workers(&mut self) {
-        for url in crate::ssh_worker::remembered() {
-            let startup = self
-                .startup
-                .as_ref()
-                .is_some_and(|startup| startup.url == url);
-            if startup
-                || self
-                    .worker_nodes
-                    .iter()
-                    .any(|node| node.url.as_deref() == Some(url.as_str()))
-            {
-                continue;
-            }
-            let id = self.next_worker_node_id;
-            self.next_worker_node_id = self.next_worker_node_id.saturating_add(1);
-            self.worker_nodes.push(connection_placeholder(
-                id,
-                url,
-                WorkerConnectionState::Disconnected,
-                None,
-            ));
-        }
-    }
-
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn reconnect_configured_worker_nodes(&mut self, cx: &mut Context<Self>) {
-        self.restore_ssh_workers();
         let candidates = self
             .worker_nodes
             .iter()
@@ -733,7 +704,12 @@ impl LoomView {
                     && node.connection.is_none()
                     && node.connection_state != WorkerConnectionState::Connecting
             })
-            .filter_map(|node| Some((node.id, node.url.clone()?)))
+            .filter_map(|node| {
+                let url = node.url.as_ref()?;
+                // An ssh:// address is a host to deploy to, not a worker to
+                // connect to.
+                (!is_ssh_worker_url(url)).then(|| (node.id, url.clone()))
+            })
             .collect::<Vec<_>>();
         if candidates.is_empty() {
             return;

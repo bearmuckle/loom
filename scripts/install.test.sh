@@ -189,6 +189,46 @@ FAKE
     expect "a refused port installs nothing" test ! -e "$h3/.loom"
     refuse "refuses --service with --client" service "$h3" --client
     refuse "refuses a port that is not a number" service "$h3" --port abc
+
+    # --tailscale publishes the worker and prints its wss:// address.
+    rm -f "$work/running"
+    cat > "$fake/tailscale" <<FAKE
+#!/bin/sh
+echo "\$*" >> "$work/tailscale.log"
+case "\$*" in
+    "status --json")
+        printf '{\n  "BackendState": "%s",\n  "Self": {\n    "DNSName": "box.tail1234.ts.net.",\n  },\n  "Peer": {"x": {\n    "DNSName": "other.tail1234.ts.net.",\n  }}\n}\n' "\${FAKE_STATE:-Running}" ;;
+    "serve status --json") echo "\${FAKE_SERVE:-{}}" ;;
+    "serve --bg "*) [ -z "\${FAKE_DENY:-}" ] || { echo "Access denied"; exit 1; } ;;
+esac
+FAKE
+    chmod +x "$fake/tailscale"
+    h4="$work/h4"
+    mkdir -p "$h4"
+    output="$(service "$h4" --tailscale 2>&1)"
+    expect "--tailscale publishes the worker" grep -q "^serve --bg 8765$" "$work/tailscale.log"
+    expect "--tailscale prints this machine's wss address" \
+        sh -c 'case "$1" in *"address: wss://box.tail1234.ts.net/ws"*) ;; *) exit 1 ;; esac' _ "$output"
+    FAKE_SERVE='{"Web":{"box:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8765"}}}}}' \
+        service "$h4" --uninstall >/dev/null 2>&1
+    expect "--uninstall stops publishing it" grep -q "^serve --https=443 off$" "$work/tailscale.log"
+
+    h5="$work/h5"
+    mkdir -p "$h5"
+    rm -f "$work/running"
+    export FAKE_STATE=NeedsLogin
+    refuse "refuses a Tailscale that is not signed in" service "$h5" --tailscale
+    unset FAKE_STATE
+    export FAKE_SERVE='{"Web":{"box:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3000"}}}}}'
+    refuse "refuses to take over a used tailnet address" service "$h5" --tailscale
+    unset FAKE_SERVE
+    expect "a refused publish installs nothing" test ! -e "$h5/.loom"
+    export FAKE_DENY=1
+    output="$(service "$h5" --tailscale 2>&1 || true)"
+    unset FAKE_DENY
+    expect "a denied publish says how to allow it" \
+        sh -c 'case "$1" in *"tailscale set --operator"*) ;; *) exit 1 ;; esac' _ "$output"
+    refuse "refuses --tailscale without --service" run "$work/p8" --tailscale
     ;;
 esac
 

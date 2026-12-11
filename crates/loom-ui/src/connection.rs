@@ -554,12 +554,6 @@ pub(crate) fn connect_remote(
     options: &loom_local::RemoteConnectionOptions,
     identity_key: &str,
 ) -> Result<ClientConnection, LoomError> {
-    // An SSH worker is reached through a tunnel with the token its host
-    // issued, whatever token the caller passed.
-    if crate::ssh_worker::is_ssh_url(url) {
-        let (tunnel_url, token) = crate::ssh_worker::open(url)?;
-        return connect_remote_direct(&tunnel_url, &token, options, identity_key);
-    }
     connect_remote_direct(url, operator_token, options, identity_key)
 }
 

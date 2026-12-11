@@ -65,10 +65,6 @@ impl LoomView {
     ) {
         let node_id = status.node_id.clone();
         let backend = BackendWorker::spawn(connection.clone());
-        #[cfg(not(target_family = "wasm"))]
-        if is_ssh_worker_url(&url) {
-            crate::ssh_worker::remember(&url);
-        }
         if let Some(previous_node_id) = self
             .worker_nodes
             .iter()
@@ -127,6 +123,21 @@ impl LoomView {
         self.schedule_worker_node_poll(cx);
         self.persist_and_distribute_workspace_config(None, cx);
         self.reload_sessions(cx);
+    }
+
+    /// Gives the row that is connecting the address it turned out to have,
+    /// which differs from what was typed after a deployment over SSH. A row
+    /// that already has that address is the same worker, so the new one goes.
+    pub(crate) fn rename_pending_worker_node(&mut self, id: u64, url: &str) {
+        let known = self
+            .worker_nodes
+            .iter()
+            .any(|node| node.id != id && !node.is_local && node.url.as_deref() == Some(url));
+        if known {
+            self.worker_nodes.retain(|node| node.id != id);
+        } else if let Some(node) = self.worker_nodes.iter_mut().find(|node| node.id == id) {
+            node.url = Some(url.to_owned());
+        }
     }
 
     pub(crate) fn begin_worker_node_connection(&mut self, url: &str) -> Result<u64, String> {
@@ -255,11 +266,6 @@ impl LoomView {
             self.remembered_identities.remove(&node.status.node_id);
         }
         if let Some(url) = &node.url {
-            #[cfg(not(target_family = "wasm"))]
-            {
-                crate::ssh_worker::forget(url);
-                crate::ssh_worker::close(url);
-            }
             #[cfg(target_family = "wasm")]
             crate::browser::BrowserOptions::forget_connection_for(url);
             let count = self.workspace_config.worker_nodes.len();
