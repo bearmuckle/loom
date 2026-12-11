@@ -970,7 +970,8 @@ impl LoomView {
         if let Some(directory) = directory {
             candidate.1 = Some(directory);
         }
-        if let Some(label) = candidate.0.clone().or_else(|| candidate.1.clone()) {
+        if let Some(source) = candidate.0.as_deref().or(candidate.1.as_deref()) {
+            let label = source_context_label(source);
             self.session_sources.insert(session_id, label);
         }
     }

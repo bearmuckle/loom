@@ -451,7 +451,8 @@ fn source_discovery_is_single_flight_and_drains_all_rows(cx: &mut TestAppContext
                     .enumerate()
                     .map(|(index, session_id)| loom_core::SessionSource {
                         session_id: *session_id,
-                        source: (index != 9).then(|| format!("source-{index}")),
+                        source: (index != 9)
+                            .then(|| format!("https://github.com/owner/source-{index}.git")),
                     })
                     .collect(),
             }),
@@ -472,7 +473,8 @@ fn source_discovery_is_single_flight_and_drains_all_rows(cx: &mut TestAppContext
         assert_eq!(view.session_source_lookups.len(), 10);
         assert_eq!(view.session_sources.len(), 10);
         for (index, id) in ids[..9].iter().enumerate() {
-            assert_eq!(view.session_sources[id], format!("source-{index}"));
+            // Shortened like every other way a row learns its source.
+            assert_eq!(view.session_sources[id], format!("owner/source-{index}"));
         }
         assert!(!view.session_sources.contains_key(&ids[9]));
         assert_eq!(view.session_sources[&ids[10]], "cached");
