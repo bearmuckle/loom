@@ -219,7 +219,14 @@ impl LoomView {
                     return;
                 }
                 match reached {
-                    Ok(()) => view.rebuild_from_startup(startup),
+                    Ok(()) => {
+                        view.rebuild_from_startup(startup);
+                        // The rebuilt view lists its other workers as
+                        // disconnected until they are connected again.
+                        if view.reconnecting.is_none() {
+                            view.reconnect_configured_worker_nodes(cx);
+                        }
+                    }
                     Err(error) => view.record_reconnect_failure(error),
                 }
                 view.schedule_connectivity_retry(cx);

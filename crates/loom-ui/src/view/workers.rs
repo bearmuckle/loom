@@ -65,6 +65,10 @@ impl LoomView {
     ) {
         let node_id = status.node_id.clone();
         let backend = BackendWorker::spawn(connection.clone());
+        #[cfg(not(target_family = "wasm"))]
+        if is_ssh_worker_url(&url) {
+            crate::ssh_worker::remember(&url);
+        }
         if let Some(previous_node_id) = self
             .worker_nodes
             .iter()
@@ -252,7 +256,10 @@ impl LoomView {
         }
         if let Some(url) = &node.url {
             #[cfg(not(target_family = "wasm"))]
-            crate::ssh_worker::close(url);
+            {
+                crate::ssh_worker::forget(url);
+                crate::ssh_worker::close(url);
+            }
             #[cfg(target_family = "wasm")]
             crate::browser::BrowserOptions::forget_connection_for(url);
             let count = self.workspace_config.worker_nodes.len();

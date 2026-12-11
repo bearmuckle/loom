@@ -1285,3 +1285,76 @@ fn only_non_loopback_startup_endpoints_count_as_remote() {
         assert!(endpoint_is_remote(remote), "{remote}");
     }
 }
+
+#[cfg(not(target_family = "wasm"))]
+mod ssh_persistence {
+    use gpui_kit::{TestAppContext, prelude::*};
+
+    use crate::connection::ClientConnection;
+    use crate::view::{LoomView, WorkerConnectionState};
+
+    /// An SSH worker is not part of the shared workspace config, so the client has
+    /// to remember it for the next start itself.
+    #[gpui_kit::test]
+    fn an_ssh_worker_is_remembered_across_a_restart_until_removed(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let backend = crate::local_backend::OwnedBackend::new();
+        let connection = ClientConnection::InProcess(Box::new(backend.connect()));
+        crate::connection::negotiate(&connection).unwrap();
+        let status = crate::connection::worker_node_status(&connection, None).unwrap();
+        let url = "ssh://dev@box";
+
+        let first = cx.new(|cx| LoomView::new_for_test(cx.focus_handle()));
+        first.update(cx, |view, cx| {
+            view.add_worker_node(connection.clone(), status, url.to_owned(), None, cx);
+            assert!(
+                view.workspace_config.worker_nodes.is_empty(),
+                "browser clients are never handed an SSH address"
+            );
+        });
+        assert_eq!(crate::ssh_worker::remembered(), [url]);
+
+        // The next start lists it again, once, ready to be connected.
+        let restarted = cx.new(|cx| LoomView::new_for_test(cx.focus_handle()));
+        let id = restarted.update(cx, |view, _| {
+            view.restore_ssh_workers();
+            view.restore_ssh_workers();
+            let restored = view
+                .worker_nodes
+                .iter()
+                .filter(|node| node.url.as_deref() == Some(url))
+                .collect::<Vec<_>>();
+            assert_eq!(restored.len(), 1);
+            assert_eq!(
+                restored[0].connection_state,
+                WorkerConnectionState::Disconnected
+            );
+            restored[0].id
+        });
+
+        restarted.update(cx, |view, cx| view.remove_worker_node(id, cx));
+        assert!(crate::ssh_worker::remembered().is_empty());
+    }
+
+    /// Startup actually tries a remembered SSH worker, where it used to skip it.
+    #[gpui_kit::test]
+    fn startup_reconnects_a_remembered_ssh_worker(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        // Refused while parsing, so no `ssh` process is ever started.
+        let url = "ssh://-oProxyCommand=x";
+        crate::ssh_worker::remember(url);
+        let view = cx.new(|cx| LoomView::new_for_test(cx.focus_handle()));
+        view.update(cx, |view, cx| view.reconnect_configured_worker_nodes(cx));
+        cx.run_until_parked();
+
+        view.read_with(cx, |view, _| {
+            let node = view
+                .worker_nodes
+                .iter()
+                .find(|node| node.url.as_deref() == Some(url))
+                .expect("the remembered worker is listed");
+            assert_eq!(node.connection_state, WorkerConnectionState::Failed);
+        });
+        crate::ssh_worker::forget(url);
+    }
+}
