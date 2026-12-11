@@ -164,39 +164,29 @@ impl Render for TimelineView {
                 .size_full()
                 .p_6()
                 .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .id("timeline-opening")
-                                .test_support()
-                                .role(Role::Status)
-                                .aria_label("Opening the conversation")
-                                .w_full()
-                                .max_w(TIMELINE_CONTENT_MAX_WIDTH)
-                                .p_5()
-                                .rounded_lg()
-                                .bg(rgb(0x171c25))
-                                .border_1()
-                                .border_color(rgb(0x293244))
-                                .text_size(gpui_kit::rems(13. / BASE_FONT_SIZE))
-                                .text_color(rgb(0xb7c0d0))
-                                .child(
-                                    div()
-                                        .text_size(gpui_kit::rems(15. / BASE_FONT_SIZE))
-                                        .text_color(rgb(0xf3f4f6))
-                                        .child("Opening the conversation"),
-                                )
-                                .child(
-                                    div()
-                                        .mt_1()
-                                        .text_size(gpui_kit::rems(13. / BASE_FONT_SIZE))
-                                        .text_color(rgb(0x8f98a6))
-                                        .child("Reading the transcript. Loom shows it once the whole conversation is loaded."),
-                                ),
-                        ),
+                    div().w_full().flex().justify_center().child(
+                        div()
+                            .id("timeline-opening")
+                            .test_support()
+                            .role(Role::Status)
+                            .aria_label("Opening the conversation")
+                            .w_full()
+                            .max_w(TIMELINE_CONTENT_MAX_WIDTH)
+                            .p_5()
+                            .rounded_lg()
+                            .bg(rgb(0x171c25))
+                            .border_1()
+                            .border_color(rgb(0x293244))
+                            .text_size(gpui_kit::rems(13. / BASE_FONT_SIZE))
+                            .text_color(rgb(0xb7c0d0))
+                            .child(
+                                div()
+                                    .text_size(gpui_kit::rems(15. / BASE_FONT_SIZE))
+                                    .text_color(rgb(0xf3f4f6))
+                                    .child("Opening the conversation"),
+                            )
+                            .child(self.parent.read(cx).render_opening_progress()),
+                    ),
                 )
                 .into_any_element()
         } else {

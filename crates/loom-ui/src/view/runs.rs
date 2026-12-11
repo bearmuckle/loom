@@ -590,6 +590,7 @@ impl LoomView {
             run_id,
         );
         self.transcript_loading = true;
+        self.opening_reached(session_id, opening::OpeningStage::Transcript, cx);
         cx.notify();
         cx.spawn(async move |view, cx| {
             let mut before_ordinal = before_ordinal;

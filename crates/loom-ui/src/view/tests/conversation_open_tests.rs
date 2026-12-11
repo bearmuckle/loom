@@ -332,3 +332,75 @@ fn a_poll_driven_resync_does_not_set_the_hold(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// The placeholder says which step the open is on and what has arrived, and
+/// only moves forward, for the session on screen.
+#[gpui_kit::test]
+fn the_placeholder_reports_the_step_the_open_is_on(cx: &mut TestAppContext) {
+    use crate::view::opening::OpeningStage;
+
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        view.sessions = vec![view.active_session.clone()];
+        view.conversation_opening = true;
+        view.start_opening(cx);
+        view
+    });
+    cx.update_window(handle.into(), |view, window, cx| {
+        let view = view.downcast::<LoomView>().unwrap();
+        let session_id = view.read(cx).active_session.id;
+        let steps = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+            window.render_frame(cx);
+            (0usize..3)
+                .map(|index| {
+                    window
+                        .find(("opening-step", index))
+                        .label()
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            steps(window, cx),
+            [
+                "Reading the session: in progress",
+                "Catching up on recent activity: waiting",
+                "Loading the transcript: waiting",
+            ]
+        );
+
+        view.update(cx, |view, cx| {
+            view.opening_reached(session_id, OpeningStage::Events, cx);
+            view.opening_read_events_page(session_id, cx);
+        });
+        assert_eq!(
+            steps(window, cx)[..2],
+            [
+                "Reading the session: done",
+                "Catching up on recent activity: in progress, page 2",
+            ]
+        );
+
+        view.update(cx, |view, cx| {
+            view.opening_reached(session_id, OpeningStage::Transcript, cx);
+            // A late answer for an earlier step, or for another session,
+            // changes nothing.
+            view.opening_reached(session_id, OpeningStage::Events, cx);
+            view.opening_read_events_page(AgentSessionId::new(), cx);
+        });
+        assert_eq!(steps(window, cx)[2], "Loading the transcript: in progress");
+        assert!(
+            window.try_find("opening-note").is_none(),
+            "a quick open says nothing about time"
+        );
+
+        // An open that has been going for a while says so.
+        view.update(cx, |view, _| view.opening.started_at_ms -= 15_000);
+        window.render_frame(cx);
+        let note = window.find("opening-note");
+        assert!(note.label().unwrap().contains("longer than usual"));
+    })
+    .unwrap();
+}

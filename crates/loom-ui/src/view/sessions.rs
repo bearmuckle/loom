@@ -1,3 +1,4 @@
+use super::opening::OpeningStage;
 use super::*;
 
 impl LoomView {
@@ -644,6 +645,9 @@ impl LoomView {
                 return;
             }
         };
+        if self.conversation_opening {
+            self.start_opening(cx);
+        }
         let mut event_stream_epoch = self.event_stream_epoch.clone();
         let activity_detail = self.output_detail.activity_detail(self.show_reasoning);
         let snapshot_request = backend.submit(RequestEnvelope::new(ClientRequest::Session(
@@ -686,6 +690,10 @@ impl LoomView {
                     SessionResponse::AgentSessionSnapshot(Box::new(initial.projection)),
                 ));
             }
+            view.update(cx, |view, cx| {
+                view.opening_reached(session_id, OpeningStage::Events, cx);
+            })
+            .ok();
             let events_request = backend.submit(session_events_request(
                 session_id,
                 request_cursor,
@@ -743,6 +751,8 @@ impl LoomView {
             // page names until the batch reaches the latest journaled event, and
             // hand one complete batch to the rebuild below.
             while let Some((next, page_epoch)) = events_page_continuation(&events, request_cursor) {
+                view.update(cx, |view, cx| view.opening_read_events_page(session_id, cx))
+                    .ok();
                 request_cursor = Some(next);
                 event_stream_epoch = page_epoch.or(event_stream_epoch);
                 let page_request = backend.submit(session_events_request(

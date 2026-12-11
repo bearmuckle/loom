@@ -730,6 +730,8 @@ pub(crate) struct LoomView {
     /// it; the poll-driven resync rebuilds a conversation that is already on
     /// screen and must never blank it.
     conversation_opening: bool,
+    /// How far that open has got.
+    opening: opening::Opening,
     transcript_generation: u64,
     /// Older transcript pages already fetched, kept across session switches.
     transcript_cache: TranscriptPageCache,
@@ -2324,6 +2326,7 @@ impl LoomView {
             transcript_has_older: false,
             transcript_loading: false,
             conversation_opening: false,
+            opening: Default::default(),
             transcript_generation: 0,
             transcript_cache: TranscriptPageCache::default(),
             transcript_prepend_count: 0,
@@ -2536,6 +2539,7 @@ mod lifecycle;
 mod mark;
 mod notifications;
 mod offline;
+pub(crate) mod opening;
 mod project;
 mod providers;
 mod render;
