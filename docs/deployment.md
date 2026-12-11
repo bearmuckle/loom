@@ -138,11 +138,38 @@ and `--uninstall`; `LOOM_VERSION` and `LOOM_PREFIX` stand in for the first two.
 
 `sh scripts/install.test.sh` runs the script against local fake release assets.
 
+## A worker as a service
+
+On Linux with systemd, `--service` turns the machine into a worker:
+
+```sh
+curl -fsSL https://github.com/bearmuckle/loom/releases/latest/download/install.sh | sh -s -- --service
+```
+
+- Run it as the user agent commands should run as. It needs no root.
+- It installs `~/.loom/server/<tag>/loom-server`, creates `~/.loom/token` when
+  absent, keeps state in `~/.loom/state.db`, and starts the systemd user unit
+  `loom-server.service`.
+- It enables lingering, so the worker starts at boot without a login. If the
+  system does not allow that, the script says so and prints the `sudo` command.
+- The worker updates itself from stable releases.
+- It listens on `127.0.0.1:8765` only (`--port` changes the port). Connect from
+  the desktop app with `ssh://user@host`, which tunnels to it. A browser needs
+  `wss://`; see [network policy](#network-policy).
+- It is the same layout as [provisioning over SSH](#provisioning-a-worker-over-ssh),
+  so either can upgrade what the other installed.
+- It refuses to replace a worker the desktop app installed on that machine.
+- Run it again to upgrade. `--service --uninstall` removes the service and
+  keeps the token and state.
+
 ## Provisioning a worker over SSH
 
 Giving Loom SSH access to a machine is enough to turn it into a worker. In the
 desktop client, enter `ssh://user@host` (or `ssh://user@host:2222`) in
 Settings, Workers, and Connect. From a terminal:
+
+The `loom` command is not part of the releases; run it from a source checkout
+(`cargo run -p loom-shell --bin loom -- …`).
 
 ```sh
 loom --ssh-worker user@host            # install, start, tunnel; prints URL and token

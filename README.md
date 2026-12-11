@@ -53,6 +53,17 @@ For browser development, run `./scripts/dev-wasm.sh`. It needs Trunk and the
 a development bearer token in the browser URL, so keep it local. Pushes to
 `main` publish the browser client to https://bearmuckle.github.io/loom/.
 
+## Run a worker on a server
+
+On a Linux machine with systemd, one command installs a worker that starts at
+boot and updates itself, then prints how to connect to it:
+
+```sh
+curl -fsSL https://github.com/bearmuckle/loom/releases/latest/download/install.sh | sh -s -- --service
+```
+
+See [deployment](docs/deployment.md#a-worker-as-a-service) for details.
+
 ## Install from a release
 
 On Linux or macOS, one command installs the latest `loom-server` into

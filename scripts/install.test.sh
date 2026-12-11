@@ -107,6 +107,91 @@ if [ "$(id -u)" != 0 ]; then
     chmod 755 "$ro/bin"
 fi
 
+# --service runs the worker as a user service. systemctl, loginctl and the
+# health check are faked, so the test never touches this machine's services.
+case "$platform" in
+linux-*)
+    fake="$work/service-bin"
+    mkdir -p "$fake"
+    real_curl="$(command -v curl)"
+    cat > "$fake/systemctl" <<FAKE
+#!/bin/sh
+echo "\$*" >> "$work/systemctl.log"
+case "\$*" in
+    *restart*) : > "$work/running" ;;
+    *disable*) rm -f "$work/running" ;;
+esac
+FAKE
+    cat > "$fake/loginctl" <<FAKE
+#!/bin/sh
+echo "\$*" >> "$work/loginctl.log"
+case "\$*" in
+    show-user*) echo "Linger=\${FAKE_LINGER:-yes}" ;;
+esac
+FAKE
+    cat > "$fake/curl" <<FAKE
+#!/bin/sh
+case "\$*" in
+    */health*) test -e "$work/running" ;;
+    *) exec "$real_curl" "\$@" ;;
+esac
+FAKE
+    chmod +x "$fake/systemctl" "$fake/loginctl" "$fake/curl"
+    service() { # home, args...
+        home="$1"
+        shift
+        HOME="$home" PATH="$fake:$PATH" LOOM_INSTALL_HEALTH_TRIES=2 \
+            LOOM_INSTALL_BASE_URL="file://$assets" \
+            sh "$installer" --service --version "$tag" "$@"
+    }
+
+    h1="$work/h1"
+    mkdir -p "$h1"
+    output="$(service "$h1" 2>&1)"
+    unit="$h1/.config/systemd/user/loom-server.service"
+    expect "--service installs into the self-updating layout" test -x "$h1/.loom/server/$tag/loom-server"
+    expect "--service writes the unit" grep -q "ExecStart=%h/.loom/server/$tag/loom-server --bind 127.0.0.1:8765" "$unit"
+    expect "--service starts at login-independent boot" grep -q "enable-linger" "$work/loginctl.log"
+    expect "--service enables the unit" grep -q -- "--user enable loom-server.service" "$work/systemctl.log"
+    expect "--service creates a private token" test "$(ls -l "$h1/.loom/token" | cut -c1-10)" = "-rw-------"
+    expect "--service says it starts at boot" sh -c 'case "$1" in *"starts at boot"*) ;; *) exit 1 ;; esac' _ "$output"
+    expect "--service keeps the token out of captured output" \
+        sh -c 'case "$1" in *"$(cat "$2")"*) exit 1 ;; esac' _ "$output" "$h1/.loom/token"
+
+    # Running it again keeps the token.
+    before="$(cat "$h1/.loom/token")"
+    service "$h1" --port 9000 >/dev/null 2>&1
+    expect "a second run keeps the token" test "$(cat "$h1/.loom/token")" = "$before"
+    expect "--port changes the unit" grep -q "127.0.0.1:9000" "$unit"
+
+    output="$(FAKE_LINGER=no service "$h1" 2>&1)"
+    expect "says so when it cannot start at boot" \
+        sh -c 'case "$1" in *"will NOT start at boot"*"sudo loginctl enable-linger"*) ;; *) exit 1 ;; esac' _ "$output"
+
+    service "$h1" --uninstall >/dev/null 2>&1
+    expect "--service --uninstall removes the unit" test ! -e "$unit"
+    expect "--service --uninstall keeps the token" test -s "$h1/.loom/token"
+
+    # The desktop app's unit is left alone.
+    h2="$work/h2"
+    mkdir -p "$h2/.config/systemd/user"
+    other="$h2/.config/systemd/user/loom-server.service"
+    echo "ExecStart=/x/loom-server --token-file /x/local-worker/token" > "$other"
+    refuse "refuses to replace the desktop app's worker" service "$h2"
+    refuse "refuses to uninstall the desktop app's worker" service "$h2" --uninstall
+    expect "the desktop app's unit is unchanged" grep -q local-worker "$other"
+
+    # Something else on the port.
+    : > "$work/running"
+    h3="$work/h3"
+    mkdir -p "$h3"
+    refuse "refuses a port that is already answering" service "$h3"
+    expect "a refused port installs nothing" test ! -e "$h3/.loom"
+    refuse "refuses --service with --client" service "$h3" --client
+    refuse "refuses a port that is not a number" service "$h3" --port abc
+    ;;
+esac
+
 # An unsupported platform stops with a pointer to the release page.
 fakebin="$work/fakebin"
 mkdir -p "$fakebin"
