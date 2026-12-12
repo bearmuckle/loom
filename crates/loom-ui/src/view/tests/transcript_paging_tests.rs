@@ -699,6 +699,50 @@ fn reopen_backfill_follows_older_pages_until_it_stops() {
     );
 }
 
+/// Every page is a round trip the person waits for, so the walk ends once the
+/// window reads as a conversation instead of running to the budget.
+#[test]
+fn reopen_backfill_stops_once_the_window_reads_as_a_conversation() {
+    let said = |role, content: &str| (0, 0, ModelMessage::new(role, content));
+    let tool_traffic = || tool_only_page(0, 16);
+
+    // Tool traffic alone is not readable: the walk goes on.
+    let mut backfill = ReopenTranscriptBackfill::new();
+    assert_eq!(
+        backfill.record_page(None, &tool_traffic(), Some(40), true),
+        Some(40)
+    );
+
+    // A user message in the window is enough.
+    let mut backfill = ReopenTranscriptBackfill::new();
+    let mut page = tool_traffic();
+    page.push(said(MessageRole::User, "please fix it"));
+    assert_eq!(backfill.record_page(None, &page, Some(40), true), None);
+
+    // So is enough assistant text, whichever pages it arrived on.
+    let mut backfill = ReopenTranscriptBackfill::new();
+    let narration = |count: usize| {
+        (0..count)
+            .map(|_| said(MessageRole::Assistant, "looking at the next file"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        backfill.record_page(None, &narration(3), Some(40), true),
+        Some(40)
+    );
+    assert_eq!(
+        backfill.record_page(Some(40), &narration(3), Some(8), true),
+        None
+    );
+
+    // Blank assistant messages (a tool call with no words) do not count.
+    let mut backfill = ReopenTranscriptBackfill::new();
+    let blank = (0..20)
+        .map(|_| said(MessageRole::Assistant, "  "))
+        .collect::<Vec<_>>();
+    assert_eq!(backfill.record_page(None, &blank, Some(40), true), Some(40));
+}
+
 /// A reopen rebuilds the timeline when its backfill stops only if no event
 /// landed while it ran: the rebuild keeps just the transcript messages and
 /// activities, so an event-applied item would be dropped (GitHub issue #261).

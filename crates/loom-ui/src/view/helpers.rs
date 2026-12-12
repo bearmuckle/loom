@@ -666,13 +666,21 @@ pub(crate) const REOPEN_TRANSCRIPT_MESSAGE_BUDGET: usize = 400;
 /// so nothing asks for the interleaved conversation on a reopen.
 ///
 /// This state machine accumulates the pages a reopen loads and names the cursor
-/// of the next older page, or stops at a budget so one restore cannot stream an
-/// arbitrarily long transcript into the timeline.
+/// of the next older page. It stops as soon as what is loaded reads as a
+/// conversation, since every page is a round trip the person waits for, and
+/// otherwise at a budget so one restore cannot stream an arbitrarily long
+/// transcript into the timeline. Older pages stay available by scrolling up.
 #[derive(Debug, Default)]
 pub(crate) struct ReopenTranscriptBackfill {
     messages: usize,
     bytes: usize,
+    user_turns: usize,
+    assistant_texts: usize,
 }
+
+/// Assistant messages with text that make a window read as a conversation when
+/// no user message is in it.
+const READABLE_ASSISTANT_TEXTS: usize = 6;
 
 impl ReopenTranscriptBackfill {
     pub(crate) fn new() -> Self {
@@ -693,12 +701,21 @@ impl ReopenTranscriptBackfill {
         has_older: bool,
     ) -> Option<u64> {
         self.messages = self.messages.saturating_add(page.len());
+        for (_, _, message) in page {
+            match message.role {
+                MessageRole::User => self.user_turns += 1,
+                MessageRole::Assistant if !message.content.trim().is_empty() => {
+                    self.assistant_texts += 1;
+                }
+                _ => {}
+            }
+        }
         self.bytes = page.iter().fold(self.bytes, |bytes, (_, _, message)| {
             bytes
                 .saturating_add(message.content.len())
                 .saturating_add(message.reasoning_content.as_deref().map_or(0, str::len))
         });
-        if !has_older || self.exhausted() {
+        if !has_older || self.exhausted() || self.readable() {
             return None;
         }
         // Ordinals start at zero, so a cursor of zero names nothing older.
@@ -707,6 +724,12 @@ impl ReopenTranscriptBackfill {
             return None;
         }
         Some(next)
+    }
+
+    /// Whether the loaded window shows a conversation: a user message, or
+    /// enough assistant text that it does not read as tool traffic alone.
+    fn readable(&self) -> bool {
+        self.user_turns > 0 || self.assistant_texts >= READABLE_ASSISTANT_TEXTS
     }
 
     fn exhausted(&self) -> bool {
