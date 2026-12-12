@@ -1869,7 +1869,10 @@ impl LoomView {
                                     )
                                 }),
                         )
-                        .when(!node.is_local, |element| {
+                        // The worker a browser page started with can be removed
+                        // too: otherwise a page whose worker is gone has no way
+                        // to forget it.
+                        .when(!node.is_local || self.browser_client, |element| {
                             element.child(
                                 Button::new(format!("remove-worker-node-{id}"))
                                     .label("Remove")

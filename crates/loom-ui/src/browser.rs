@@ -183,6 +183,38 @@ impl BrowserOptions {
             })
     }
 
+    /// Takes the worker address and token out of the page's address, keeping
+    /// what else it names, so reloading the page does not reconnect to a worker
+    /// that was removed.
+    pub(crate) fn strip_connection_from_address() {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let location = window.location();
+        let search = location.search().unwrap_or_default();
+        let Ok(params) = UrlSearchParams::new_with_str(&search) else {
+            return;
+        };
+        if params.get("remote").is_none() && params.get("token").is_none() {
+            return;
+        }
+        params.delete("remote");
+        params.delete("token");
+        let rest: String = params.to_string().into();
+        let mut address = location.pathname().unwrap_or_default();
+        if !rest.is_empty() {
+            address = format!("{address}?{rest}");
+        }
+        if let Ok(history) = window.history()
+            && let Err(error) = history.replace_state_with_url(&JsValue::NULL, "", Some(&address))
+        {
+            log::warn!(
+                "[loom-ui] could not update the page address: {}",
+                describe_js(&error)
+            );
+        }
+    }
+
     /// Forgets the saved startup connection when it names `url`, so a worker
     /// that failed at startup and was removed is not retried on the next load.
     pub(crate) fn forget_connection_for(url: &str) {

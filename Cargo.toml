@@ -107,6 +107,8 @@ web-sys = { version = "0.3.105", features = [
     "CloseEvent",
     "Event",
     "UrlSearchParams",
+    "History",
+    "Location",
     "Notification",
     "NotificationOptions",
     "NotificationPermission",

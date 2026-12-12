@@ -475,3 +475,129 @@ fn disconnected_startup_open_settings_opens_workers_section(cx: &mut TestAppCont
     })
     .unwrap();
 }
+
+/// A worker that is offline or failed can always be removed, also on a phone:
+/// its Remove button stays inside the Settings pane and clickable however long
+/// the status text is, and whatever else the row offers.
+#[gpui_kit::test]
+fn an_offline_worker_can_be_removed_on_a_phone(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let long_address = format!(
+        "wss://a-very-long-machine-name.tail1234.ts.net/ws?{}",
+        "x".repeat(120)
+    );
+    let cases = [
+        (390., WorkerConnectionState::Disconnected, "short"),
+        (390., WorkerConnectionState::Failed, "words"),
+        (320., WorkerConnectionState::Failed, "words"),
+        (390., WorkerConnectionState::Failed, "unbroken"),
+        (320., WorkerConnectionState::Failed, "unbroken"),
+        // Reached once, since gone: the row also offers Providers.
+        (390., WorkerConnectionState::Connected, "unbroken"),
+        (320., WorkerConnectionState::Connected, "words"),
+    ];
+    for (width, state, text) in cases {
+        let long_address = long_address.clone();
+        let handle = cx.open_window(size(px(width), px(800.)), move |_, cx| {
+            let mut view = LoomView::new_for_test(cx.focus_handle());
+            let mut worker = sample_worker(7, "dev-box", "wss://dev-box.tail1234.ts.net/ws");
+            worker.status.online = false;
+            worker.connection_state = state;
+            worker.connection_detail = Some(match text {
+                "short" => "Could not connect.".to_owned(),
+                "words" => "Could not reach the worker: it did not answer within the deadline; \
+                            check that the machine is on and that Tailscale is running"
+                    .to_owned(),
+                _ => format!("Could not reach {long_address}"),
+            });
+            let node_id = worker.status.node_id.clone();
+            view.worker_nodes.push(worker);
+            if state == WorkerConnectionState::Connected {
+                let backend = crate::backend_host::BackendWorker::deferred_for_test().0;
+                view.node_backends.insert(node_id, backend);
+            }
+            view.show_surface(CoveringSurface::Settings(SettingsSection::Workers));
+            view
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let view = window.root::<LoomView>().unwrap().unwrap();
+            let content = window
+                .within("settings-dialog")
+                .find("settings-content")
+                .bounds();
+            let remove = window
+                .within("settings-dialog")
+                .find("remove-worker-node-7")
+                .bounds();
+            assert!(
+                remove.left() >= content.left() && remove.right() <= content.right(),
+                "{width}px {state:?} {text}: Remove is outside the pane horizontally: \
+                 {remove:?} vs {content:?}"
+            );
+            // It may need a scroll, which the pane offers, but not an
+            // impossible one.
+            view.update(cx, |view, _| view.settings_scroll_handle.scroll_to_bottom());
+            window.render_frame(cx);
+            let remove = window
+                .within("settings-dialog")
+                .find("remove-worker-node-7")
+                .bounds();
+            assert!(
+                remove.top() >= content.top() && remove.bottom() <= content.bottom(),
+                "{width}px {state:?} {text}: Remove cannot be scrolled into view: \
+                 {remove:?} vs {content:?}"
+            );
+            window
+                .within("settings-dialog")
+                .click("remove-worker-node-7", cx);
+            window.render_frame(cx);
+            assert!(
+                view.read(cx).worker_nodes.iter().all(|node| node.id != 7),
+                "{width}px {state:?} {text}: clicking Remove did not remove the worker"
+            );
+        })
+        .unwrap();
+    }
+}
+
+/// A browser page can remove the worker it started with, which is not offered
+/// anywhere else; without that, a page whose worker is gone cannot forget it.
+#[gpui_kit::test]
+fn a_browser_page_can_remove_its_starting_worker(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    for (browser, offered) in [(true, true), (false, false)] {
+        let handle = cx.open_window(size(px(390.), px(800.)), move |_, cx| {
+            let mut view = LoomView::new_for_test(cx.focus_handle());
+            view.browser_client = browser;
+            let mut home = sample_worker(0, "home", "wss://home.example/ws");
+            home.status.online = false;
+            home.connection_state = WorkerConnectionState::Connected;
+            view.worker_nodes = vec![home];
+            view.show_surface(CoveringSurface::Settings(SettingsSection::Workers));
+            view
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .within("settings-dialog")
+                    .try_find("remove-worker-node-0")
+                    .is_some(),
+                offered,
+                "browser={browser}"
+            );
+            if offered {
+                let view = window.root::<LoomView>().unwrap().unwrap();
+                window
+                    .within("settings-dialog")
+                    .click("remove-worker-node-0", cx);
+                window.render_frame(cx);
+                assert!(view.read(cx).worker_nodes.is_empty());
+            }
+        })
+        .unwrap();
+    }
+}

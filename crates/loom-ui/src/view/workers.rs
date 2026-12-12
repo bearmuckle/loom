@@ -245,7 +245,48 @@ impl LoomView {
         true
     }
 
+    /// Removes the worker a browser page started with: forgets its saved
+    /// connection and sign-in, takes `?remote=` out of the address so a reload
+    /// does not bring it back, and returns to the page with no worker.
+    fn forget_startup_worker(&mut self, cx: &mut Context<Self>) {
+        let node = self
+            .worker_nodes
+            .iter()
+            .position(|node| node.id == ACTIVE_BACKEND_NODE_ENTRY_ID)
+            .map(|index| self.worker_nodes.remove(index));
+        if let Some(node) = &node {
+            self.node_backends.remove(&node.status.node_id);
+            self.node_workspaces.remove(&node.status.node_id);
+            self.remembered_identities.remove(&node.status.node_id);
+        }
+        if let Some(url) = self.backend_endpoint.clone() {
+            let key = crate::identity_store::worker_key(Some(&url));
+            crate::identity_store::clear(&key);
+            crate::credential_store::clear(&key);
+            #[cfg(target_family = "wasm")]
+            {
+                crate::browser::BrowserOptions::forget_connection_for(&url);
+                crate::browser::BrowserOptions::strip_connection_from_address();
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let focus_handle = self.composer_focus_handle.clone();
+            *self = LoomView::new_browser_disconnected(
+                &crate::browser::BrowserOptions::empty(),
+                None,
+                focus_handle,
+            );
+        }
+        self.record_status("Removed the worker");
+        cx.notify();
+    }
+
     pub(crate) fn remove_worker_node(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.browser_client && id == ACTIVE_BACKEND_NODE_ENTRY_ID {
+            self.forget_startup_worker(cx);
+            return;
+        }
         let Some(node) = remove_worker_node_entry(&mut self.worker_nodes, id) else {
             return;
         };
