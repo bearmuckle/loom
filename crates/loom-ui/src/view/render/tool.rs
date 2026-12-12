@@ -10,22 +10,19 @@ impl LoomView {
         layout: ResponsiveLayout,
         parent: &Entity<LoomView>,
     ) -> gpui_kit::AnyElement {
-        let role = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(div().w(px(3.)).h(px(13.)).rounded_full().bg(rgb(0x9ad7bd)))
-            .child(
-                div()
-                    .id(("timeline-speaker", index))
-                    .test_support()
-                    .role(Role::Label)
-                    .aria_value("Agent")
-                    .text_xs()
-                    .text_color(rgb(0x9ad7bd))
-                    .child("Agent"),
-            );
-        let mut body = div().px_3().py_2().flex().flex_col().gap_1().child(role);
+        // The reply follows its prompt directly, so the speaker is a quiet
+        // label rather than a colored marker competing with the text.
+        let role = div().flex().items_center().gap_2().child(
+            div()
+                .id(("timeline-speaker", index))
+                .test_support()
+                .role(Role::Label)
+                .aria_value("Agent")
+                .text_xs()
+                .text_color(rgb(0x8f98a6))
+                .child("Agent"),
+        );
+        let mut body = div().px_3().py_3().flex().flex_col().gap_2().child(role);
 
         // Every reasoning part in the response is gathered into one disclosure
         // at the top of the agent entry, so a tool-using model that thinks
@@ -158,9 +155,10 @@ impl LoomView {
             .test_support()
             .flex()
             .flex_col()
-            .pl_2()
-            .border_l_2()
-            .border_color(rgb(0x3b4555))
+            .ml_1()
+            .pl_3()
+            .border_l_1()
+            .border_color(rgb(0x30343f))
             .child(
                 Button::new(("reasoning-header", key))
                     .ghost()
@@ -259,9 +257,10 @@ impl LoomView {
             .id(("tool-usage", key))
             .test_support()
             .w_full()
-            .pl_2()
-            .border_l_2()
-            .border_color(status_color.opacity(0.4))
+            .ml_1()
+            .pl_3()
+            .border_l_1()
+            .border_color(rgb(0x30343f))
             .flex()
             .flex_col()
             .child(
@@ -284,11 +283,15 @@ impl LoomView {
                             .items_center()
                             .gap_2()
                             .text_xs()
+                            // A dot on the hairline marks the run, colored by
+                            // its outcome, instead of a tool icon per row.
                             .child(
-                                Icon::new(AssetIconName::Wrench)
-                                    .size_4()
+                                div()
+                                    .w(px(7.))
+                                    .h(px(7.))
                                     .flex_shrink_0()
-                                    .text_color(status_color),
+                                    .rounded_full()
+                                    .bg(status_color),
                             )
                             .child(disclosure_chevron(expanded, rgb(0x64748b)))
                             .child(
@@ -296,7 +299,7 @@ impl LoomView {
                                     .flex_1()
                                     .min_w(px(0.))
                                     .truncate()
-                                    .text_color(rgb(0xdbeafe))
+                                    .text_color(rgb(0xb7c0d0))
                                     .child(summary),
                             )
                             .child(div().text_color(status_color).child(status_label))
@@ -414,9 +417,10 @@ impl LoomView {
             .id(("tool-group", key))
             .test_support()
             .w_full()
-            .pl_2()
-            .border_l_2()
-            .border_color(status_color.opacity(0.4))
+            .ml_1()
+            .pl_3()
+            .border_l_1()
+            .border_color(rgb(0x30343f))
             .flex()
             .flex_col()
             .child(
@@ -562,9 +566,10 @@ impl LoomView {
             .id(("tool", tool_element_id(index, part_index)))
             .test_support()
             .w_full()
-            .pl_2()
-            .border_l_2()
-            .border_color(status_color.opacity(0.4))
+            .ml_1()
+            .pl_3()
+            .border_l_1()
+            .border_color(rgb(0x30343f))
             .flex()
             .flex_col()
             .child(
@@ -779,58 +784,39 @@ impl LoomView {
         parent: &Entity<LoomView>,
     ) -> gpui_kit::AnyElement {
         match item {
-            // The user's message sits on the trailing edge in a tinted bubble so
-            // the back-and-forth with the agent reads at a glance. The role row
-            // mirrors the agent's leading accent bar and label.
+            // A prompt reads like the heading of the work that follows it: a
+            // quiet speaker line over larger text and a hairline under it, with
+            // no bubble, so a long transcript reads as one document.
             TimelineItem::User(text) => {
-                // Block Markdown (a numbered list, fenced code, a table) sizes
-                // itself to its minimum width, so a content-sized bubble
-                // collapses to a one-character column. Give those bubbles a
-                // definite width and keep short messages content-sized.
-                let mut bubble = Bubble::new()
-                    .alignment(MessageAlignment::End)
-                    .with_variant(BubbleVariant::Secondary);
-                if has_block_markdown(text) {
-                    bubble = bubble.w_full().content(BubbleContent::new().w_full());
-                }
                 // In a shared session the sender is named with their role, so
                 // a direction reads "Name · Role -> Agent" rather than "You".
                 let speaker = timeline::user_message_speaker(text, &self.collaboration);
                 div()
                     .w_full()
                     .px_3()
-                    .py_2()
+                    .pt_4()
+                    .pb_3()
                     .flex()
                     .flex_col()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(rgb(0x242833))
                     .child(
-                        bubble
-                            .child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_end()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .id(("timeline-speaker", index))
-                                            .test_support()
-                                            .role(Role::Label)
-                                            .aria_value(speaker.clone())
-                                            .text_xs()
-                                            .text_color(rgb(0xbfdbfe))
-                                            .child(speaker),
-                                    )
-                                    .child(
-                                        div().w(px(3.)).h(px(13.)).rounded_full().bg(rgb(0x60a5fa)),
-                                    ),
-                            )
-                            .child(div().mt_1().child(render_timeline_text(
-                                format!("transcript-user-{index}"),
-                                text.clone(),
-                                0xf3f4f6,
-                            ))),
+                        div()
+                            .id(("timeline-speaker", index))
+                            .test_support()
+                            .role(Role::Label)
+                            .aria_value(speaker.clone())
+                            .text_xs()
+                            .text_color(rgb(0x8f98a6))
+                            .child(speaker),
                     )
+                    .child(render_timeline_text_at(
+                        format!("transcript-user-{index}"),
+                        text.clone(),
+                        0xf3f4f6,
+                        PROMPT_FONT_SIZE,
+                    ))
                     .into_any()
             }
             TimelineItem::Assistant(turn) => {
@@ -1139,10 +1125,10 @@ fn outcome_note((condition, note): (ToolPartStatus, String)) -> gpui_kit::AnyEle
 
 /// An attributed history entry that is not a message to the agent.
 ///
-/// Peer chat is a leading-edge, outlined bubble with a "Peer chat · not sent
-/// to the agent" label, so it never reads as an agent turn (no accent bar) or
-/// as the trailing-edge direction bubble. Run control and access changes are a
-/// compact attributed line.
+/// Peer chat sits on a soft surface with a "Peer chat · not sent to the agent"
+/// label, so it never reads as an agent turn or as a prompt, which have no
+/// surface of their own. Run control and access changes are a compact
+/// attributed line.
 fn render_collaboration_entry(
     entry: &loom_core::CollaborationEntry,
     index: usize,
@@ -1162,9 +1148,12 @@ fn render_collaboration_entry(
             .flex()
             .flex_col()
             .child(
-                Bubble::new()
-                    .alignment(MessageAlignment::Start)
-                    .with_variant(BubbleVariant::Outline)
+                div()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .bg(rgb(0x17191f))
                     .child(
                         div()
                             .flex()
@@ -1177,7 +1166,7 @@ fn render_collaboration_entry(
                                     .role(Role::Label)
                                     .aria_value(heading.clone())
                                     .text_xs()
-                                    .text_color(rgb(0x86efac))
+                                    .text_color(rgb(0xe5e7eb))
                                     .child(heading),
                             )
                             .child(
@@ -1194,7 +1183,7 @@ fn render_collaboration_entry(
                     .child(div().mt_1().child(render_timeline_text(
                         format!("transcript-peer-{index}"),
                         text,
-                        0xd1fae5,
+                        0xe5e7eb,
                     ))),
             )
             .into_any();

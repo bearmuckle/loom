@@ -11,6 +11,7 @@ gpui_kit::assets::icon_assets!(
         Archive,
         ArrowDown,
         ArrowUp,
+        Bot,
         BotMessageSquare,
         Brain,
         Check,
@@ -29,6 +30,7 @@ gpui_kit::assets::icon_assets!(
         GitBranch,
         GitMerge,
         Globe,
+        Info,
         List,
         ListChecks,
         ListTree,
@@ -57,7 +59,9 @@ gpui_kit::assets::icon_assets!(
         EyeOff,
         Inbox,
         Loader,
+        Palette,
         Search,
+        Server,
     ]
 );
 

@@ -155,12 +155,14 @@ fn the_settings_sections_open_and_close_as_one_surface(cx: &mut TestAppContext) 
         &view,
         Some(CoveringSurface::Settings(SettingsSection::Agents)),
     );
-    cx.update_window(handle.into(), |_, window, cx| {
-        window.render_frame(cx);
-        for (index, (section, _)) in SETTINGS_SECTIONS.into_iter().enumerate() {
-            window
-                .within("settings-dialog")
-                .click(("settings-section", index), cx);
+    cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    for (index, (section, _)) in SETTINGS_SECTIONS.into_iter().enumerate() {
+        // The settings layout's page list selects through its state, and the
+        // view's section follows it.
+        cx.update(|cx| select_settings_page(&view, index, cx));
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(
                 view.read(cx).settings_section(),
@@ -173,9 +175,9 @@ fn the_settings_sections_open_and_close_as_one_surface(cx: &mut TestAppContext) 
                     .find("settings-content")
                     .visible()
             );
-        }
-    })
-    .unwrap();
+        })
+        .unwrap();
+    }
     // About and Providers are the same surface with their own section, and the
     // close control closes it whichever section it shows.
     view.update(cx, |view, cx| view.open_about_from_menu(cx));

@@ -53,13 +53,8 @@ impl LoomView {
     /// behind holds is dropped, so opening it again starts from its own state
     /// rather than from the state it had when it was covered.
     pub(crate) fn show_surface(&mut self, surface: CoveringSurface) {
-        let reset_settings_scroll = matches!(surface, CoveringSurface::Settings(_))
-            && self.covering_surface != Some(surface);
         if let Some(replaced) = self.covering_surface.replace(surface) {
             self.discard_surface_content(replaced);
-        }
-        if reset_settings_scroll {
-            self.settings_scroll_handle = ScrollHandle::new();
         }
         // The phone's session drawer and the review column are secondary
         // chrome: a covering surface replaces them, instead of every opener

@@ -10,13 +10,12 @@ use std::{
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName as AssetIconName;
 use gpui_kit::base::{Disableable, Selectable, TextSelectionLayer};
-use gpui_kit::component::bubble::{Bubble, BubbleContent, BubbleVariant};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
     Input as KitInput, InputContentType, InputEvent, InputState, Textarea, TextareaState,
 };
 use gpui_kit::component::list::{List, ListDelegate, ListEvent, ListItem, ListState};
-use gpui_kit::component::scroll::{ScrollableElement, Scrollbar, ScrollbarMode};
+use gpui_kit::component::scroll::ScrollableElement;
 // Only the browser startup and reconnect card spins, and that card is
 // compiled for the browser and for its tests.
 #[cfg(any(target_family = "wasm", test))]
@@ -26,7 +25,6 @@ use gpui_kit::component::{
     badge::Badge,
     h_resizable,
     menu::{DropdownMenu, PopupMenu, PopupMenuItem},
-    message::MessageAlignment,
     resizable_panel,
     select::{SearchableVec, Select, SelectEvent, SelectState},
     switch::Switch,
@@ -36,8 +34,8 @@ use gpui_kit::component::{
 use gpui_kit::{
     Animation, AnimationExt, App, AsyncApp, ClickEvent, ClipboardItem, Context, Element, Entity,
     FocusHandle, Focusable, FontWeight, HighlightStyle, MouseButton, Pixels, Render, Rgba, Role,
-    ScrollHandle, StyledText, Subscription, WeakEntity, Window, WindowAppearance,
-    WindowControlArea, div, prelude::*, px,
+    StyledText, Subscription, WeakEntity, Window, WindowAppearance, WindowControlArea, div,
+    prelude::*, px,
 };
 use loom_core::{
     ActivityId, AgentSessionId, AgentSessionSnapshot, AgentSessionState, CapabilitySet, ErrorCode,
@@ -86,7 +84,8 @@ use crate::{
     syntax::{self, Language},
     theme::{
         BASE_FONT_SIZE, CONVERSATION_FONT_SIZE, ERROR_CARD_ACCENT, ERROR_CARD_FOREGROUND,
-        ERROR_CARD_SURFACE, WindowCorners as _, change_color, mono_font, mono_size, rgb,
+        ERROR_CARD_SURFACE, PROMPT_FONT_SIZE, WindowCorners as _, change_color, mono_font,
+        mono_size, rgb,
     },
     view::timeline_scroller::{TimelineScroller, TimelineScrollerState},
 };
@@ -143,14 +142,16 @@ enum CompletionKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SettingsSection {
     Agents,
+    Transcript,
     Providers,
     Workers,
     Appearance,
     About,
 }
 
-const SETTINGS_SECTIONS: [(SettingsSection, &str); 5] = [
+const SETTINGS_SECTIONS: [(SettingsSection, &str); 6] = [
     (SettingsSection::Agents, "Agents"),
+    (SettingsSection::Transcript, "Transcript"),
     (SettingsSection::Providers, "Providers"),
     (SettingsSection::Workers, "Workers"),
     (SettingsSection::Appearance, "Appearance"),
@@ -872,7 +873,13 @@ pub(crate) struct LoomView {
     workspace_config: WorkspaceConfig,
     /// Scroll state for the Settings overlay body so clipped sections stay
     /// reachable with a visible scrollbar and newly added workers scroll into view.
-    settings_scroll_handle: ScrollHandle,
+    /// The settings layout's page selection and search, created on the first
+    /// frame because it needs the window.
+    settings_state: Option<Entity<gpui_kit::component::setting::SettingsState>>,
+    settings_state_subscription: Option<Subscription>,
+    /// The section the settings layout was last pointed at, so a render only
+    /// moves the layout's page when an opener changed the section.
+    settings_synced_section: std::cell::Cell<Option<SettingsSection>>,
     node_input_initial: String,
     node_token_initial: String,
     node_input_state: Option<Entity<InputState>>,
@@ -1699,48 +1706,6 @@ fn settings_card() -> gpui_kit::Div {
         .overflow_hidden()
 }
 
-/// One settings row: title and description on the left, a single control on the
-/// right. On phone layouts the control moves below the text and spans the full
-/// width so wide controls never overflow the card. `first` suppresses the
-/// divider on the first row of a card.
-fn settings_row(
-    label: &str,
-    description: &str,
-    control: impl IntoElement,
-    first: bool,
-    phone: bool,
-) -> impl IntoElement {
-    let control = if phone {
-        div().w_full().child(control)
-    } else {
-        div().flex_shrink_0().child(control)
-    };
-    div()
-        .w_full()
-        .when(phone, |element| {
-            element.flex().flex_col().items_start().gap_2()
-        })
-        .when(!phone, |element| element.flex().items_center().gap_4())
-        .px_4()
-        .py_3()
-        .when(!first, |element| {
-            element.border_t_1().border_color(rgb(0x242833))
-        })
-        .child(
-            div()
-                .min_w(px(0.))
-                .when(!phone, |element| element.flex_1())
-                .child(div().text_sm().child(label.to_owned()))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(0x8f98a6))
-                        .child(description.to_owned()),
-                ),
-        )
-        .child(control)
-}
-
 /// The approval policy a session's settings row sends.
 ///
 /// One request replaces every kind decision, so the destructive dimension is
@@ -1851,77 +1816,6 @@ fn settings_choice_chip(
         })
         .child(label.to_owned())
         .on_click(on_click)
-}
-
-/// The settings dialog's section navigation. On phone layouts the sections
-/// become a wrapping tab strip above the content; on larger screens they stay
-/// a vertical sidebar.
-fn settings_nav(
-    section: SettingsSection,
-    phone: bool,
-    cx: &mut Context<LoomView>,
-) -> impl IntoElement {
-    div()
-        .id("settings-nav")
-        .test_support()
-        .role(Role::TabList)
-        .aria_label("Settings sections")
-        .flex_shrink_0()
-        .when(phone, |element| {
-            element
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .p_3()
-                .border_b_1()
-        })
-        .when(!phone, |element| {
-            element
-                .w(px(180.))
-                .h_full()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .p_3()
-                .border_r_1()
-        })
-        .border_color(rgb(0x242833))
-        .children(
-            SETTINGS_SECTIONS
-                .into_iter()
-                .enumerate()
-                .map(|(index, (candidate, label))| {
-                    let selected = candidate == section;
-                    div()
-                        .id(("settings-section", index))
-                        .test_support()
-                        .role(Role::Tab)
-                        .aria_label(label)
-                        .aria_selected(selected)
-                        .flex_shrink_0()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(if selected {
-                            rgb(0x293244)
-                        } else {
-                            rgb(0x111318)
-                        })
-                        .text_color(if selected {
-                            rgb(0xe5e7eb)
-                        } else {
-                            rgb(0xb7c0d0)
-                        })
-                        .hover(|style| style.bg(rgb(0x20242c)))
-                        .child(label)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.select_settings_section(candidate, cx);
-                        }))
-                }),
-        )
 }
 
 fn project_snapshot_has_unloaded_agent_sessions(
@@ -2408,7 +2302,9 @@ impl LoomView {
             worker_nodes: Vec::new(),
             worker_node_polls_scheduled: BTreeSet::new(),
             workspace_config: WorkspaceConfig::default(),
-            settings_scroll_handle: ScrollHandle::new(),
+            settings_state: None,
+            settings_state_subscription: None,
+            settings_synced_section: std::cell::Cell::new(None),
             node_input_initial: String::new(),
             node_token_initial: String::new(),
             node_input_state: None,
@@ -2543,6 +2439,9 @@ pub(crate) mod opening;
 mod project;
 mod providers;
 mod render;
+use render::WORKER_CONNECT_SETTING_ID;
+#[cfg(test)]
+use render::settings_page_index;
 mod review;
 mod runs;
 mod session_cache;

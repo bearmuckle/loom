@@ -1644,6 +1644,18 @@ pub(crate) fn assistant_turn_matches(
 }
 
 pub(crate) fn render_timeline_text(id: String, text: String, color: u32) -> gpui_kit::AnyElement {
+    render_timeline_text_at(id, text, color, CONVERSATION_FONT_SIZE)
+}
+
+/// Transcript text at a given size in pixels. A prompt reads one step larger
+/// than the agent's reply, so the request that started the work stands out
+/// without a bubble around it.
+pub(crate) fn render_timeline_text_at(
+    id: String,
+    text: String,
+    color: u32,
+    size: f32,
+) -> gpui_kit::AnyElement {
     let has_markdown = text.lines().any(|line| {
         let line = line.trim_start();
         (line.starts_with('#')
@@ -1671,7 +1683,7 @@ pub(crate) fn render_timeline_text(id: String, text: String, color: u32) -> gpui
         TextView::markdown(id, text)
             .selectable(true)
             .w_full()
-            .text_size(gpui_kit::rems(CONVERSATION_FONT_SIZE / BASE_FONT_SIZE))
+            .text_size(gpui_kit::rems(size / BASE_FONT_SIZE))
             .text_color(rgb(color))
             .into_any()
     } else {
@@ -1684,7 +1696,7 @@ pub(crate) fn render_timeline_text(id: String, text: String, color: u32) -> gpui
             )
             .selectable(true)
             .w_full()
-            .text_size(gpui_kit::rems(CONVERSATION_FONT_SIZE / BASE_FONT_SIZE))
+            .text_size(gpui_kit::rems(size / BASE_FONT_SIZE))
             .text_color(rgb(color))
             .into_any()
     }

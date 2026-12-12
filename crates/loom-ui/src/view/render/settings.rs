@@ -1,0 +1,1058 @@
+//! The settings surface, built on the component library's settings layout:
+//! a searchable page list beside the page on display, with each setting a
+//! titled, described row whose control moves under its text on a narrow pane.
+//!
+//! The component calls a row's renderer while laying out, after the view has
+//! rendered, so every control is drawn by the view itself through
+//! [`LoomView::settings_control`]. That keeps each control's listeners, ids
+//! and accessible names where the view's state is, instead of copying the
+//! state into the component's value fields.
+
+use super::*;
+use gpui_kit::component::group_box::GroupBoxVariant;
+use gpui_kit::component::setting::{
+    SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, Settings, SettingsState,
+};
+
+/// The id of the worker connect form's settings row, which a failed or new
+/// connection reveals.
+pub(crate) const WORKER_CONNECT_SETTING_ID: &str = "settings-worker-connect";
+
+/// One control on the settings surface. The view draws each one in
+/// [`LoomView::settings_control`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SettingsControl {
+    AutoApprove,
+    AskBeforeDestructive,
+    DefaultModel,
+    CpuPulseThreshold,
+    AgentConcurrency,
+    RunQueueTimeout,
+    AutoArchiveAgents,
+    AutoTitleProjects,
+    ShowReasoning,
+    IssueLinks,
+    PullRequestLinks,
+    OutputDetail,
+    Notifications,
+    Theme,
+    FontScale,
+    Copilot,
+    RepositoryAccess,
+    GitHubWrites,
+    ProviderList,
+    ProviderWorker,
+    WorkerList,
+    WorkerConnect,
+    WorkerSignIn,
+    AboutHeader,
+    AboutVersion,
+    AboutPlatform,
+    AboutProtocol,
+    AboutLink(usize),
+}
+
+/// The settings sidebar is narrower on a phone so the page keeps most of the
+/// width; the page stacks each row's control under its text there.
+fn settings_sidebar_width(layout: ResponsiveLayout) -> Pixels {
+    if layout.phone { px(148.) } else { px(200.) }
+}
+
+/// The page index of a section, in the order the sidebar lists them.
+pub(crate) fn settings_page_index(section: SettingsSection) -> usize {
+    SETTINGS_SECTIONS
+        .iter()
+        .position(|(candidate, _)| *candidate == section)
+        .unwrap_or_default()
+}
+
+/// The section at a page index, if any.
+pub(crate) fn settings_section_at(page_ix: usize) -> Option<SettingsSection> {
+    SETTINGS_SECTIONS.get(page_ix).map(|(section, _)| *section)
+}
+
+impl LoomView {
+    /// Creates the settings layout's state on the first frame and keeps the
+    /// view's section in step with the page the layout selects.
+    pub(crate) fn ensure_settings_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_state.is_some() {
+            return;
+        }
+        let state = cx.new(|cx| SettingsState::new(window, cx));
+        self.settings_state_subscription = Some(cx.observe(&state, |view, state, cx| {
+            let page_ix = state.read(cx).selected_index().page_ix;
+            if let Some(section) = settings_section_at(page_ix) {
+                view.select_settings_section(section, cx);
+            }
+        }));
+        self.settings_state = Some(state);
+    }
+
+    pub(crate) fn render_settings_dialog(
+        &self,
+        section: SettingsSection,
+        layout: ResponsiveLayout,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let phone = layout.phone;
+        let body = match self.settings_state.clone() {
+            Some(state) => {
+                // An opener such as "Providers for this worker" picks the page
+                // by changing the section, and the layout follows. A page picked
+                // in the layout's own list reaches the section through the
+                // observer instead, so a frame drawn before that observer runs
+                // must not push the old section back onto the list.
+                let page_ix = settings_page_index(section);
+                let opened = self.settings_synced_section.replace(Some(section)) != Some(section);
+                if opened && state.read(cx).selected_index().page_ix != page_ix {
+                    state.update(cx, |state, cx| {
+                        state.set_selected_index(
+                            SelectIndex {
+                                page_ix,
+                                group_ix: None,
+                            },
+                            cx,
+                        );
+                    });
+                }
+                Settings::new("loom-settings")
+                    .state(&state)
+                    .with_group_variant(GroupBoxVariant::Outline)
+                    .sidebar_width(settings_sidebar_width(layout))
+                    .sidebar_size_range(px(112.)..px(320.))
+                    .pages(self.settings_pages(cx.entity()))
+                    .into_any_element()
+            }
+            None => div().into_any_element(),
+        };
+
+        div()
+            .id("settings-dialog")
+            .test_support()
+            .role(Role::Dialog)
+            .aria_label("Settings")
+            .occlude()
+            .size_full()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .window_rounded_conversation()
+            .bg(rgb(0x111318))
+            .text_color(rgb(0xe5e7eb))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_4()
+                    .when(!phone, |element| element.px_6().py_3())
+                    .when(phone, |element| element.py_2())
+                    .border_b_1()
+                    .border_color(rgb(0x242833))
+                    .child(
+                        div()
+                            .id("settings-dialog-title")
+                            .test_support()
+                            .role(Role::Heading)
+                            .aria_level(1)
+                            .aria_label("Settings")
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0xf3f4f6))
+                            .child("Settings"),
+                    )
+                    .child(
+                        Button::new("close-settings")
+                            .icon(Icon::new(IconName::Close))
+                            .ghost()
+                            .small()
+                            .accessibility_label("Close settings")
+                            .tooltip("Close settings")
+                            .on_click(cx.listener(Self::close_settings)),
+                    ),
+            )
+            .child(
+                div()
+                    .id("settings-content")
+                    .test_support()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .child(body),
+            )
+            .into_any()
+    }
+
+    /// The settings pages, in the order of [`SETTINGS_SECTIONS`].
+    fn settings_pages(&self, view: Entity<Self>) -> Vec<SettingPage> {
+        let item = |title: &str, description: &str, control: SettingsControl| {
+            settings_item(&view, title, description, control)
+        };
+        let element = |control: SettingsControl| settings_element(&view, control);
+
+        let agents = SettingPage::new("Agents")
+            .icon(Icon::new(AssetIconName::Bot))
+            .resettable(false)
+            .group(
+                SettingGroup::new()
+                    .title("Approvals")
+                    .item(item(
+                        "Auto-approve non-destructive actions",
+                        "In Agent and Edit, writes, commands, and network won't prompt",
+                        SettingsControl::AutoApprove,
+                    ))
+                    .item(item(
+                        "Ask before destructive actions",
+                        "Deletes, pushes, and other irreversible actions prompt first",
+                        SettingsControl::AskBeforeDestructive,
+                    )),
+            )
+            .group(
+                SettingGroup::new()
+                    .title("Runs")
+                    // Model names are long, so the picker sits under its label
+                    // instead of squeezing beside it.
+                    .item(
+                        item(
+                            "Default model for new sessions",
+                            "Used when a session has no model of its own",
+                            SettingsControl::DefaultModel,
+                        )
+                        .layout(gpui_kit::Axis::Vertical),
+                    )
+                    .item(item(
+                        "Parallel project agents",
+                        "Maximum delegated agents running at once",
+                        SettingsControl::AgentConcurrency,
+                    ))
+                    .item(item(
+                        "Run queue timeout",
+                        "How long a run may wait for a free agent slot before it is rejected",
+                        SettingsControl::RunQueueTimeout,
+                    ))
+                    .item(item(
+                        "Auto-archive completed sub agents",
+                        "Archive a delegated agent once its task is done and any code change is integrated",
+                        SettingsControl::AutoArchiveAgents,
+                    ))
+                    .item(item(
+                        "Automatic project titles",
+                        "Name a project from the work its agent plans, or from its goal; a manual rename stops it",
+                        SettingsControl::AutoTitleProjects,
+                    ))
+                    .item(item(
+                        "Session indicator pulse threshold",
+                        "Pulse when CPU usage is above this value",
+                        SettingsControl::CpuPulseThreshold,
+                    )),
+            );
+
+        let transcript = SettingPage::new("Transcript")
+            .icon(Icon::new(AssetIconName::MessageSquare))
+            .resettable(false)
+            .group(
+                SettingGroup::new()
+                    .item(item(
+                        "Output detail",
+                        self.output_detail.description(),
+                        SettingsControl::OutputDetail,
+                    ))
+                    .item(item(
+                        "Show model reasoning",
+                        "Reveal the model's thinking above each answer",
+                        SettingsControl::ShowReasoning,
+                    )),
+            )
+            .group(
+                SettingGroup::new()
+                    .title("Session header")
+                    .item(item(
+                        "Session issue links",
+                        "Link the related issue above the conversation in the session header",
+                        SettingsControl::IssueLinks,
+                    ))
+                    .item(item(
+                        "Session pull request links",
+                        "Link the related pull request above the conversation in the session header",
+                        SettingsControl::PullRequestLinks,
+                    )),
+            );
+
+        let providers = SettingPage::new("Providers")
+            .icon(Icon::new(AssetIconName::Globe))
+            .resettable(false)
+            .group(
+                SettingGroup::new()
+                    .item(element(SettingsControl::ProviderWorker).keywords(["worker"])),
+            )
+            .group(
+                SettingGroup::new()
+                    .title("GitHub")
+                    .item(item(
+                        "GitHub Copilot",
+                        "Lets this worker use GitHub Copilot as a model provider. Separate from \
+                         signing in to the worker.",
+                        SettingsControl::Copilot,
+                    ))
+                    .item(item(
+                        "GitHub repository access",
+                        "Authorize clone, push, and pull requests through the GitHub CLI app on \
+                         the worker",
+                        SettingsControl::RepositoryAccess,
+                    ))
+                    .item(item(
+                        "Allow GitHub writes and pull requests",
+                        "Let the agent push branches and open pull requests with the connected \
+                         account",
+                        SettingsControl::GitHubWrites,
+                    )),
+            )
+            .group(
+                SettingGroup::new().title("Model providers").item(
+                    element(SettingsControl::ProviderList)
+                        .keywords(["provider", "model", "api key", "openai", "ollama"]),
+                ),
+            );
+
+        let workers = SettingPage::new("Workers")
+            .icon(Icon::new(AssetIconName::Server))
+            .resettable(false)
+            .group(
+                SettingGroup::new()
+                    .title("Connected workers")
+                    .item(element(SettingsControl::WorkerList).keywords(["worker", "node"])),
+            )
+            .group(
+                SettingGroup::new()
+                    .title("Add a worker")
+                    .item(
+                        element(SettingsControl::WorkerConnect)
+                            .id(WORKER_CONNECT_SETTING_ID)
+                            .keywords(["connect", "url", "ssh", "token"]),
+                    )
+                    .item(
+                        element(SettingsControl::WorkerSignIn)
+                            .keywords(["sign in", "github", "account"]),
+                    ),
+            );
+
+        let appearance = SettingPage::new("Appearance")
+            .icon(Icon::new(AssetIconName::Palette))
+            .resettable(false)
+            .group(
+                SettingGroup::new()
+                    .item(item(
+                        "Theme",
+                        "Follow the system, or choose paper (light) or ink (dark)",
+                        SettingsControl::Theme,
+                    ))
+                    .item(item(
+                        "Font size",
+                        "Relative to the system display scale",
+                        SettingsControl::FontScale,
+                    ))
+                    .item(item(
+                        "Notifications",
+                        "Notify when an agent finishes or needs an answer",
+                        SettingsControl::Notifications,
+                    )),
+            );
+
+        let mut links = SettingGroup::new().title("Links");
+        for (index, link) in about_links().into_iter().enumerate() {
+            links = links.item(item(
+                link.label,
+                link.url().as_str(),
+                SettingsControl::AboutLink(index),
+            ));
+        }
+        let about = SettingPage::new("About")
+            .icon(Icon::new(AssetIconName::Info))
+            .resettable(false)
+            .group(SettingGroup::new().item(element(SettingsControl::AboutHeader)))
+            .group(
+                SettingGroup::new()
+                    .title("This build")
+                    .item(item("Version", "", SettingsControl::AboutVersion))
+                    .item(item("Platform", "", SettingsControl::AboutPlatform))
+                    .item(item("Protocol", "", SettingsControl::AboutProtocol)),
+            )
+            .group(links);
+
+        vec![agents, transcript, providers, workers, appearance, about]
+    }
+
+    /// Draws one settings control from the view's current state.
+    fn settings_control(
+        &self,
+        control: SettingsControl,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let connected = self.is_connected();
+        match control {
+            SettingsControl::AutoApprove => Switch::new("session-auto-approve-toggle")
+                .checked(self.auto_approve_actions)
+                .disabled(!connected || self.approval_settings_request_in_flight)
+                .accessibility_label("Auto-approve non-destructive actions")
+                .on_change(cx.listener(|view, _: &bool, _, cx| {
+                    view.toggle_auto_approve_actions(cx);
+                }))
+                .into_any_element(),
+            SettingsControl::AskBeforeDestructive => {
+                Switch::new("session-ask-before-destructive-toggle")
+                    .checked(self.ask_before_destructive_actions)
+                    .disabled(!connected || self.approval_settings_request_in_flight)
+                    .accessibility_label("Ask before destructive actions")
+                    .on_change(cx.listener(|view, _: &bool, _, cx| {
+                        view.toggle_ask_before_destructive_actions(cx);
+                    }))
+                    .into_any_element()
+            }
+            SettingsControl::DefaultModel => {
+                let select = self.default_model_select.as_ref().map_or_else(
+                    || div().into_any_element(),
+                    |state| {
+                        Select::new(state)
+                            .id("default-model-select")
+                            .w_full()
+                            .small()
+                            .accessibility_label("Default model for new sessions")
+                            .placeholder("No configured models are available")
+                            .search_placeholder("Search models")
+                            .into_any_element()
+                    },
+                );
+                div()
+                    .w_full()
+                    .max_w(px(420.))
+                    .child(select)
+                    .into_any_element()
+            }
+            SettingsControl::CpuPulseThreshold => {
+                let threshold = self.workspace_config.cpu_pulse_threshold_percent;
+                settings_stepper(
+                    "cpu-pulse-threshold-value",
+                    Button::new("cpu-pulse-threshold-decrease")
+                        .label("-")
+                        .accessibility_label("Decrease session indicator pulse threshold")
+                        .small()
+                        .disabled(!connected || threshold == 0)
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.adjust_cpu_pulse_threshold(-1, cx);
+                        })),
+                    format!("{}%", threshold.min(100)),
+                    Button::new("cpu-pulse-threshold-increase")
+                        .label("+")
+                        .accessibility_label("Increase session indicator pulse threshold")
+                        .small()
+                        .disabled(!connected || threshold >= 100)
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.adjust_cpu_pulse_threshold(1, cx);
+                        })),
+                )
+                .into_any_element()
+            }
+            SettingsControl::AgentConcurrency => {
+                let concurrency = self.workspace_config.project_agent_concurrency;
+                settings_stepper(
+                    "project-agent-concurrency-value",
+                    Button::new("project-agent-concurrency-decrease")
+                        .label("-")
+                        .accessibility_label("Decrease parallel project agents")
+                        .small()
+                        .disabled(
+                            !connected
+                                || concurrency <= loom_protocol::MIN_PROJECT_AGENT_CONCURRENCY,
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.adjust_project_agent_concurrency(-1, cx);
+                        })),
+                    concurrency.to_string(),
+                    Button::new("project-agent-concurrency-increase")
+                        .label("+")
+                        .accessibility_label("Increase parallel project agents")
+                        .small()
+                        .disabled(
+                            !connected
+                                || concurrency >= loom_protocol::MAX_PROJECT_AGENT_CONCURRENCY,
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.adjust_project_agent_concurrency(1, cx);
+                        })),
+                )
+                .into_any_element()
+            }
+            SettingsControl::RunQueueTimeout => {
+                let timeout = self.workspace_config.run_admission_timeout_secs;
+                settings_stepper(
+                    "run-admission-timeout-value",
+                    Button::new("run-admission-timeout-decrease")
+                        .label("-")
+                        .accessibility_label("Decrease run queue timeout")
+                        .small()
+                        .disabled(
+                            !connected || timeout <= loom_protocol::MIN_RUN_ADMISSION_TIMEOUT_SECS,
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.adjust_run_admission_timeout(-5, cx);
+                        })),
+                    format!("{} min", timeout / 60),
+                    Button::new("run-admission-timeout-increase")
+                        .label("+")
+                        .accessibility_label("Increase run queue timeout")
+                        .small()
+                        .disabled(
+                            !connected || timeout >= loom_protocol::MAX_RUN_ADMISSION_TIMEOUT_SECS,
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.adjust_run_admission_timeout(5, cx);
+                        })),
+                )
+                .into_any_element()
+            }
+            SettingsControl::AutoArchiveAgents => {
+                Switch::new("auto-archive-completed-agents-toggle")
+                    .checked(self.workspace_config.auto_archive_completed_agents)
+                    .disabled(!connected)
+                    .accessibility_label("Auto-archive completed sub agents")
+                    .on_change(cx.listener(|view, checked: &bool, _, cx| {
+                        view.set_auto_archive_completed_agents(*checked, cx);
+                    }))
+                    .into_any_element()
+            }
+            SettingsControl::AutoTitleProjects => Switch::new("auto-title-projects-toggle")
+                .checked(self.workspace_config.auto_title_projects)
+                .disabled(!connected)
+                .accessibility_label("Automatic project titles")
+                .on_change(cx.listener(|view, checked: &bool, _, cx| {
+                    view.set_auto_title_projects(*checked, cx);
+                }))
+                .into_any_element(),
+            SettingsControl::ShowReasoning => Switch::new("show-reasoning-toggle")
+                .checked(self.show_reasoning)
+                .accessibility_label("Show model reasoning")
+                .on_change(cx.listener(|view, _: &bool, _, cx| {
+                    view.toggle_show_reasoning(cx);
+                }))
+                .into_any_element(),
+            SettingsControl::IssueLinks => Switch::new("show-issue-references-toggle")
+                .checked(self.show_issue_references)
+                .accessibility_label("Session issue links")
+                .on_change(cx.listener(|view, checked: &bool, _, cx| {
+                    view.set_show_issue_references(*checked, cx);
+                }))
+                .into_any_element(),
+            SettingsControl::PullRequestLinks => Switch::new("show-pull-request-references-toggle")
+                .checked(self.show_pull_request_references)
+                .accessibility_label("Session pull request links")
+                .on_change(cx.listener(|view, checked: &bool, _, cx| {
+                    view.set_show_pull_request_references(*checked, cx);
+                }))
+                .into_any_element(),
+            SettingsControl::OutputDetail => settings_choice_container(
+                OutputDetail::ALL
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, detail)| {
+                        settings_choice_chip(
+                            ("output-detail", index),
+                            detail.label(),
+                            detail == self.output_detail,
+                            cx.listener(move |view, _, _, cx| {
+                                view.set_output_detail(detail, cx);
+                            }),
+                        )
+                        .into_any_element()
+                    })
+                    .collect(),
+            )
+            .into_any_element(),
+            SettingsControl::Notifications => Switch::new("notifications-toggle")
+                .checked(self.notifications)
+                .accessibility_label("Notifications")
+                .on_change(cx.listener(|view, checked: &bool, _, cx| {
+                    view.set_notifications(*checked, cx);
+                }))
+                .into_any_element(),
+            SettingsControl::Theme => settings_choice_container(
+                ThemeChoice::ALL
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, choice)| {
+                        settings_choice_chip(
+                            ("theme-choice", index),
+                            choice.label(),
+                            choice == self.theme_choice,
+                            cx.listener(move |view, _, window, cx| {
+                                view.select_theme(choice, window, cx);
+                            }),
+                        )
+                        .into_any_element()
+                    })
+                    .collect(),
+            )
+            .into_any_element(),
+            SettingsControl::FontScale => {
+                let value = format!("{}%", self.font_scale_percent);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("font-scale-decrease")
+                            .label("-")
+                            .accessibility_label("Decrease font size")
+                            .small()
+                            .disabled(self.font_scale_percent <= MIN_FONT_SCALE_PERCENT)
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.adjust_font_scale(-FONT_SCALE_STEP_PERCENT, window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("font-scale-value")
+                            .test_support()
+                            .role(Role::Label)
+                            .aria_value(value.clone())
+                            .w(px(52.))
+                            .text_center()
+                            .text_sm()
+                            .child(value),
+                    )
+                    .child(
+                        Button::new("font-scale-increase")
+                            .label("+")
+                            .accessibility_label("Increase font size")
+                            .small()
+                            .disabled(self.font_scale_percent >= MAX_FONT_SCALE_PERCENT)
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.adjust_font_scale(FONT_SCALE_STEP_PERCENT, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("font-scale-reset")
+                            .label("Reset")
+                            .accessibility_label("Reset font size")
+                            .ghost()
+                            .small()
+                            .disabled(self.font_scale_percent == DEFAULT_FONT_SCALE_PERCENT)
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.set_font_scale_percent(DEFAULT_FONT_SCALE_PERCENT, window, cx);
+                            })),
+                    )
+                    .into_any_element()
+            }
+            SettingsControl::Copilot => div()
+                .id("settings-github-copilot-title")
+                .test_support()
+                .aria_label("GitHub Copilot")
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .child(settings_status_pill(
+                    if self.github_connected {
+                        "connected"
+                    } else {
+                        "not connected"
+                    },
+                    self.github_connected,
+                ))
+                .when(self.login_enabled, |element| {
+                    element.child(
+                        Button::new("connect-github-account")
+                            .label(if self.github_connected {
+                                "Reconnect Copilot"
+                            } else {
+                                "Sign in to Copilot"
+                            })
+                            .small()
+                            .on_click(cx.listener(Self::toggle_github_login)),
+                    )
+                })
+                .into_any_element(),
+            SettingsControl::RepositoryAccess => div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .child(settings_status_pill(
+                    if self.github_repository_connected {
+                        "authorized"
+                    } else {
+                        "not authorized"
+                    },
+                    self.github_repository_connected,
+                ))
+                .when(self.login_enabled, |element| {
+                    element.child(
+                        Button::new("connect-github-repository")
+                            .label(if self.github_repository_connected {
+                                "Re-authorize repository"
+                            } else {
+                                "Authorize repository"
+                            })
+                            .small()
+                            .on_click(cx.listener(Self::authorize_github_repository)),
+                    )
+                })
+                .into_any_element(),
+            SettingsControl::GitHubWrites => Switch::new("github-write-access-toggle")
+                .checked(self.github_write_access)
+                .disabled(!self.github_repository_connected)
+                .accessibility_label("Allow GitHub writes and pull requests")
+                .on_change(cx.listener(|view, checked: &bool, _, cx| {
+                    view.toggle_github_write_access(*checked, cx);
+                }))
+                .into_any_element(),
+            SettingsControl::ProviderWorker => {
+                let node_name = self
+                    .providers_node_id
+                    .as_ref()
+                    .and_then(|node_id| self.node_names.get(node_id))
+                    .map_or("this worker", String::as_str);
+                div()
+                    .id("settings-providers-worker")
+                    .test_support()
+                    .text_sm()
+                    .text_color(rgb(0x8f98a6))
+                    .child(format!("Configured on {node_name}"))
+                    .into_any_element()
+            }
+            SettingsControl::ProviderList => self.render_providers(cx),
+            SettingsControl::WorkerList => self.render_settings_worker_list(cx),
+            SettingsControl::WorkerConnect => self.render_settings_worker_connect(cx),
+            SettingsControl::WorkerSignIn => self.render_worker_sign_in_row(cx).into_any_element(),
+            SettingsControl::AboutHeader => {
+                let subtitle = about_backend_label(
+                    self.demo_workspace,
+                    self.browser_client,
+                    self.backend_endpoint.as_deref(),
+                );
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .py_4()
+                    .child(div().text_lg().text_color(rgb(0xf3f4f6)).child("Loom"))
+                    .child(
+                        div()
+                            .id("about-subtitle")
+                            .test_support()
+                            .text_sm()
+                            .text_color(rgb(0x8f98a6))
+                            .child(subtitle),
+                    )
+                    .into_any_element()
+            }
+            SettingsControl::AboutVersion => about_value(
+                "about-version",
+                about_version_label(about_build_version(), about_git_revision()),
+                rgb(0xb7c0d0),
+            )
+            .into_any_element(),
+            SettingsControl::AboutPlatform => about_value(
+                "about-platform",
+                about_platform_label(
+                    std::env::consts::OS,
+                    std::env::consts::ARCH,
+                    self.browser_client,
+                ),
+                rgb(0xb7c0d0),
+            )
+            .into_any_element(),
+            SettingsControl::AboutProtocol => {
+                let protocol =
+                    about_protocol(CURRENT_PROTOCOL_VERSION, self.server_protocol_version);
+                let color = if protocol.mismatch {
+                    rgb(0xfcd34d)
+                } else {
+                    rgb(0xb7c0d0)
+                };
+                about_value("about-protocol", protocol.text, color).into_any_element()
+            }
+            SettingsControl::AboutLink(index) => {
+                let Some(link) = about_links().into_iter().nth(index) else {
+                    return div().into_any_element();
+                };
+                let url = link.url();
+                let label = link.label;
+                Button::new(link.id)
+                    .label("Open")
+                    .ghost()
+                    .small()
+                    .accessibility_label(format!("Open {label}"))
+                    .tooltip(format!("Open {label}"))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if let Err(error) = open_external_url(&url) {
+                            view.record_status(format!(
+                                "Could not open {label} ({url}): {error}. The URL is shown above and can be copied."
+                            ));
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// The workers this client is connected to, one row each.
+    fn render_settings_worker_list(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let mut list = div().w_full().flex().flex_col();
+        if self.worker_nodes.is_empty() {
+            let empty_message = "No worker connected. Add one below to load your sessions.";
+            list = list.child(
+                div()
+                    .id("worker-nodes-empty")
+                    .test_support()
+                    .role(Role::Label)
+                    .aria_label(empty_message)
+                    .py_1()
+                    .text_sm()
+                    .text_color(rgb(0x8f98a6))
+                    .child(empty_message),
+            );
+        }
+        list = list.children(self.worker_nodes.iter().enumerate().map(|(index, node)| {
+            let id = node.id;
+            let status = &node.status;
+            let node_id = status.node_id.clone();
+            let display_name = worker_node_display_name(node);
+            let online = node.connection_state == WorkerConnectionState::Connected && status.online;
+            let connection_label = match node.connection_state {
+                WorkerConnectionState::Disconnected => "not connected",
+                WorkerConnectionState::Connecting => "connecting",
+                WorkerConnectionState::Connected if status.online => "connected · online",
+                WorkerConnectionState::Connected => "connected · offline",
+                WorkerConnectionState::Failed => "connection failed",
+            };
+            let status_heading = format!("{display_name} · {connection_label}");
+            let resource_summary = format_worker_node_resources(&status.resources);
+            let identity_summary = format!("Reported as {}", node.status.name);
+            let failed = node.connection_state == WorkerConnectionState::Failed;
+            div()
+                .id(format!("worker-node-row-{id}"))
+                .test_support()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .py_2()
+                .when(index > 0, |element| {
+                    element.border_t_1().border_color(rgb(0x242833))
+                })
+                .child(
+                    div()
+                        .w(px(8.))
+                        .h(px(8.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(if online { rgb(0x34d399) } else { rgb(0x64748b) }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(160.))
+                        .child(
+                            div()
+                                .id(format!("worker-node-status-{id}"))
+                                .test_support()
+                                .role(Role::Label)
+                                .aria_label(status_heading.clone())
+                                .text_sm()
+                                .text_color(rgb(0xe5e7eb))
+                                .child(status_heading),
+                        )
+                        .child(
+                            div()
+                                .id(format!("worker-node-resources-{id}"))
+                                .test_support()
+                                .role(Role::Label)
+                                .aria_label(resource_summary.clone())
+                                .text_xs()
+                                .text_color(rgb(0x8f98a6))
+                                .child(resource_summary),
+                        )
+                        .child(
+                            div()
+                                .id(format!("worker-node-identity-{id}"))
+                                .test_support()
+                                .role(Role::Label)
+                                .aria_label(identity_summary.clone())
+                                .text_xs()
+                                .text_color(rgb(0x64748b))
+                                .child(identity_summary),
+                        )
+                        .when_some(node.connection_detail.as_deref(), |element, detail| {
+                            element.child(
+                                div()
+                                    .id(format!("worker-node-detail-{id}"))
+                                    .test_support()
+                                    .role(if failed { Role::Alert } else { Role::Status })
+                                    .aria_label(detail.to_owned())
+                                    .mt_1()
+                                    .text_xs()
+                                    .text_color(if failed { rgb(0xfca5a5) } else { rgb(0xfcd34d) })
+                                    .child(detail.to_owned()),
+                            )
+                        }),
+                )
+                .when(
+                    !node.is_local && self.node_backends.contains_key(&node_id),
+                    |element| {
+                        element.child(
+                            Button::new(format!("worker-node-providers-{id}"))
+                                .label("Providers")
+                                .accessibility_label(format!("Providers for {display_name}"))
+                                .small()
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.open_providers_for_node(node_id.clone(), cx)
+                                })),
+                        )
+                    },
+                )
+                // The worker a browser page started with can be removed too:
+                // otherwise a page whose worker is gone has no way to forget it.
+                .when(!node.is_local || self.browser_client, |element| {
+                    element.child(
+                        Button::new(format!("remove-worker-node-{id}"))
+                            .label("Remove")
+                            .accessibility_label(format!("Remove {display_name}"))
+                            .ghost()
+                            .small()
+                            .on_click(
+                                cx.listener(move |view, _, _, cx| view.remove_worker_node(id, cx)),
+                            ),
+                    )
+                })
+        }));
+        list.into_any_element()
+    }
+
+    /// The form that reaches another worker by URL, or installs one over SSH.
+    fn render_settings_worker_connect(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let connect_hint = if cfg!(target_family = "wasm") {
+            "Enter a ws:// or wss:// worker URL. Leave the access token empty to sign in \
+             with GitHub. URLs are shared; access tokens are not."
+        } else {
+            "Enter a ws:// or wss:// worker URL, or ssh://user@host to install and connect \
+             a worker over SSH. Leave the access token empty to sign in with GitHub. URLs \
+             are shared; access tokens are not."
+        };
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when_some(self.browser_startup_error.as_deref(), |element, error| {
+                element.child(
+                    div()
+                        .id("worker-browser-startup-error")
+                        .test_support()
+                        .role(Role::Alert)
+                        .aria_label(error.to_owned())
+                        .text_xs()
+                        .text_color(rgb(0xfca5a5))
+                        .child(error.to_owned()),
+                )
+            })
+            .child(
+                div()
+                    .id("worker-connect-form")
+                    .test_support()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .when_some(self.node_input_state.as_ref(), |form, url_input| {
+                        form.child(focusable_input(
+                            url_input,
+                            KitInput::new(url_input)
+                                .id("worker-node-url-input")
+                                .aria_label("Worker URL")
+                                .small(),
+                        ))
+                    })
+                    .when_some(self.node_token_input_state.as_ref(), |form, token_input| {
+                        form.child(focusable_input(
+                            token_input,
+                            KitInput::new(token_input)
+                                .id("worker-node-token-input")
+                                .aria_label("Access token (optional)")
+                                .content_type(InputContentType::Password)
+                                .small(),
+                        ))
+                    })
+                    .child(
+                        div().flex().justify_end().child(
+                            Button::new("connect-worker-node")
+                                .label("Connect")
+                                .primary()
+                                .small()
+                                .on_click(
+                                    cx.listener(|view, _, _, cx| view.connect_worker_node(cx)),
+                                ),
+                        ),
+                    )
+                    .when_some(self.worker_connect_error.as_deref(), |form, error| {
+                        form.child(
+                            div()
+                                .id("worker-connect-error")
+                                .test_support()
+                                .role(Role::Alert)
+                                .aria_label(error.to_owned())
+                                .text_xs()
+                                .text_color(rgb(0xfca5a5))
+                                .child(error.to_owned()),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .id("worker-connect-hint")
+                    .test_support()
+                    .role(Role::Label)
+                    .aria_label(connect_hint)
+                    .text_xs()
+                    .text_color(rgb(0x64748b))
+                    .child(connect_hint),
+            )
+            .into_any_element()
+    }
+}
+
+/// A titled, described settings row whose control the view draws.
+fn settings_item(
+    view: &Entity<LoomView>,
+    title: &str,
+    description: &str,
+    control: SettingsControl,
+) -> SettingItem {
+    let view = view.clone();
+    let item = SettingItem::new(
+        title.to_owned(),
+        SettingField::render(move |_options, _window, cx| {
+            view.update(cx, |view, cx| view.settings_control(control, cx))
+        }),
+    );
+    if description.is_empty() {
+        item
+    } else {
+        item.description(description.to_owned())
+    }
+}
+
+/// A row that is a whole custom element, such as a list of workers. It has no
+/// title of its own, so it matches a search through its keywords.
+fn settings_element(view: &Entity<LoomView>, control: SettingsControl) -> SettingItem {
+    let view = view.clone();
+    SettingItem::render(move |_options, _window, cx| {
+        view.update(cx, |view, cx| view.settings_control(control, cx))
+    })
+}

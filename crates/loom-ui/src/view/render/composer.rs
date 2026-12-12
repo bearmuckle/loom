@@ -73,17 +73,13 @@ impl LoomView {
                 .collect::<Vec<_>>(),
             None => Vec::new(),
         };
-        div()
+        // The composer is a card centred under the transcript column rather
+        // than a band across the pane, so the conversation reads as one page.
+        let column = div()
             .w_full()
-            .px_3()
-            .pt_3()
-            // Reserve the space hidden by an on-screen keyboard so the field
-            // and send action stay visible while typing on mobile.
-            .pb(px(12.) + bottom_occlusion(window))
-            .window_rounded_conversation()
-            .bg(rgb(0x17191f))
-            .border_t_1()
-            .border_color(rgb(0x30343f))
+            .max_w(TIMELINE_CONTENT_MAX_WIDTH)
+            .flex()
+            .flex_col()
             .when_some(self.status_banner.clone(), |element, banner| {
                 element.child(self.render_status_banner(&banner, cx))
             })
@@ -218,8 +214,8 @@ impl LoomView {
                     .id("composer-input-box")
                     .test_support()
                     .w_full()
-                    .rounded_lg()
-                    .bg(rgb(0x10141b))
+                    .rounded_xl()
+                    .bg(rgb(0x1a1d23))
                     .border_1()
                     .border_color(rgb(0x3b4555))
                     .text_color(rgb(0xe5e7eb))
@@ -257,8 +253,6 @@ impl LoomView {
                             .gap_2()
                             .items_center()
                             .justify_between()
-                            .border_t_1()
-                            .border_color(rgb(0x20242c))
                             .child(
                                 div()
                                     .flex()
@@ -346,7 +340,19 @@ impl LoomView {
                                     ),
                             ),
                     ),
-            )
+            );
+        div()
+            .w_full()
+            .px_3()
+            .pt_2()
+            // Reserve the space hidden by an on-screen keyboard so the field
+            // and send action stay visible while typing on mobile.
+            .pb(px(16.) + bottom_occlusion(window))
+            .window_rounded_conversation()
+            .bg(rgb(0x111318))
+            .flex()
+            .justify_center()
+            .child(column)
             .into_any_element()
     }
 

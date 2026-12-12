@@ -7,6 +7,7 @@
 use super::{
     CoveringSurface, LoomView, SETTINGS_SECTIONS, SessionSourceChoice, SessionSourceDialog,
     SessionSourceDialogPurpose, SettingsSection, WorkerConnectionState, WorkerNodeEntry,
+    select_settings_page,
 };
 use crate::state::GitHubLoginState;
 use crate::state::InspectorTab;
@@ -3586,26 +3587,27 @@ fn phone_composer_and_settings_render_at_mobile_width(cx: &mut TestAppContext) {
                 cx.notify();
             });
         window.render_frame(cx);
-        for index in 0..SETTINGS_SECTIONS.len() {
-            window
-                .within("settings-dialog")
-                .click(("settings-section", index), cx);
-            window.render_frame(cx);
-            assert!(
-                window
-                    .within("settings-dialog")
-                    .find(("settings-section", index))
-                    .visible()
-            );
-            assert!(
-                window
-                    .within("settings-dialog")
-                    .find("settings-content")
-                    .visible()
-            );
-        }
     })
     .unwrap();
+    let view = cx
+        .update_window(handle.into(), |_, window, _| {
+            window.root::<LoomView>().unwrap().unwrap()
+        })
+        .unwrap();
+    for (index, (section, _)) in SETTINGS_SECTIONS.into_iter().enumerate() {
+        cx.update(|cx| select_settings_page(&view, index, cx));
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).settings_section(), Some(section));
+            // The page keeps the width beside the narrow phone page list.
+            let viewport = window.viewport_size();
+            let content = window.within("settings-dialog").find("settings-content");
+            assert!(content.visible());
+            assert!(content.bounds().right() <= viewport.width);
+        })
+        .unwrap();
+    }
 }
 
 #[gpui_kit::test]

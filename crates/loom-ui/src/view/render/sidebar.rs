@@ -1018,6 +1018,64 @@ impl LoomView {
         }
     }
 
+    /// The worker the open session runs on, as a chip at the head of the
+    /// session header, so where the work happens is visible without opening
+    /// the projects pane. It opens the Workers settings, and its tooltip
+    /// carries the worker's live resources or its last error.
+    pub(crate) fn render_session_worker_chip(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let header = self.worker_section_header(self.active_node_id());
+        let tooltip = if header.subtitle.is_empty() {
+            format!("Runs on {}", header.name)
+        } else {
+            format!("Runs on {} · {}", header.name, header.subtitle)
+        };
+        div()
+            .id("session-worker-chip")
+            .test_support()
+            .flex_shrink_0()
+            .child(header_tooltip(
+                "session-worker-chip-tooltip",
+                tooltip.clone(),
+                BaseButton::new("session-worker-chip-button")
+                    .accessibility_label(tooltip)
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .h(px(24.))
+                    .px_2()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(0x30343f))
+                    .bg(rgb(0x1a1d23))
+                    .cursor_pointer()
+                    .hover(|chip| chip.bg(rgb(0x20242c)))
+                    .text_xs()
+                    .text_color(rgb(0xe5e7eb))
+                    .child(
+                        div()
+                            .w(px(7.))
+                            .h(px(7.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(header.dot_color),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .max_w(px(180.))
+                            .truncate()
+                            .child(header.name),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_settings_section(SettingsSection::Workers, cx);
+                    })),
+            ))
+            .into_any_element()
+    }
+
     pub(crate) fn render_session_sidebar(
         &mut self,
         view: &Entity<Self>,

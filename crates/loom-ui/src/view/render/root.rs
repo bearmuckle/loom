@@ -13,6 +13,7 @@ impl Render for LoomView {
         ));
         window.set_window_title(&format!("Loom - {}", self.active_session.name));
         crate::theme::sync_window_corners(window, cx);
+        self.ensure_settings_state(window, cx);
         #[cfg(not(target_family = "wasm"))]
         if self.setup.is_some() {
             window.set_window_title("Loom - Set up a worker");
@@ -448,9 +449,9 @@ impl Render for LoomView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .bg(rgb(0x14161a))
+                    .bg(rgb(0x111318))
                     .border_b_1()
-                    .border_color(rgb(0x30343f))
+                    .border_color(rgb(0x242833))
                     .child(
                         div()
                             .flex()
@@ -469,6 +470,11 @@ impl Render for LoomView {
                                             cx.notify();
                                         })),
                                 )
+                            })
+                            // A phone header has no room beside its actions; the
+                            // project drawer names the worker there instead.
+                            .when(!layout.phone && !self.worker_nodes.is_empty(), |element| {
+                                element.child(self.render_session_worker_chip(cx))
                             })
                             .child(
                                 session_header_title()

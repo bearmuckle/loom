@@ -89,26 +89,23 @@ impl Frame {
         hasher.finish()
     }
 
-    /// The longest run of light pixels on any row in the right half of the
-    /// frame, used to measure a right-aligned surface such as a chat bubble.
-    fn widest_light_run_right_half(&self) -> u32 {
-        let mut widest = 0;
+    /// The horizontal span of the light pixels that differ from `base`, used
+    /// to measure how wide a message's text is laid out against the same view
+    /// without it. Dark dividers and fills do not count.
+    fn changed_text_span_from(&self, base: &Frame) -> u32 {
+        let (mut left, mut right) = (u32::MAX, 0);
         for y in 0..self.height {
-            let mut run = 0;
-            for x in self.width / 2..self.width {
+            for x in 0..self.width {
                 let offset = ((y * self.width + x) * 4) as usize;
-                let sum = u32::from(self.rgba[offset])
-                    + u32::from(self.rgba[offset + 1])
-                    + u32::from(self.rgba[offset + 2]);
-                if sum > 300 {
-                    run += 1;
-                    widest = widest.max(run);
-                } else {
-                    run = 0;
+                let pixel = &self.rgba[offset..offset + 3];
+                let light = pixel.iter().map(|channel| u32::from(*channel)).sum::<u32>() > 300;
+                if light && pixel != &base.rgba[offset..offset + 3] {
+                    left = left.min(x);
+                    right = right.max(x);
                 }
             }
         }
-        widest
+        right.saturating_sub(left)
     }
 
     /// GPUI renders at the platform scale factor, so only the aspect ratio of
@@ -306,7 +303,10 @@ fn missing_icon_assets_change_the_frame() {
 }
 
 #[test]
-fn numbered_list_user_bubble_does_not_collapse() {
+fn numbered_list_user_message_does_not_collapse() {
+    let empty = capture(|view| {
+        view.sessions = vec![view.active_session.clone()];
+    });
     let plain = capture(|view| {
         view.sessions = vec![view.active_session.clone()];
         view.timeline = vec![TimelineItem::User("Run the tests".to_owned())];
@@ -318,15 +318,15 @@ fn numbered_list_user_bubble_does_not_collapse() {
                 .to_owned(),
         )];
     });
-    let list_width = list.widest_light_run_right_half();
-    let plain_width = plain.widest_light_run_right_half();
+    let list_width = list.changed_text_span_from(&empty);
+    let plain_width = plain.changed_text_span_from(&empty);
     assert!(
-        list_width > 700,
-        "the numbered-list bubble collapsed to {list_width}px"
+        list_width > list.width / 6,
+        "the numbered-list message collapsed to {list_width}px"
     );
     assert!(
         plain_width < list_width,
-        "a short message stays content-sized ({plain_width}px) while a list takes a definite width ({list_width}px)"
+        "a short message ({plain_width}px) paints narrower than a list ({list_width}px)"
     );
 }
 
@@ -488,18 +488,18 @@ fn run_states_render_distinct_consistent_frames() {
 }
 
 #[test]
-fn settings_agents_scrolls_and_paints_different_frames_at_1280x800() {
-    let top = capture(|view| {
+fn settings_pages_paint_different_frames_at_1280x800() {
+    let agents = capture(|view| {
         view.show_surface(CoveringSurface::Settings(SettingsSection::Agents));
     });
-    let scrolled = capture(|view| {
-        view.show_surface(CoveringSurface::Settings(SettingsSection::Agents));
-        view.settings_scroll_handle.scroll_to_bottom();
+    let transcript = capture(|view| {
+        view.show_surface(CoveringSurface::Settings(SettingsSection::Transcript));
     });
+    assert!(agents.distinct_colors() > 8, "Settings must paint its rows");
     assert_ne!(
-        top.fingerprint(),
-        scrolled.fingerprint(),
-        "scrolling Settings -> Agents at 1280x800 must reveal clipped rows"
+        agents.fingerprint(),
+        transcript.fingerprint(),
+        "each settings page must paint its own rows at 1280x800"
     );
 }
 
@@ -525,7 +525,6 @@ fn settings_workers_inline_error_and_failed_row_paint_at_1280x800() {
              port are correct."
                 .to_owned(),
         );
-        view.settings_scroll_handle.scroll_to_bottom();
     });
     assert_ne!(
         baseline.fingerprint(),

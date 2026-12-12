@@ -1,6 +1,6 @@
 use super::*;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Role, ScrollDelta, TestAppContext, point, px, size};
+use gpui_kit::{Role, TestAppContext, px, size};
 
 #[test]
 fn model_choice_labels_preserve_overlapping_provider_models_and_fallbacks() {
@@ -292,7 +292,7 @@ fn reasoning_visibility_toggle_round_trips(cx: &mut TestAppContext) {
     let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
         assert!(!view.show_reasoning);
-        view.show_surface(CoveringSurface::Settings(SettingsSection::Agents));
+        view.show_surface(CoveringSurface::Settings(SettingsSection::Transcript));
         view
     });
     cx.run_until_parked();
@@ -321,19 +321,12 @@ fn output_detail_choices_round_trip(cx: &mut TestAppContext) {
     let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
         assert_eq!(view.output_detail, crate::state::OutputDetail::Medium);
-        view.show_surface(CoveringSurface::Settings(SettingsSection::Agents));
+        view.show_surface(CoveringSurface::Settings(SettingsSection::Transcript));
         view
     });
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        // The Agents card carries the display preferences above the output
-        // detail row, so the row is below the fold at this window size.
-        window.scroll(
-            "settings-content",
-            ScrollDelta::Pixels(point(px(0.), px(-160.))),
-            cx,
-        );
         window
             .within("settings-dialog")
             .click(("output-detail", 0usize), cx);
@@ -372,14 +365,14 @@ fn output_detail_choices_round_trip(cx: &mut TestAppContext) {
 }
 
 /// The settings that describe how much of the agent's own output the
-/// transcript shows belong to the Agents section, not to Appearance, which is
+/// transcript shows have a Transcript page, not a place in Appearance, which is
 /// about the window's look.
 #[gpui_kit::test]
-fn agent_output_settings_live_in_the_agents_section(cx: &mut TestAppContext) {
+fn agent_output_settings_live_on_the_transcript_page(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
-        view.show_surface(CoveringSurface::Settings(SettingsSection::Agents));
+        view.show_surface(CoveringSurface::Settings(SettingsSection::Transcript));
         view
     });
     cx.run_until_parked();

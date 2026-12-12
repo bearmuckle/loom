@@ -826,7 +826,9 @@ impl LoomView {
             worker_nodes,
             worker_node_polls_scheduled: BTreeSet::new(),
             workspace_config,
-            settings_scroll_handle: ScrollHandle::new(),
+            settings_state: None,
+            settings_state_subscription: None,
+            settings_synced_section: std::cell::Cell::new(None),
             node_input_initial: String::new(),
             node_token_initial: String::new(),
             node_input_state: None,
@@ -1264,7 +1266,9 @@ impl LoomView {
             worker_nodes: demo_mode.then(Self::demo_worker_node).into_iter().collect(),
             worker_node_polls_scheduled: BTreeSet::new(),
             workspace_config: WorkspaceConfig::default(),
-            settings_scroll_handle: ScrollHandle::new(),
+            settings_state: None,
+            settings_state_subscription: None,
+            settings_synced_section: std::cell::Cell::new(None),
             node_input_initial,
             node_token_initial,
             node_input_state: None,
@@ -1532,7 +1536,9 @@ impl LoomView {
             worker_nodes,
             worker_node_polls_scheduled: BTreeSet::new(),
             workspace_config,
-            settings_scroll_handle: ScrollHandle::new(),
+            settings_state: None,
+            settings_state_subscription: None,
+            settings_synced_section: std::cell::Cell::new(None),
             node_input_initial: String::new(),
             node_token_initial: String::new(),
             node_input_state: None,
@@ -1962,7 +1968,9 @@ impl LoomView {
             worker_nodes,
             worker_node_polls_scheduled: BTreeSet::new(),
             workspace_config,
-            settings_scroll_handle: ScrollHandle::new(),
+            settings_state: None,
+            settings_state_subscription: None,
+            settings_synced_section: std::cell::Cell::new(None),
             node_input_initial: String::new(),
             node_token_initial: String::new(),
             node_input_state: None,
@@ -2096,9 +2104,16 @@ impl LoomView {
         })
     }
 
-    fn scroll_workers_settings_to_bottom(&self) {
-        if self.settings_section() == Some(SettingsSection::Workers) {
-            self.settings_scroll_handle.scroll_to_bottom();
+    /// Brings the worker connect form, with its error and the newest worker
+    /// row above it, into view on the Workers settings page.
+    pub(crate) fn reveal_worker_connect_form(&self, cx: &mut App) {
+        if self.settings_section() != Some(SettingsSection::Workers) {
+            return;
+        }
+        if let Some(state) = self.settings_state.clone() {
+            state.update(cx, |state, cx| {
+                state.reveal_item(WORKER_CONNECT_SETTING_ID, cx);
+            });
         }
     }
 
@@ -2121,7 +2136,7 @@ impl LoomView {
         self.worker_connect_error = None;
         if let Err(message) = validate_worker_connect_url(&url, true) {
             self.worker_connect_error = Some(message);
-            self.scroll_workers_settings_to_bottom();
+            self.reveal_worker_connect_form(cx);
             cx.notify();
             return;
         }
@@ -2129,14 +2144,14 @@ impl LoomView {
             Ok(id) => id,
             Err(message) => {
                 self.worker_connect_error = Some(message);
-                self.scroll_workers_settings_to_bottom();
+                self.reveal_worker_connect_form(cx);
                 cx.notify();
                 return;
             }
         };
         // Keep the new in-progress row and its Remove button on screen even
         // when earlier workers fill the 1280x800 Settings viewport.
-        self.scroll_workers_settings_to_bottom();
+        self.reveal_worker_connect_form(cx);
         // The token is optional: without one the client connects unsigned and
         // signs in with GitHub, and with one it is an operator connection that
         // works exactly as before.
@@ -2320,7 +2335,7 @@ impl LoomView {
                             Some(&submitted_token),
                             cleanup_failed,
                         );
-                        view.scroll_workers_settings_to_bottom();
+                        view.reveal_worker_connect_form(cx);
                     }
                     Err(_) => {}
                 }
@@ -2353,7 +2368,7 @@ impl LoomView {
         self.worker_connect_error = None;
         if let Err(message) = validate_worker_connect_url(&url, false) {
             self.worker_connect_error = Some(message);
-            self.scroll_workers_settings_to_bottom();
+            self.reveal_worker_connect_form(cx);
             cx.notify();
             return;
         }
@@ -2361,12 +2376,12 @@ impl LoomView {
             Ok(id) => id,
             Err(message) => {
                 self.worker_connect_error = Some(message);
-                self.scroll_workers_settings_to_bottom();
+                self.reveal_worker_connect_form(cx);
                 cx.notify();
                 return;
             }
         };
-        self.scroll_workers_settings_to_bottom();
+        self.reveal_worker_connect_form(cx);
         // Without a token the browser connects unsigned and signs in with
         // GitHub; with one it is an operator connection as before.
         let submitted_url = url.clone();
@@ -2507,7 +2522,7 @@ impl LoomView {
                             Some(&token),
                             cleanup_failed,
                         );
-                        view.scroll_workers_settings_to_bottom();
+                        view.reveal_worker_connect_form(cx);
                     }
                     Err(_) => {}
                 }
@@ -2594,7 +2609,7 @@ impl LoomView {
                             Some(&token),
                             false,
                         );
-                        view.scroll_workers_settings_to_bottom();
+                        view.reveal_worker_connect_form(cx);
                     }
                     Err(_) => {}
                 }

@@ -3,7 +3,7 @@
 
 use super::*;
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
-use gpui_kit::{Role, ScrollDelta, TestAppContext, point, px, size};
+use gpui_kit::{Role, TestAppContext, px, size};
 
 fn sample_worker(id: u64, name: &str, url: &str) -> WorkerNodeEntry {
     WorkerNodeEntry {
@@ -34,7 +34,7 @@ fn sample_worker(id: u64, name: &str, url: &str) -> WorkerNodeEntry {
 }
 
 #[gpui_kit::test]
-fn settings_overlay_exposes_dialog_semantics_and_scrolls_to_clipped_rows_at_1280x800(
+fn settings_overlay_exposes_dialog_semantics_and_lists_its_pages_at_1280x800(
     cx: &mut TestAppContext,
 ) {
     cx.update(gpui_kit::init);
@@ -62,49 +62,48 @@ fn settings_overlay_exposes_dialog_semantics_and_scrolls_to_clipped_rows_at_1280
         assert_eq!(close.role(), Some(Role::Button));
         assert_eq!(close.label(), Some("Close settings"));
 
-        let nav = window.within("settings-dialog").find("settings-nav");
-        assert_eq!(nav.role(), Some(Role::TabList));
-        let tabs = window.within("settings-dialog").find_all_by_role(Role::Tab);
-        assert_eq!(tabs.len(), SETTINGS_SECTIONS.len());
-        assert_eq!(tabs[0].label(), Some("Agents"));
+        // The page list names every section.
+        for (_, label) in SETTINGS_SECTIONS {
+            assert!(
+                window
+                    .within("settings-dialog")
+                    .try_find_by_label(label)
+                    .is_some(),
+                "the settings page list must name {label}"
+            );
+        }
+    })
+    .unwrap();
 
-        // At 1280x800 the Agents pane overflows vertically; the scroll handle
-        // reports scrollable overflow and scrolling reaches the bottom row.
-        let view = window.root::<LoomView>().unwrap().unwrap();
-        let max_offset = view.read(cx).settings_scroll_handle.max_offset().y;
-        assert!(
-            max_offset > px(0.),
-            "Settings -> Agents should overflow and be scrollable at 1280x800"
+    // Selecting a page in the list shows its section, and the rows of a page
+    // sit inside the settings content.
+    let view = cx
+        .update_window(handle.into(), |_, window, _| {
+            window.root::<LoomView>().unwrap().unwrap()
+        })
+        .unwrap();
+    let transcript = settings_page_index(SettingsSection::Transcript);
+    cx.update(|cx| select_settings_page(&view, transcript, cx));
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).settings_section(),
+            Some(SettingsSection::Transcript)
         );
         let content_bounds = window
             .within("settings-dialog")
             .find("settings-content")
             .bounds();
-        window.scroll(
-            "settings-content",
-            ScrollDelta::Pixels(point(px(0.), -(max_offset + px(40.)))),
-            cx,
-        );
-        let bottom_choice = window
+        let choice = window
             .within("settings-dialog")
             .find(("output-detail", 0usize));
-        assert!(bottom_choice.visible());
+        assert!(choice.visible());
         assert!(
-            bottom_choice.bounds().bottom() <= content_bounds.bottom(),
-            "scrolling Settings must bring the bottom row fully into view: {:?} vs {:?}",
-            bottom_choice.bounds(),
+            choice.bounds().bottom() <= content_bounds.bottom(),
+            "a settings row must sit inside the settings content: {:?} vs {:?}",
+            choice.bounds(),
             content_bounds
-        );
-
-        // Switching sections resets the scroll offset to the top.
-        window
-            .within("settings-dialog")
-            .click(("settings-section", 2usize), cx);
-        window.render_frame(cx);
-        assert_eq!(
-            view.read(cx).settings_scroll_handle.offset().y,
-            px(0.),
-            "switching Settings sections must reset the scroll offset"
         );
     })
     .unwrap();
@@ -268,7 +267,7 @@ fn failed_worker_connect_stays_on_screen_with_remove_control_at_1280x800(cx: &mu
                 Some("dummy-token-not-real"),
                 false,
             );
-            view.settings_scroll_handle.scroll_to_bottom();
+            view.reveal_worker_connect_form(cx);
             cx.notify();
         });
         window.render_frame(cx);
@@ -538,7 +537,8 @@ fn an_offline_worker_can_be_removed_on_a_phone(cx: &mut TestAppContext) {
             );
             // It may need a scroll, which the pane offers, but not an
             // impossible one.
-            view.update(cx, |view, _| view.settings_scroll_handle.scroll_to_bottom());
+            view.update(cx, |view, cx| view.reveal_worker_connect_form(cx));
+            window.render_frame(cx);
             window.render_frame(cx);
             let remove = window
                 .within("settings-dialog")

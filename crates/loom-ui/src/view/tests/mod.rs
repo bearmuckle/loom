@@ -70,3 +70,22 @@ mod worker_failure_tests;
 mod worker_node_tests;
 mod worker_project_tests;
 mod worker_resume_tests;
+
+/// Selects a settings page the way its page list does: through the settings
+/// layout's state, which the view's section follows.
+pub(super) fn select_settings_page(view: &Entity<LoomView>, page_ix: usize, cx: &mut App) {
+    let state = view
+        .read(cx)
+        .settings_state
+        .clone()
+        .expect("the settings state exists once the view has rendered");
+    state.update(cx, |state, cx| {
+        state.set_selected_index(
+            gpui_kit::component::setting::SelectIndex {
+                page_ix,
+                group_ix: None,
+            },
+            cx,
+        );
+    });
+}

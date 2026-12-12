@@ -23,8 +23,12 @@ pub(crate) const MONO_FONT_SIZE: f32 = 12.6;
 /// Corner radius of the application window.
 const WINDOW_RADIUS: usize = 10;
 
-/// The body size for conversation text in the timeline.
-pub(crate) const CONVERSATION_FONT_SIZE: f32 = 13.65;
+/// The body size for conversation text in the timeline. The transcript is
+/// the page the app is read through, so it sits a step above the chrome.
+pub(crate) const CONVERSATION_FONT_SIZE: f32 = 14.7;
+
+/// The size of a prompt in the timeline: one step above the agent's reply.
+pub(crate) const PROMPT_FONT_SIZE: f32 = 16.8;
 
 /// Alpha-blends `tint` over `base`, used to derive tinted status surfaces from
 /// the active palette instead of hardcoding a second set of colors.
@@ -40,6 +44,8 @@ fn blend(base: Rgba, tint: Rgba, amount: f32) -> Rgba {
 #[derive(Clone, Copy)]
 struct ThemePalette {
     background: Rgba,
+    /// A card lifted off the page: white on paper, a step lighter on ink.
+    raised: Rgba,
     surface: Rgba,
     control: Rgba,
     control_hover: Rgba,
@@ -64,6 +70,7 @@ struct ThemePalette {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ColorRole {
     Background,
+    Raised,
     Surface,
     Control,
     ControlHover,
@@ -93,6 +100,7 @@ enum ColorRole {
 const fn legacy_color_role(value: u32) -> Option<ColorRole> {
     match value {
         0x111318 | 0x10141b | 0x0f1115 => Some(ColorRole::Background),
+        0x1a1d23 => Some(ColorRole::Raised),
         0x14161a | 0x17191f | 0x171c25 | 0x181c26 => Some(ColorRole::Surface),
         0x191c22 | 0x1b1d24 | 0x20242c => Some(ColorRole::Control),
         0x202b3b | 0x25334a | 0x263b58 | 0x293244 => Some(ColorRole::Active),
@@ -128,15 +136,22 @@ impl ThemePalette {
         let warning: Rgba = colors.warning.into();
         let info: Rgba = colors.info.into();
         let tint = if theme.is_dark() { 0.18 } else { 0.12 };
+        let foreground: Rgba = colors.foreground.into();
+        let raised = if theme.is_dark() {
+            blend(background, foreground, 0.04)
+        } else {
+            blend(background, gpui_kit::rgb(0xffffff), 0.75)
+        };
         Self {
             background,
+            raised,
             surface: colors.sidebar.into(),
             control: colors.secondary.into(),
             control_hover: colors.secondary_hover.into(),
             active: colors.list_active.into(),
             border: colors.border.into(),
             border_strong: colors.input.into(),
-            foreground: colors.foreground.into(),
+            foreground,
             muted_foreground: colors.muted_foreground.into(),
             accent: colors.primary.into(),
             accent_foreground: colors.primary_foreground.into(),
@@ -155,6 +170,7 @@ impl ThemePalette {
     fn role(self, role: ColorRole) -> Rgba {
         match role {
             ColorRole::Background => self.background,
+            ColorRole::Raised => self.raised,
             ColorRole::Surface => self.surface,
             ColorRole::Control => self.control,
             ColorRole::ControlHover => self.control_hover,
@@ -185,10 +201,15 @@ impl ThemePalette {
     }
 }
 
-/// A Catppuccin flavor: the 26 named palette colors plus the foreground used
-/// on filled accent surfaces.
+/// A Loom palette: named tones from the page ground to the strongest text,
+/// plus the hues used for actions and status, and the foreground used on
+/// filled accent surfaces.
+///
+/// Both modes share one calm, low-chroma ground (paper or ink) with a single
+/// indigo action color, so the conversation reads like a document and color is
+/// reserved for what needs attention.
 #[derive(Clone, Copy)]
-struct Catppuccin {
+struct Palette {
     base: u32,
     mantle: u32,
     crust: u32,
@@ -219,73 +240,74 @@ struct Catppuccin {
     on_accent: u32,
 }
 
-/// Catppuccin Mocha (dark), the palette the dark theme is built from.
-const MOCHA: Catppuccin = Catppuccin {
-    base: 0x1e1e2e,
-    mantle: 0x181825,
-    crust: 0x11111b,
-    surface0: 0x313244,
-    surface1: 0x45475a,
-    surface2: 0x585b70,
-    overlay0: 0x6c7086,
-    overlay1: 0x7f849c,
-    text: 0xcdd6f4,
-    subtext1: 0xbac2de,
-    subtext0: 0xa6adc8,
-    lavender: 0xb4befe,
-    blue: 0x89b4fa,
-    sapphire: 0x74c7ec,
-    sky: 0x89dceb,
-    teal: 0x94e2d5,
-    green: 0xa6e3a1,
-    yellow: 0xf9e2af,
-    peach: 0xfab387,
-    maroon: 0xeba0ac,
-    red: 0xf38ba8,
-    mauve: 0xcba6f7,
-    pink: 0xf5c2e7,
-    flamingo: 0xf2cdcd,
-    rosewater: 0xf5e0dc,
-    on_accent: 0x1e1e2e,
+/// Ink (dark): a warm near-black ground with an indigo action color.
+const INK: Palette = Palette {
+    base: 0x161615,
+    mantle: 0x1b1b19,
+    crust: 0x0f0f0e,
+    surface0: 0x2a2926,
+    surface1: 0x383631,
+    surface2: 0x4a4843,
+    overlay0: 0x6f6c65,
+    overlay1: 0x8a877f,
+    text: 0xecebe6,
+    subtext1: 0xcfcdc6,
+    subtext0: 0xa8a69e,
+    lavender: 0xa3adff,
+    blue: 0x8c99ff,
+    sapphire: 0x7483f0,
+    sky: 0xb3bcff,
+    teal: 0x6cc4b4,
+    green: 0x7cc79a,
+    yellow: 0xe0b85c,
+    peach: 0xe8a070,
+    maroon: 0xe0796a,
+    red: 0xf08a7a,
+    mauve: 0xb9a2f0,
+    pink: 0xe8a0cc,
+    flamingo: 0xf4a595,
+    rosewater: 0xf4f2ec,
+    on_accent: 0x161615,
 };
 
-/// Catppuccin Latte (light), the palette the light theme is built from.
-const LATTE: Catppuccin = Catppuccin {
-    base: 0xeff1f5,
-    mantle: 0xe6e9ef,
-    crust: 0xdce0e8,
-    surface0: 0xccd0da,
-    surface1: 0xbcc0cc,
-    surface2: 0xacb0be,
-    overlay0: 0x9ca0b0,
-    overlay1: 0x8c8fa1,
-    text: 0x4c4f69,
-    subtext1: 0x5c5f77,
-    subtext0: 0x6c6f85,
-    lavender: 0x7287fd,
-    blue: 0x1e66f5,
-    sapphire: 0x209fb5,
-    sky: 0x04a5e5,
-    teal: 0x179299,
-    green: 0x40a02b,
-    yellow: 0xdf8e1d,
-    peach: 0xfe640b,
-    maroon: 0xe64553,
-    red: 0xd20f39,
-    mauve: 0x8839ef,
-    pink: 0xea76cb,
-    flamingo: 0xdd7878,
-    rosewater: 0xdc8a78,
-    on_accent: 0xeff1f5,
+/// Paper (light): a warm off-white ground with ink text and an indigo action
+/// color. Status hues are darkened so they keep 4.5:1 as text on the page.
+const PAPER: Palette = Palette {
+    base: 0xf6f5f1,
+    mantle: 0xefede7,
+    crust: 0xe2dfd6,
+    surface0: 0xe4e1d8,
+    surface1: 0xd8d4c9,
+    surface2: 0xc4bfb2,
+    overlay0: 0x9a968c,
+    overlay1: 0x85817a,
+    text: 0x1d1d1b,
+    subtext1: 0x3a3935,
+    subtext0: 0x5f5e58,
+    lavender: 0x4a5bd6,
+    blue: 0x3346c9,
+    sapphire: 0x2a3aa8,
+    sky: 0x4d61e0,
+    teal: 0x23756b,
+    green: 0x2f7a4c,
+    yellow: 0x8a5d0c,
+    peach: 0xa94e1b,
+    maroon: 0x9e3526,
+    red: 0xb3402f,
+    mauve: 0x6b4fbf,
+    pink: 0xa8467f,
+    flamingo: 0xc25a47,
+    rosewater: 0xffffff,
+    on_accent: 0xffffff,
 };
 
 fn hex(value: u32) -> SharedString {
     format!("#{value:06x}").into()
 }
 
-/// Builds a complete component theme from a Catppuccin flavor so both modes
-/// stay in sync and every role resolves to a canonical palette color.
-fn catppuccin_theme(name: &str, mode: ThemeMode, p: Catppuccin) -> Rc<ThemeConfig> {
+/// Builds a complete component theme from a palette so both modes stay in
+/// sync and every role resolves to a named palette tone.
+fn palette_theme(name: &str, mode: ThemeMode, p: Palette) -> Rc<ThemeConfig> {
     let mut c = ThemeConfigColors::default();
     // `accent` is gpui-component's neutral highlight fill (ghost-button hover,
     // menu/list selection). The blue action color lives in `primary`/`ring`/
@@ -427,8 +449,8 @@ fn catppuccin_theme(name: &str, mode: ThemeMode, p: Catppuccin) -> Rc<ThemeConfi
     // component library and the hand-rolled chrome in step.
     theme.font_size = Some(BASE_FONT_SIZE);
     theme.mono_font_size = Some(MONO_FONT_SIZE);
-    theme.radius = Some(4);
-    theme.radius_lg = Some(6);
+    theme.radius = Some(6);
+    theme.radius_lg = Some(10);
     theme.window_radius = Some(WINDOW_RADIUS);
     theme.shadow = Some(false);
     theme.colors = c;
@@ -487,12 +509,12 @@ pub(crate) trait WindowCorners: Styled + Sized {
 
 impl<T: Styled> WindowCorners for T {}
 
-fn mocha_theme() -> Rc<ThemeConfig> {
-    catppuccin_theme("Loom Mocha", ThemeMode::Dark, MOCHA)
+fn ink_theme() -> Rc<ThemeConfig> {
+    palette_theme("Loom Ink", ThemeMode::Dark, INK)
 }
 
-fn latte_theme() -> Rc<ThemeConfig> {
-    catppuccin_theme("Loom Latte", ThemeMode::Light, LATTE)
+fn paper_theme() -> Rc<ThemeConfig> {
+    palette_theme("Loom Paper", ThemeMode::Light, PAPER)
 }
 
 thread_local! {
@@ -542,7 +564,7 @@ pub(crate) fn rgb(value: u32) -> Rgba {
 pub(crate) fn apply_theme(appearance: WindowAppearance, cx: &mut App) {
     gpui_kit::component::Theme::change(appearance, None, cx);
     let dark = Theme::global(cx).is_dark();
-    let theme = if dark { mocha_theme() } else { latte_theme() };
+    let theme = if dark { ink_theme() } else { paper_theme() };
     let mode = if dark {
         ThemeMode::Dark
     } else {
@@ -564,43 +586,33 @@ pub(crate) fn change_color(kind: loom_protocol::WorkspaceChangeKind) -> Rgba {
 #[cfg(test)]
 mod tests {
     use super::{
-        WINDOW_CORNERS, WindowCorners as _, change_color, latte_theme, legacy_color_role,
-        mocha_theme, sync_conversation_corners,
+        WINDOW_CORNERS, WindowCorners as _, change_color, ink_theme, legacy_color_role,
+        paper_theme, sync_conversation_corners,
     };
     use gpui_kit::{Corners, Styled as _, div, px};
 
     #[test]
-    fn theme_configs_define_canonical_catppuccin_palettes() {
-        let mocha = mocha_theme();
-        let latte = latte_theme();
-        assert_eq!(mocha.name, "Loom Mocha");
-        assert_eq!(mocha.mode, gpui_kit::component::ThemeMode::Dark);
-        assert_eq!(latte.name, "Loom Latte");
-        assert_eq!(latte.mode, gpui_kit::component::ThemeMode::Light);
+    fn theme_configs_define_the_ink_and_paper_palettes() {
+        let ink = ink_theme();
+        let paper = paper_theme();
+        assert_eq!(ink.name, "Loom Ink");
+        assert_eq!(ink.mode, gpui_kit::component::ThemeMode::Dark);
+        assert_eq!(paper.name, "Loom Paper");
+        assert_eq!(paper.mode, gpui_kit::component::ThemeMode::Light);
 
-        // Mocha uses the dark flavor's base, text, and accent colors.
-        assert_eq!(mocha.colors.background.as_deref(), Some("#1e1e2e"));
-        assert_eq!(mocha.colors.sidebar.as_deref(), Some("#181825"));
-        assert_eq!(mocha.colors.border.as_deref(), Some("#313244"));
-        assert_eq!(mocha.colors.foreground.as_deref(), Some("#cdd6f4"));
-        assert_eq!(mocha.colors.primary.as_deref(), Some("#89b4fa"));
-        assert_eq!(mocha.colors.success.as_deref(), Some("#a6e3a1"));
-        assert_eq!(mocha.colors.danger.as_deref(), Some("#f38ba8"));
-        assert_eq!(mocha.colors.warning.as_deref(), Some("#f9e2af"));
-        assert_eq!(mocha.colors.info.as_deref(), Some("#cba6f7"));
+        assert_eq!(ink.colors.background.as_deref(), Some("#161615"));
+        assert_eq!(ink.colors.sidebar.as_deref(), Some("#1b1b19"));
+        assert_eq!(ink.colors.foreground.as_deref(), Some("#ecebe6"));
+        assert_eq!(ink.colors.primary.as_deref(), Some("#8c99ff"));
 
-        // Latte uses the light flavor's base, text, and accent colors.
-        assert_eq!(latte.colors.background.as_deref(), Some("#eff1f5"));
-        assert_eq!(latte.colors.sidebar.as_deref(), Some("#e6e9ef"));
-        assert_eq!(latte.colors.border.as_deref(), Some("#ccd0da"));
-        assert_eq!(latte.colors.foreground.as_deref(), Some("#4c4f69"));
-        assert_eq!(latte.colors.primary.as_deref(), Some("#1e66f5"));
-        assert_eq!(latte.colors.success.as_deref(), Some("#40a02b"));
-        assert_eq!(latte.colors.danger.as_deref(), Some("#d20f39"));
-        assert_eq!(latte.colors.warning.as_deref(), Some("#df8e1d"));
-        assert_eq!(latte.colors.info.as_deref(), Some("#8839ef"));
+        assert_eq!(paper.colors.background.as_deref(), Some("#f6f5f1"));
+        assert_eq!(paper.colors.sidebar.as_deref(), Some("#efede7"));
+        assert_eq!(paper.colors.foreground.as_deref(), Some("#1d1d1b"));
+        assert_eq!(paper.colors.primary.as_deref(), Some("#3346c9"));
+        assert_eq!(paper.colors.success.as_deref(), Some("#2f7a4c"));
+        assert_eq!(paper.colors.danger.as_deref(), Some("#b3402f"));
 
-        for theme in [&mocha, &latte] {
+        for theme in [&ink, &paper] {
             // The window frame is rounded and as subtle as other borders.
             assert_eq!(theme.window_radius, Some(10));
             assert_eq!(theme.colors.window_border, theme.colors.border);

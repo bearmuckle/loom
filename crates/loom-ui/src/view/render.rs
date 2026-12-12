@@ -6,6 +6,10 @@ mod dialogs;
 mod inspector;
 mod pickers;
 mod root;
+mod settings;
+pub(super) use settings::WORKER_CONNECT_SETTING_ID;
+#[cfg(test)]
+pub(super) use settings::settings_page_index;
 pub(super) mod sidebar;
 mod tool;
 

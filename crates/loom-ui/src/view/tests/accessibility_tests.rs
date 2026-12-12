@@ -38,70 +38,85 @@ fn session_snapshot(
 fn settings_switches_report_role_label_and_checked_state(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     for auto_approve in [true, false] {
-        let handle = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
-            let view = cx.new(|cx| {
-                let mut view = LoomView::new_for_test(cx.focus_handle());
-                view.auto_approve_actions = auto_approve;
-                view.ask_before_destructive_actions = !auto_approve;
-                view.show_reasoning = !auto_approve;
-                view.show_issue_references = auto_approve;
-                view.show_pull_request_references = auto_approve;
-                view.workspace_config.auto_archive_completed_agents = auto_approve;
-                view.workspace_config.auto_title_projects = auto_approve;
-                view.show_surface(CoveringSurface::Settings(SettingsSection::Agents));
-                view
+        // The transcript switches have a settings page of their own.
+        for (section, switches) in [
+            (
+                SettingsSection::Agents,
+                vec![
+                    (
+                        "session-auto-approve-toggle",
+                        "Auto-approve non-destructive actions",
+                        auto_approve,
+                    ),
+                    (
+                        "session-ask-before-destructive-toggle",
+                        "Ask before destructive actions",
+                        !auto_approve,
+                    ),
+                    (
+                        "auto-archive-completed-agents-toggle",
+                        "Auto-archive completed sub agents",
+                        auto_approve,
+                    ),
+                    (
+                        "auto-title-projects-toggle",
+                        "Automatic project titles",
+                        auto_approve,
+                    ),
+                ],
+            ),
+            (
+                SettingsSection::Transcript,
+                vec![
+                    (
+                        "show-reasoning-toggle",
+                        "Show model reasoning",
+                        !auto_approve,
+                    ),
+                    (
+                        "show-issue-references-toggle",
+                        "Session issue links",
+                        auto_approve,
+                    ),
+                    (
+                        "show-pull-request-references-toggle",
+                        "Session pull request links",
+                        auto_approve,
+                    ),
+                ],
+            ),
+        ] {
+            let handle = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
+                let view = cx.new(|cx| {
+                    let mut view = LoomView::new_for_test(cx.focus_handle());
+                    view.auto_approve_actions = auto_approve;
+                    view.ask_before_destructive_actions = !auto_approve;
+                    view.show_reasoning = !auto_approve;
+                    view.show_issue_references = auto_approve;
+                    view.show_pull_request_references = auto_approve;
+                    view.workspace_config.auto_archive_completed_agents = auto_approve;
+                    view.workspace_config.auto_title_projects = auto_approve;
+                    view.show_surface(CoveringSurface::Settings(section));
+                    view
+                });
+                Root::new(view, window, cx)
             });
-            Root::new(view, window, cx)
-        });
-        cx.update_window(handle.into(), |_, window, cx| {
-            window.render_frame(cx);
-            let settings = window.within("settings-dialog");
-
-            for (id, expected_label, expected_checked) in [
-                (
-                    "session-auto-approve-toggle",
-                    "Auto-approve non-destructive actions",
-                    auto_approve,
-                ),
-                (
-                    "session-ask-before-destructive-toggle",
-                    "Ask before destructive actions",
-                    !auto_approve,
-                ),
-                (
-                    "auto-archive-completed-agents-toggle",
-                    "Auto-archive completed sub agents",
-                    auto_approve,
-                ),
-                (
-                    "auto-title-projects-toggle",
-                    "Automatic project titles",
-                    auto_approve,
-                ),
-                (
-                    "show-reasoning-toggle",
-                    "Show model reasoning",
-                    !auto_approve,
-                ),
-                (
-                    "show-issue-references-toggle",
-                    "Session issue links",
-                    auto_approve,
-                ),
-                (
-                    "show-pull-request-references-toggle",
-                    "Session pull request links",
-                    auto_approve,
-                ),
-            ] {
-                let switch = settings.find(id);
-                assert!(switch.role().is_some(), "{id} must publish an a11y role");
-                assert_eq!(switch.role(), Some(Role::Switch), "{id} role");
-                assert_eq!(switch.label(), Some(expected_label), "{id} label");
-                assert_eq!(switch.checked(), Some(expected_checked), "{id} checked");
-            }
-        })
-        .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| {
+                // The settings layout picks its page on the first frame, so
+                // the second draws the page the view asked for.
+                window.render_frame(cx);
+                window.render_frame(cx);
+                let settings = window.within("settings-dialog");
+                for (id, expected_label, expected_checked) in switches {
+                    let switch = settings.find(id);
+                    assert!(switch.role().is_some(), "{id} must publish an a11y role");
+                    assert_eq!(switch.role(), Some(Role::Switch), "{id} role");
+                    assert_eq!(switch.label(), Some(expected_label), "{id} label");
+                    assert_eq!(switch.checked(), Some(expected_checked), "{id} checked");
+                }
+            })
+            .unwrap();
+        }
     }
 }
 
