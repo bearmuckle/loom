@@ -113,6 +113,19 @@ pub(crate) fn initial_worker_token(worker: &InitialWorker) -> String {
     read_secret(&token_file()).unwrap_or_default()
 }
 
+/// Forgets the worker this client was set up with, so the next start shows the
+/// setup screen. The worker itself is left as it is.
+#[cfg(all(not(target_family = "wasm"), not(test)))]
+pub(crate) fn forget_initial_worker() {
+    for path in [worker_file(), token_file()] {
+        if let Err(error) = fs::remove_file(&path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("[loom-ui] could not remove '{}': {error}", path.display());
+        }
+    }
+}
+
 #[cfg(all(not(target_family = "wasm"), not(test)))]
 fn worker_file() -> std::path::PathBuf {
     loom_core::config_dir().join("initial-worker.json")
@@ -232,6 +245,12 @@ mod test_store {
         *store = worker.map(|worker| (worker, Some(token.to_owned())));
     }
 
+    pub(super) fn clear() {
+        *STORE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
     pub(super) fn token(worker: &InitialWorker) -> String {
         if worker.local {
             return String::new();
@@ -243,6 +262,11 @@ mod test_store {
             .and_then(|(_, token)| token.clone())
             .unwrap_or_default()
     }
+}
+
+#[cfg(test)]
+pub(crate) fn forget_initial_worker() {
+    test_store::clear();
 }
 
 #[cfg(test)]

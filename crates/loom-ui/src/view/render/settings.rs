@@ -919,18 +919,21 @@ impl LoomView {
                 )
                 // The worker a browser page started with can be removed too:
                 // otherwise a page whose worker is gone has no way to forget it.
-                .when(!node.is_local || self.browser_client, |element| {
-                    element.child(
-                        Button::new(format!("remove-worker-node-{id}"))
-                            .label("Remove")
-                            .accessibility_label(format!("Remove {display_name}"))
-                            .ghost()
-                            .small()
-                            .on_click(
-                                cx.listener(move |view, _, _, cx| view.remove_worker_node(id, cx)),
-                            ),
-                    )
-                })
+                .when(
+                    !node.is_local || self.startup_worker_removable(),
+                    |element| {
+                        element.child(
+                            Button::new(format!("remove-worker-node-{id}"))
+                                .label("Remove")
+                                .accessibility_label(format!("Remove {display_name}"))
+                                .ghost()
+                                .small()
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.remove_worker_node(id, cx)
+                                })),
+                        )
+                    },
+                )
         }));
         list.into_any_element()
     }

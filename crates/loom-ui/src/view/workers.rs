@@ -245,9 +245,22 @@ impl LoomView {
         true
     }
 
-    /// Removes the worker a browser page started with: forgets its saved
-    /// connection and sign-in, takes `?remote=` out of the address so a reload
-    /// does not bring it back, and returns to the page with no worker.
+    /// Whether the worker this client started with can be removed: a browser
+    /// page forgets its saved address, and the desktop client forgets the
+    /// worker it was set up with. A client opened with no startup worker has
+    /// nothing to forget.
+    pub(crate) fn startup_worker_removable(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        let set_up = self.startup.is_some();
+        #[cfg(target_family = "wasm")]
+        let set_up = false;
+        self.browser_client || set_up
+    }
+
+    /// Removes the worker this client started with: forgets its saved
+    /// connection and sign-in and returns to the screen that offers a worker.
+    /// A browser also takes `?remote=` out of the page address, so a reload
+    /// does not bring it back. A worker running on this machine keeps running.
     fn forget_startup_worker(&mut self, cx: &mut Context<Self>) {
         let node = self
             .worker_nodes
@@ -259,7 +272,15 @@ impl LoomView {
             self.node_workspaces.remove(&node.status.node_id);
             self.remembered_identities.remove(&node.status.node_id);
         }
-        if let Some(url) = self.backend_endpoint.clone() {
+        #[cfg(not(target_family = "wasm"))]
+        let endpoint = self
+            .startup
+            .as_ref()
+            .map(|startup| startup.url.clone())
+            .or_else(|| self.backend_endpoint.clone());
+        #[cfg(target_family = "wasm")]
+        let endpoint = self.backend_endpoint.clone();
+        if let Some(url) = endpoint {
             let key = crate::identity_store::worker_key(Some(&url));
             crate::identity_store::clear(&key);
             crate::credential_store::clear(&key);
@@ -278,12 +299,20 @@ impl LoomView {
                 focus_handle,
             );
         }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            crate::worker_setup::forget_initial_worker();
+            if let Some(startup) = self.startup.take() {
+                let focus_handle = self.composer_focus_handle.clone();
+                *self = LoomView::new_setup(&startup.options, None, None, focus_handle);
+            }
+        }
         self.record_status("Removed the worker");
         cx.notify();
     }
 
     pub(crate) fn remove_worker_node(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.browser_client && id == ACTIVE_BACKEND_NODE_ENTRY_ID {
+        if self.startup_worker_removable() && id == ACTIVE_BACKEND_NODE_ENTRY_ID {
             self.forget_startup_worker(cx);
             return;
         }

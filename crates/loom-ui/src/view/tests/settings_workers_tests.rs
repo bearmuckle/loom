@@ -601,3 +601,55 @@ fn a_browser_page_can_remove_its_starting_worker(cx: &mut TestAppContext) {
         .unwrap();
     }
 }
+
+/// The desktop client can forget the worker it was set up with, and shows its
+/// setup screen next.
+#[cfg(not(target_family = "wasm"))]
+#[gpui_kit::test]
+fn the_desktop_client_can_remove_the_worker_it_was_set_up_with(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    crate::worker_setup::save_initial_worker(&crate::worker_setup::InitialWorker {
+        url: "wss://home.example/ws".to_owned(),
+        local: false,
+    });
+    let handle = cx.open_window(size(px(390.), px(800.)), |_, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        let options = UiOptions {
+            project: None,
+            task: String::new(),
+            model: ModelId::new("default"),
+            remote: None,
+            token: None,
+            session: None,
+            reset_state: false,
+            server_binary: None,
+            ca: None,
+            allow_insecure_remote: false,
+        };
+        view.startup = Some(crate::worker_setup::StartupConnection {
+            url: "wss://home.example/ws".to_owned(),
+            token: "t".to_owned(),
+            local: false,
+            options,
+        });
+        let mut home = sample_worker(0, "home", "wss://home.example/ws");
+        home.status.online = false;
+        view.worker_nodes = vec![home];
+        view.show_surface(CoveringSurface::Settings(SettingsSection::Workers));
+        view
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let view = window.root::<LoomView>().unwrap().unwrap();
+        window
+            .within("settings-dialog")
+            .click("remove-worker-node-0", cx);
+        assert!(
+            view.read(cx).setup.is_some(),
+            "the setup screen is shown next"
+        );
+        assert!(crate::worker_setup::load_initial_worker().is_none());
+    })
+    .unwrap();
+}
