@@ -1707,6 +1707,9 @@ pub(crate) fn render_timeline_text_at(
 /// uses `flex_1`, which contributes nothing to a parent's max-content width, so
 /// a right-aligned chat bubble sized to its content shrinks to the item marker
 /// and character-wraps. Callers give such a container a definite width.
+// Nothing calls it since the transcript dropped its chat bubbles; kept with its
+// tests until a content-sized container needs it again.
+#[allow(dead_code)]
 pub(crate) fn has_block_markdown(text: &str) -> bool {
     text.lines().any(|line| {
         let line = line.trim_start();
@@ -1720,6 +1723,7 @@ pub(crate) fn has_block_markdown(text: &str) -> bool {
     })
 }
 
+#[allow(dead_code)]
 fn ordered_list_marker(line: &str) -> bool {
     let digits = line
         .bytes()
