@@ -27,9 +27,6 @@ const WINDOW_RADIUS: usize = 10;
 /// the page the app is read through, so it sits a step above the chrome.
 pub(crate) const CONVERSATION_FONT_SIZE: f32 = 14.7;
 
-/// The size of a prompt in the timeline: one step above the agent's reply.
-pub(crate) const PROMPT_FONT_SIZE: f32 = 16.8;
-
 /// Alpha-blends `tint` over `base`, used to derive tinted status surfaces from
 /// the active palette instead of hardcoding a second set of colors.
 fn blend(base: Rgba, tint: Rgba, amount: f32) -> Rgba {

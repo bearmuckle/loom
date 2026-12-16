@@ -1647,9 +1647,7 @@ pub(crate) fn render_timeline_text(id: String, text: String, color: u32) -> gpui
     render_timeline_text_at(id, text, color, CONVERSATION_FONT_SIZE)
 }
 
-/// Transcript text at a given size in pixels. A prompt reads one step larger
-/// than the agent's reply, so the request that started the work stands out
-/// without a bubble around it.
+/// Transcript text at a given size in pixels.
 pub(crate) fn render_timeline_text_at(
     id: String,
     text: String,

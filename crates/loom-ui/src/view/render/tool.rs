@@ -784,23 +784,28 @@ impl LoomView {
         parent: &Entity<LoomView>,
     ) -> gpui_kit::AnyElement {
         match item {
-            // A prompt reads like the heading of the work that follows it: a
-            // quiet speaker line over larger text and a hairline under it, with
-            // no bubble, so a long transcript reads as one document.
+            // A prompt is told apart from the reply by its container, not by
+            // type size: a tinted card with an accent edge and an accent
+            // speaker label, set in the same text size as the agent's reply.
             TimelineItem::User(text) => {
                 // In a shared session the sender is named with their role, so
                 // a direction reads "Name · Role -> Agent" rather than "You".
                 let speaker = timeline::user_message_speaker(text, &self.collaboration);
+                let accent = rgb(0x60a5fa);
+                let tint = gpui_kit::Rgba { a: 0.09, ..accent };
                 div()
                     .w_full()
+                    .mt_4()
+                    .mb_1()
                     .px_3()
-                    .pt_4()
-                    .pb_3()
+                    .py_3()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .border_b_1()
-                    .border_color(rgb(0x242833))
+                    .rounded_md()
+                    .bg(tint)
+                    .border_l_2()
+                    .border_color(accent)
                     .child(
                         div()
                             .id(("timeline-speaker", index))
@@ -808,14 +813,13 @@ impl LoomView {
                             .role(Role::Label)
                             .aria_value(speaker.clone())
                             .text_xs()
-                            .text_color(rgb(0x8f98a6))
+                            .text_color(accent)
                             .child(speaker),
                     )
-                    .child(render_timeline_text_at(
+                    .child(render_timeline_text(
                         format!("transcript-user-{index}"),
                         text.clone(),
                         0xf3f4f6,
-                        PROMPT_FONT_SIZE,
                     ))
                     .into_any()
             }
