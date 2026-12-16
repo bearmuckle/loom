@@ -6,6 +6,10 @@
 //! projections (`state`), the GPUI view (`view`), window chrome (`theme`), and native platform adapters
 //! (`platform`).
 
+// GPUI's derive macros emit `::gpui::…` paths; alias the Kit as `gpui` so they
+// resolve through it (see gpui-kit's `lib.rs`).
+extern crate gpui_kit as gpui;
+
 #[cfg(any(target_family = "wasm", test))]
 mod assets;
 mod backend_host;
