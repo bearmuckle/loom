@@ -244,12 +244,16 @@ pub fn server_tls_config(tls: &TlsConfig) -> Result<std::sync::Arc<rustls::Serve
     let private_key = rustls_pemfile::private_key(&mut key_reader)
         .map_err(|error| format!("could not parse the TLS private key PEM: {error}"))?
         .ok_or_else(|| "the TLS private key PEM contains no private key".to_owned())?;
-    let server_config = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(certificates, private_key)
-        .map_err(|error| {
-            format!("the TLS certificate and private key cannot be used together: {error}")
-        })?;
+    let server_config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|error| format!("the TLS protocol versions are unsupported: {error}"))?
+    .with_no_client_auth()
+    .with_single_cert(certificates, private_key)
+    .map_err(|error| {
+        format!("the TLS certificate and private key cannot be used together: {error}")
+    })?;
     Ok(std::sync::Arc::new(server_config))
 }
 

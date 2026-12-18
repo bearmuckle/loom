@@ -79,14 +79,22 @@ impl ServerTlsConfig {
             .ok_or_else(|| {
                 LoomError::invalid_request("the TLS private key PEM contains no private key")
             })?;
-        let config = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(certificates, private_key)
-            .map_err(|error| {
-                LoomError::invalid_request(format!(
-                    "the TLS certificate and private key cannot be used together: {error}"
-                ))
-            })?;
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(|error| {
+            LoomError::invalid_request(format!(
+                "the TLS protocol versions are unsupported: {error}"
+            ))
+        })?
+        .with_no_client_auth()
+        .with_single_cert(certificates, private_key)
+        .map_err(|error| {
+            LoomError::invalid_request(format!(
+                "the TLS certificate and private key cannot be used together: {error}"
+            ))
+        })?;
         Ok(Arc::new(config))
     }
 }
@@ -172,9 +180,16 @@ pub(super) fn client_tls_config(ca_pem: &[u8]) -> Result<Arc<rustls::ClientConfi
             "the TLS CA PEM contains no usable certificates",
         ));
     }
+    let builder = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|error| {
+        LoomError::invalid_request(format!(
+            "the TLS protocol versions are unsupported: {error}"
+        ))
+    })?;
     Ok(Arc::new(
-        rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth(),
+        builder.with_root_certificates(roots).with_no_client_auth(),
     ))
 }

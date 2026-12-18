@@ -489,10 +489,17 @@ fn client_tls_config(ca_pem: &[u8]) -> Result<Arc<rustls::ClientConfig>> {
             "the TLS CA PEM contains no usable certificates",
         ));
     }
+    let builder = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|error| {
+        LoomError::invalid_request(format!(
+            "the TLS protocol versions are unsupported: {error}"
+        ))
+    })?;
     Ok(Arc::new(
-        rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth(),
+        builder.with_root_certificates(roots).with_no_client_auth(),
     ))
 }
 
