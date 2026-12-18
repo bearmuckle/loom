@@ -206,11 +206,7 @@ impl ListDelegate for ProjectListDelegate {
         // reaches this point belongs on screen.
         let node_id = self.content.sections.get(section)?.node_id.clone();
         let header = self.content.headers.get(section).cloned();
-        Some(render_worker_section_row(
-            header.as_ref(),
-            &node_id,
-            self.content.layout,
-        ))
+        Some(render_worker_section_row(header.as_ref(), &node_id))
     }
 
     fn render_empty(
@@ -237,7 +233,6 @@ impl ListDelegate for ProjectListDelegate {
 fn render_worker_section_row(
     header: Option<&WorkerSectionHeader>,
     node_id: &str,
-    layout: ResponsiveLayout,
 ) -> gpui_kit::AnyElement {
     let name = header
         .map(|header| header.name.clone())
@@ -258,43 +253,41 @@ fn render_worker_section_row(
         })
         .w_full()
         .px_2()
-        .pt_3()
+        .pt_2()
         .pb_1()
         .child(
             div()
                 .w_full()
+                .pt_2()
+                .border_t_1()
+                .border_color(rgb(0x30343f))
                 .flex()
-                .flex_col()
-                .gap_1()
+                .items_center()
+                .gap_2()
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w(px(8.))
-                                .h(px(8.))
-                                .flex_shrink_0()
-                                .rounded_full()
-                                .bg(dot_color),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_size(layout.nav_row_font_size())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(0xe5e7eb))
-                                .child(name),
-                        ),
+                        .w(px(8.))
+                        .h(px(8.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(dot_color),
                 )
                 .child(
                     div()
-                        .pl(px(16.))
+                        .flex_shrink_0()
+                        .max_w(px(150.))
+                        .truncate()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(0x8f98a6))
+                        .child(name.to_uppercase()),
+                )
+                .child(
+                    div()
+                        .flex_1()
                         .min_w(px(0.))
                         .truncate()
+                        .text_right()
                         .text_xs()
                         .text_color(subtitle_color)
                         .child(subtitle),
