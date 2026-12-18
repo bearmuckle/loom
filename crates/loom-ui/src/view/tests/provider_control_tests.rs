@@ -948,3 +948,25 @@ fn the_providers_page_can_be_scoped_to_any_connected_worker(cx: &mut TestAppCont
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn github_write_access_is_configured_on_the_scoped_worker(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (backend, jobs) = BackendWorker::deferred_for_test();
+    let view = cx.update(|cx| {
+        cx.new(|cx| {
+            let mut view = LoomView::new_for_test(cx.focus_handle());
+            view.node_backends.insert("other-node".to_owned(), backend);
+            view.providers_node_id = Some("other-node".to_owned());
+            view
+        })
+    });
+    view.update(cx, |view, cx| view.toggle_github_write_access(true, cx));
+    let job = jobs
+        .try_recv()
+        .expect("the write-access change reaches the scoped worker");
+    assert!(matches!(
+        job.request.request,
+        ClientRequest::Provider(ProviderRequest::ConfigureGitHubWriteAccess { enabled: true })
+    ));
+}

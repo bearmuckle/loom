@@ -371,7 +371,10 @@ impl LoomView {
 
     pub(crate) fn toggle_github_write_access(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.github_write_access = enabled;
-        let node_id = self.default_backend_node_id.clone();
+        let node_id = self
+            .providers_node_id
+            .clone()
+            .unwrap_or_else(|| self.default_backend_node_id.clone());
         self.dispatch_to_node(
             cx,
             node_id,
