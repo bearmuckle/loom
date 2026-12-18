@@ -916,13 +916,13 @@ impl LoomView {
             .test_support()
             .w_full()
             .min_w(px(0.))
-            .px_3()
-            .py_2()
-            .rounded_sm()
+            .px_4()
+            .py_3()
+            .rounded_md()
             .bg(rgb(0x241f3b))
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_3()
             .child(
                 div()
                     .id(("agent-question-heading", key))
@@ -951,7 +951,7 @@ impl LoomView {
                     .child(question.prompt.clone()),
             );
         if !question.choices.is_empty() {
-            let mut list = div().w_full().min_w(px(0.)).flex().flex_col().gap_1();
+            let mut list = div().w_full().min_w(px(0.)).flex().flex_col().gap_2();
             for (choice_index, choice) in question.choices.iter().enumerate() {
                 let answer = choice.clone();
                 let parent_for_choice = parent.clone();
@@ -969,23 +969,40 @@ impl LoomView {
                     // The row grows past the minimum once the text wraps.
                     .min_h(layout.control_size())
                     .px_3()
-                    .py_1()
-                    .rounded_sm()
+                    .py_2()
+                    .rounded_md()
                     .border_1()
                     // Every color is a theme-role alias, so the row follows the
                     // active palette instead of fixing a dark one.
-                    .border_color(if open { rgb(0x3b4555) } else { rgb(0x242833) })
-                    .bg(rgb(0x20242c))
+                    .border_color(if open { rgb(0x3b2f66) } else { rgb(0x241f3b) })
+                    .bg(rgb(0x3b2f66))
                     .line_height(relative(1.25))
                     .text_sm()
                     .text_color(if open { rgb(0xe9d5ff) } else { rgb(0x8f98a6) })
                     .child(
                         div()
-                            .id(("agent-question-choice-text", choice_id))
-                            .test_support()
                             .w_full()
                             .min_w(px(0.))
-                            .child(choice.clone()),
+                            .flex()
+                            .items_start()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .w(px(18.))
+                                    .text_xs()
+                                    .text_color(rgb(0xcba6f7))
+                                    .child(format!("{}", choice_index + 1)),
+                            )
+                            .child(
+                                div()
+                                    .id(("agent-question-choice-text", choice_id))
+                                    .test_support()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .text_left()
+                                    .child(choice.clone()),
+                            ),
                     )
                     .on_click(move |_, _, cx| {
                         // The chosen text is the answer, so it is sent as one
@@ -1001,7 +1018,7 @@ impl LoomView {
                         .hover(|row| row.bg(rgb(0x293b56)))
                         // Keyboard focus lands on the row rather than on a
                         // single line of text, so the whole choice shows it.
-                        .focus(|row| row.border_color(rgb(0x93c5fd)));
+                        .focus(|row| row.border_color(rgb(0xc4b5fd)));
                 }
                 list = list.child(button);
             }
