@@ -709,17 +709,56 @@ impl LoomView {
                 }))
                 .into_any_element(),
             SettingsControl::ProviderWorker => {
-                let node_name = self
+                // GitHub access and providers are configured on one worker at a
+                // time, so every connected worker is offered here and the one in
+                // scope is marked, instead of only the default being reachable.
+                let scoped = self
                     .providers_node_id
-                    .as_ref()
-                    .and_then(|node_id| self.node_names.get(node_id))
+                    .clone()
+                    .unwrap_or_else(|| self.default_backend_node_id.clone());
+                let choices = self
+                    .worker_nodes
+                    .iter()
+                    .filter(|node| self.node_backends.contains_key(&node.status.node_id))
+                    .map(|node| {
+                        (
+                            node.id,
+                            node.status.node_id.clone(),
+                            worker_node_display_name(node),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let node_name = self
+                    .node_names
+                    .get(&scoped)
                     .map_or("this worker", String::as_str);
                 div()
                     .id("settings-providers-worker")
                     .test_support()
-                    .text_sm()
-                    .text_color(rgb(0x8f98a6))
-                    .child(format!("Configured on {node_name}"))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(0x8f98a6))
+                            .child(format!("Configured on {node_name}")),
+                    )
+                    .when(choices.len() > 1, |element| {
+                        element.child(div().flex().flex_wrap().gap_2().children(
+                            choices.into_iter().map(|(id, node_id, name)| {
+                                let selected = node_id == scoped;
+                                Button::new(format!("providers-worker-{id}"))
+                                    .label(name.clone())
+                                    .accessibility_label(format!("Configure {name}"))
+                                    .small()
+                                    .when(selected, |button| button.primary())
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.open_providers_for_node(node_id.clone(), cx)
+                                    }))
+                            }),
+                        ))
+                    })
                     .into_any_element()
             }
             SettingsControl::ProviderList => self.render_providers(cx),
@@ -903,20 +942,17 @@ impl LoomView {
                             )
                         }),
                 )
-                .when(
-                    !node.is_local && self.node_backends.contains_key(&node_id),
-                    |element| {
-                        element.child(
-                            Button::new(format!("worker-node-providers-{id}"))
-                                .label("Providers")
-                                .accessibility_label(format!("Providers for {display_name}"))
-                                .small()
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.open_providers_for_node(node_id.clone(), cx)
-                                })),
-                        )
-                    },
-                )
+                .when(self.node_backends.contains_key(&node_id), |element| {
+                    element.child(
+                        Button::new(format!("worker-node-providers-{id}"))
+                            .label("Providers")
+                            .accessibility_label(format!("Providers for {display_name}"))
+                            .small()
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.open_providers_for_node(node_id.clone(), cx)
+                            })),
+                    )
+                })
                 // The worker a browser page started with can be removed too:
                 // otherwise a page whose worker is gone has no way to forget it.
                 .when(

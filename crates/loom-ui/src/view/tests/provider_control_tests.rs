@@ -901,3 +901,50 @@ fn selecting_a_model_switches_the_active_run_and_reverts_a_refusal(cx: &mut Test
         cx.notify();
     });
 }
+
+#[gpui_kit::test]
+fn the_providers_page_can_be_scoped_to_any_connected_worker(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        crate::connection::negotiate(&view.connection).unwrap();
+        let mut home = connection_placeholder(
+            40,
+            "ws://home.example:8765".to_owned(),
+            WorkerConnectionState::Connected,
+            None,
+        );
+        home.status.node_id = view.default_backend_node_id.clone();
+        view.worker_nodes.push(home);
+        let node_id = "other-node".to_owned();
+        let (backend, _jobs) = BackendWorker::deferred_for_test();
+        view.node_backends.insert(node_id.clone(), backend);
+        let mut entry = connection_placeholder(
+            41,
+            "ws://other.example:8765".to_owned(),
+            WorkerConnectionState::Connected,
+            None,
+        );
+        entry.status.node_id = node_id;
+        view.worker_nodes.push(entry);
+        view.open_providers_for_node(view.default_backend_node_id.clone(), cx);
+        view
+    });
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .within("settings-dialog")
+            .click("providers-worker-41", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        let view = window.root::<LoomView>().unwrap().unwrap();
+        assert_eq!(
+            view.read(cx).providers_node_id.as_deref(),
+            Some("other-node")
+        );
+    })
+    .unwrap();
+}
