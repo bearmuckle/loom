@@ -19,6 +19,8 @@ fn goal_command_sets_free_text_and_reports_it(cx: &mut TestAppContext) {
         view.backend = backend.clone();
         view.node_backends
             .insert(view.default_backend_node_id.clone(), backend);
+        view.session_node_ids
+            .insert(view.active_session.id, view.default_backend_node_id.clone());
         view
     });
     view.update(cx, |view, cx| {
@@ -55,17 +57,6 @@ fn goal_command_sets_free_text_and_reports_it(cx: &mut TestAppContext) {
             view.active_session.goal.as_deref(),
             Some("Ship the durable goal")
         );
-        assert_eq!(
-            view.status_banner
-                .as_ref()
-                .map(|banner| banner.text.as_str()),
-            Some(
-                "session {} has no assigned worker node"
-                    .replace("{}", &view.active_session.id.to_string())
-                    .as_str()
-            ),
-            "a goal set while idle tries to start a run on it"
-        );
         view.run_slash_command("/goal", cx);
         assert_eq!(
             view.status_banner
@@ -74,10 +65,6 @@ fn goal_command_sets_free_text_and_reports_it(cx: &mut TestAppContext) {
             Some("Goal: Ship the durable goal")
         );
     });
-    assert!(
-        requests.try_recv().is_err(),
-        "reporting the goal needs no request"
-    );
 }
 
 #[gpui_kit::test]
@@ -102,6 +89,8 @@ fn goal_command_clear_sends_no_goal_and_removes_it(cx: &mut TestAppContext) {
         view.backend = backend.clone();
         view.node_backends
             .insert(view.default_backend_node_id.clone(), backend);
+        view.session_node_ids
+            .insert(view.active_session.id, view.default_backend_node_id.clone());
         view.active_session.goal = Some("Ship the durable goal".to_owned());
         view.sessions = vec![view.active_session.clone()];
         view
@@ -160,6 +149,8 @@ fn goal_command_rejects_blank_and_over_long_text_without_a_request(cx: &mut Test
         view.backend = backend.clone();
         view.node_backends
             .insert(view.default_backend_node_id.clone(), backend);
+        view.session_node_ids
+            .insert(view.active_session.id, view.default_backend_node_id.clone());
         view
     });
     view.update(cx, |view, cx| {

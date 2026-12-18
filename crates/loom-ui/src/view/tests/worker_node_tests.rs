@@ -811,6 +811,21 @@ fn session_snapshot_request_targets_its_session() {
 }
 
 #[test]
+fn setting_a_goal_targets_its_session() {
+    let session_id = AgentSessionId::new();
+    assert_eq!(
+        session_id_for_request(
+            &ClientRequest::Session(SessionRequest::SetAgentSessionGoal {
+                session_id,
+                goal: None
+            }),
+            AgentSessionId::new()
+        ),
+        Some(session_id)
+    );
+}
+
+#[test]
 fn run_requests_route_to_the_active_session_owner() {
     let active_session_id = AgentSessionId::new();
     let owners = BTreeMap::from([(active_session_id, "peer-node".to_owned())]);

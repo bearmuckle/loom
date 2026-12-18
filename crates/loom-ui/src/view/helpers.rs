@@ -1047,6 +1047,7 @@ pub(crate) fn session_id_for_request(
             session_id, ..
         })
         | ClientRequest::Session(SessionRequest::RenameAgentSession { session_id, .. })
+        | ClientRequest::Session(SessionRequest::SetAgentSessionGoal { session_id, .. })
         | ClientRequest::Session(SessionRequest::ArchiveAgentSession { session_id })
         | ClientRequest::Session(SessionRequest::RestoreAgentSession { session_id })
         | ClientRequest::Events(EventsRequest::GetRecentSessionEvents { session_id, .. })
