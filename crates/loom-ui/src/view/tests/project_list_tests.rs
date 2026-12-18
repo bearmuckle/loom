@@ -911,17 +911,11 @@ fn the_agent_summary_appears_only_for_projects_with_agents(cx: &mut TestAppConte
     let (handle, _view) = open_nested_project(cx);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        let summary = window.find(("project-agents", 0usize));
+        let summary = window.find(("project-agents-summary", 0usize));
         assert_eq!(summary.label(), Some("2 agents · 1 running · 1 done"));
-        // The summary sits on the row's second line, beside its detail.
+        // The summary text sits on the row's second line, beside its detail.
         let detail = window.find(("project-detail", 0usize));
-        assert!(
-            detail.visible(),
-            "detail {:?} vs summary {:?}",
-            detail.bounds(),
-            summary.bounds()
-        );
-        // Both sit on the second line: their vertical centres agree.
+        assert!(detail.visible(), "detail {:?}", detail.bounds());
         let detail_bounds = detail.bounds();
         let summary_bounds = summary.bounds();
         let detail_center = detail_bounds.origin.y + detail_bounds.size.height / 2.;
@@ -929,6 +923,18 @@ fn the_agent_summary_appears_only_for_projects_with_agents(cx: &mut TestAppConte
         assert!(
             (detail_center - summary_center).abs() <= px(6.),
             "the agent summary is not on the detail line: {detail_bounds:?} vs {summary_bounds:?}"
+        );
+        // The panel opens from its own control on the name line, so the
+        // summary text is never a larger button.
+        let opener = window.find(("project-agents", 0usize));
+        assert_eq!(opener.label(), Some("2 agents · 1 running · 1 done"));
+        let name_bounds = window.find(("project-name", 0usize)).bounds();
+        let opener_center = opener.bounds().origin.y + opener.bounds().size.height / 2.;
+        let name_center = name_bounds.origin.y + name_bounds.size.height / 2.;
+        assert!(
+            (name_center - opener_center).abs() <= px(6.),
+            "the agents control is not on the name line: {name_bounds:?} vs {:?}",
+            opener.bounds()
         );
     })
     .unwrap();
@@ -950,6 +956,11 @@ fn the_agent_summary_appears_only_for_projects_with_agents(cx: &mut TestAppConte
         window.render_frame(cx);
         assert!(window.find(("project-name", 0usize)).visible());
         assert!(window.try_find(("project-agents", 0usize)).is_none());
+        assert!(
+            window
+                .try_find(("project-agents-summary", 0usize))
+                .is_none()
+        );
     })
     .unwrap();
 }

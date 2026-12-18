@@ -375,6 +375,18 @@ fn render_project_row(
     if row.active {
         title_line = title_line.child(task_activity_indicator(row_index, row.status));
     }
+    // The agent status panel opens from its own small control beside the
+    // activity dots, so the summary text on line two stays row-sized text.
+    if let (Some(summary), Some(view)) = (row.summary.clone(), view) {
+        title_line = title_line.child(project_agents_summary(
+            row_index,
+            summary,
+            row.agents.clone(),
+            row.session_id,
+            data,
+            view,
+        ));
+    }
     if let Some(pill) = row.attention {
         title_line = title_line.child(
             div()
@@ -426,15 +438,20 @@ fn render_project_row(
         .min_w(px(0.))
         .gap_1()
         .overflow_hidden();
-    if let (Some(summary), Some(view)) = (row.summary.clone(), view) {
-        detail_trailing = detail_trailing.child(project_agents_summary(
-            row_index,
-            summary,
-            row.agents.clone(),
-            row.session_id,
-            data,
-            view,
-        ));
+    if let Some(summary) = row.summary.clone() {
+        detail_trailing = detail_trailing.child(
+            div()
+                .id(("project-agents-summary", row_index))
+                .test_support()
+                .role(Role::Label)
+                .aria_value(summary.clone())
+                .aria_label(summary.clone())
+                .flex_shrink_0()
+                .truncate()
+                .text_xs()
+                .text_color(rgb(0x8f98a6))
+                .child(summary),
+        );
     }
     if let (true, Some(view)) = (layout.phone, view) {
         let menu_view = view.clone();
@@ -506,8 +523,8 @@ fn project_session_menu(
     LoomView::build_project_session_context_menu(menu, session, project, view.clone())
 }
 
-/// The agent summary chip on a project row's second line, and the status panel
-/// it opens.
+/// The control on a project row's first line that opens the agents' status
+/// panel; the row's second line shows the summary text itself.
 ///
 /// The panel is a popover, not a menu. A menu draws its items in the menu type,
 /// which is larger than the row's own subtitle, so an agent's status could
@@ -538,9 +555,10 @@ fn project_agents_summary(
         .overlay_closable(false)
         .trigger(
             Button::new(("project-agents", row_index))
-                .label(summary.clone())
+                .icon(Icon::new(IconName::ChevronDown))
                 .ghost()
-                .small()
+                .xsmall()
+                .flex_shrink_0()
                 .accessibility_label(summary),
         )
         .content(move |_, window, cx| {
