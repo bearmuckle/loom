@@ -809,6 +809,12 @@ pub enum CollaborationRequest {
         text: String,
     },
 
+    /// Drops the directions queued for a run that the agent has not read yet
+    /// (protocol 12.4). A direction sent to a busy run waits for the agent's
+    /// next safe step; this withdraws them all. It does not need the run's
+    /// revision, because it changes nothing the run has acted on.
+    DiscardQueuedDirections { run_id: RunId },
+
     /// An answer to the question the agent is waiting on.
     AnswerAgentQuestion {
         run_id: RunId,

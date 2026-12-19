@@ -653,6 +653,7 @@ impl ClientRequest {
                 Some(Capability::SendPeerMessage)
             }
             Self::Collaboration(CollaborationRequest::DirectAgent { .. })
+            | Self::Collaboration(CollaborationRequest::DiscardQueuedDirections { .. })
             | Self::Collaboration(CollaborationRequest::AnswerAgentQuestion { .. }) => {
                 Some(Capability::ControlAgentRun)
             }
@@ -823,6 +824,7 @@ impl ClientRequest {
             | Self::Project(ProjectRequest::CleanupProjectChildWorktree { .. })
             | Self::Collaboration(CollaborationRequest::SendPeerMessage { .. })
             | Self::Collaboration(CollaborationRequest::DirectAgent { .. })
+            | Self::Collaboration(CollaborationRequest::DiscardQueuedDirections { .. })
             | Self::Collaboration(CollaborationRequest::AnswerAgentQuestion { .. })
             | Self::Collaboration(CollaborationRequest::ControlRun { .. }) => Some(Participant),
             Self::Session(SessionRequest::RenameAgentSession { .. })
@@ -991,6 +993,7 @@ impl ClientRequest {
             | Self::Run(RunRequest::AttachRunEvidence { run_id, .. })
             | Self::Usage(UsageRequest::GetRunUsage { run_id })
             | Self::Collaboration(CollaborationRequest::DirectAgent { run_id, .. })
+            | Self::Collaboration(CollaborationRequest::DiscardQueuedDirections { run_id })
             | Self::Collaboration(CollaborationRequest::AnswerAgentQuestion { run_id, .. })
             | Self::Collaboration(CollaborationRequest::ControlRun { run_id, .. })
             | Self::Collaboration(CollaborationRequest::GetRunRevision { run_id })
@@ -1065,6 +1068,7 @@ impl ClientRequest {
                 | Self::Access(AccessRequest::RevokeSessionAccess { .. })
                 | Self::Collaboration(CollaborationRequest::SendPeerMessage { .. })
                 | Self::Collaboration(CollaborationRequest::DirectAgent { .. })
+                | Self::Collaboration(CollaborationRequest::DiscardQueuedDirections { .. })
                 | Self::Collaboration(CollaborationRequest::AnswerAgentQuestion { .. })
                 | Self::Collaboration(CollaborationRequest::ControlRun { .. })
                 | Self::Access(AccessRequest::SelectSessionCredential { .. })
@@ -1789,7 +1793,7 @@ mod run_message_protocol_tests {
 
     #[test]
     fn project_snapshot_request_uses_project_capability_and_round_trips() {
-        assert_eq!(CURRENT_PROTOCOL_VERSION, ProtocolVersion::new(12, 3));
+        assert_eq!(CURRENT_PROTOCOL_VERSION, ProtocolVersion::new(12, 4));
         let project_id = ProjectId::new();
         let request = ClientRequest::Project(ProjectRequest::GetProjectSnapshot { project_id });
         assert_eq!(request.required_capability(), Some(Capability::ReadProject));

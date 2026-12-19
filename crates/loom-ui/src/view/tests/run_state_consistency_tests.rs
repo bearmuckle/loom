@@ -1870,6 +1870,7 @@ fn a_direction_sent_to_a_busy_run_is_shown_as_queued_until_the_agent_reads_it(
         // not yet part of the transcript.
         assert!(window.try_find("queued-directions").is_some());
         assert!(window.try_find("send-queued-now").is_some());
+        assert!(window.try_find("cancel-queued-directions").is_some());
         view.read_with(cx, |view, _| {
             assert!(!view.timeline.iter().any(|item| matches!(
                 item,

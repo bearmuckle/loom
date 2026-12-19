@@ -1137,6 +1137,11 @@ impl InProcessConnection {
                 ..
             })
             | ClientRequest::Collaboration(
+                loom_protocol::CollaborationRequest::DiscardQueuedDirections {
+                    run_id: requested_run,
+                },
+            )
+            | ClientRequest::Collaboration(
                 loom_protocol::CollaborationRequest::AnswerAgentQuestion {
                     run_id: requested_run,
                     ..

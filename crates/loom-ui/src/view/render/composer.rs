@@ -165,6 +165,18 @@ impl LoomView {
                                         .text_color(rgb(0x93c5fd))
                                         .child(heading),
                                 )
+                                .child(
+                                    Button::new("cancel-queued-directions")
+                                        .label("Cancel")
+                                        .accessibility_label(
+                                            "Cancel the queued messages and edit them again",
+                                        )
+                                        .ghost()
+                                        .small()
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.cancel_queued_directions(cx)
+                                        })),
+                                )
                                 .when(live, |row| {
                                     row.child(
                                         Button::new("send-queued-now")

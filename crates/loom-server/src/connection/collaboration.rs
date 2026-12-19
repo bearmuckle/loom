@@ -161,6 +161,50 @@ impl InProcessConnection {
         })
     }
 
+    /// Withdraws the directions queued for a run that the agent has not read.
+    ///
+    /// A run that is working drops them at its next boundary, before they would
+    /// be delivered; an idle one drops them now and stores the cursor, so a
+    /// restart does not bring them back.
+    fn discard_queued_directions(
+        &self,
+        run_id: loom_core::RunId,
+    ) -> Result<loom_protocol::CollaborationResponse> {
+        let handle = self.run_handle(run_id)?;
+        let Some(persistence) = self.backend.persistence.as_ref() else {
+            return Ok(
+                loom_protocol::CollaborationResponse::QueuedDirectionsDiscarded {
+                    run_id,
+                    count: 0,
+                },
+            );
+        };
+        let delivered = handle.state().last_queued_direction_sequence;
+        let queued = persistence.list_run_directions(run_id, delivered, 1024)?;
+        let Some(through) = queued.last().map(|(sequence, _)| *sequence) else {
+            return Ok(
+                loom_protocol::CollaborationResponse::QueuedDirectionsDiscarded {
+                    run_id,
+                    count: 0,
+                },
+            );
+        };
+        handle.request_discard_directions(through);
+        if !handle.is_running() {
+            let mut runtime = handle.runtime_for_entry()?;
+            handle.apply_discard_directions(&mut runtime);
+            handle.refresh(&runtime);
+            drop(runtime);
+            self.backend.persist_run_checkpoint(&handle)?;
+        }
+        Ok(
+            loom_protocol::CollaborationResponse::QueuedDirectionsDiscarded {
+                run_id,
+                count: u32::try_from(queued.len()).unwrap_or(u32::MAX),
+            },
+        )
+    }
+
     pub(crate) fn collaboration_request(
         &self,
         request: loom_protocol::CollaborationRequest,
@@ -186,6 +230,9 @@ impl InProcessConnection {
                 return Ok(CollaborationResponse::PeerMessageSent {
                     entry: Box::new(entry),
                 });
+            }
+            CollaborationRequest::DiscardQueuedDirections { run_id } => {
+                return self.discard_queued_directions(run_id);
             }
             CollaborationRequest::GetRunRevision { run_id } => {
                 return Ok(CollaborationResponse::RunRevision {

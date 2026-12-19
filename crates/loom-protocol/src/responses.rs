@@ -550,6 +550,10 @@ pub enum CollaborationResponse {
         revision: RunRevision,
     },
 
+    /// The queued directions a run no longer holds (protocol 12.4): how many
+    /// had not been read by the agent.
+    QueuedDirectionsDiscarded { run_id: RunId, count: u32 },
+
     /// One page of a session's attributed history. Each entry carries the
     /// feed sequence it was stored at. `next_after_sequence` is set when more
     /// entries follow.

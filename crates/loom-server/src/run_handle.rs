@@ -27,6 +27,23 @@ impl RunHandle {
             worker: Mutex::new(None),
             pending_model: Mutex::new(None),
             pending_provider: Mutex::new(None),
+            discard_directions_through: AtomicU64::new(0),
+        }
+    }
+
+    /// Withdraws the queued directions up to `sequence`; the run worker drops
+    /// them at its next boundary.
+    pub(crate) fn request_discard_directions(&self, sequence: u64) {
+        self.discard_directions_through
+            .fetch_max(sequence, Ordering::AcqRel);
+    }
+
+    /// Applies a requested withdrawal to the runtime. Idempotent and bounded
+    /// by the sequence, so it can run at any boundary.
+    pub(crate) fn apply_discard_directions(&self, runtime: &mut AgentRuntime) {
+        let through = self.discard_directions_through.load(Ordering::Acquire);
+        if through > 0 {
+            runtime.discard_queued_directions_through(through);
         }
     }
 

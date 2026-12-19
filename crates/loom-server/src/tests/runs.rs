@@ -795,6 +795,139 @@ fn user_direction_queues_while_the_run_is_executing() {
 }
 
 #[test]
+fn a_withdrawn_direction_is_never_delivered_to_the_agent() {
+    let temp = std::env::temp_dir().join(format!(
+        "loom-withdrawn-direction-e2e-{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(&temp).unwrap();
+    let persistence_path = temp.join("state.sqlite");
+    let mut model = ScriptedOpenAiEndpoint::start();
+    let model_endpoint = model.endpoint.clone();
+    let model_id = ModelId::new("fixture/withdrawn-direction");
+    let backend = InProcessBackend::with_provider_registry_persistent(
+        scripted_project_provider_registry(&model_endpoint, model_id.clone()),
+        &persistence_path,
+    )
+    .unwrap();
+    let connection = backend.connect();
+    negotiate(&connection);
+    let workspace = match connection
+        .request(RequestEnvelope::new(ClientRequest::Workspace(
+            WorkspaceRequest::CreateWorkspace {
+                name: "Active direction e2e".to_owned(),
+            },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Workspace(WorkspaceResponse::WorkspaceCreated(workspace)) => workspace,
+        response => panic!("unexpected workspace response: {response:?}"),
+    };
+    let root = match connection
+        .request(RequestEnvelope::new(ClientRequest::Workspace(
+            WorkspaceRequest::CreateAgentSessionInWorkspace {
+                workspace_id: workspace.id,
+                name: "Manager".to_owned(),
+            },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Session(SessionResponse::AgentSessionCreated(session)) => session.id,
+        response => panic!("unexpected session response: {response:?}"),
+    };
+    let root_run_id = match connection
+        .request(RequestEnvelope::new(ClientRequest::Run(
+            RunRequest::StartSessionAgentRun {
+                session_id: root,
+                task: "Summarize the repository layout.".to_owned(),
+                model: model_id.clone(),
+                system_instructions: None,
+                repository_instructions: None,
+            },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Run(RunResponse::AgentRunStarted(snapshot)) => snapshot.id,
+        response => panic!("unexpected run response: {response:?}"),
+    };
+
+    // The first model request is in flight, so the run is executing. A queued
+    // direction must not error.
+    let active_turn = model.next_for_manager();
+    let snapshot = match connection
+        .request(RequestEnvelope::new(ClientRequest::Run(
+            RunRequest::GetAgentRun {
+                run_id: root_run_id,
+            },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Run(RunResponse::AgentRun(snapshot)) => snapshot,
+        response => panic!("unexpected active run response: {response:?}"),
+    };
+    assert!(matches!(
+        snapshot.state,
+        AgentRunState::Planning | AgentRunState::Executing | AgentRunState::Evaluating
+    ));
+    connection
+        .request(RequestEnvelope::new(ClientRequest::Run(
+            RunRequest::SendAgentMessage {
+                run_id: root_run_id,
+                attempt_id: snapshot.attempt_id,
+                expected_control_revision: snapshot.control_revision,
+                message: "Focus on the crates directory.".to_owned(),
+            },
+        )))
+        .result
+        .unwrap();
+    // The person changes their mind before the agent reaches its next step.
+    let discarded = connection
+        .request(RequestEnvelope::new(ClientRequest::Collaboration(
+            loom_protocol::CollaborationRequest::DiscardQueuedDirections {
+                run_id: root_run_id,
+            },
+        )))
+        .result
+        .unwrap();
+    assert!(matches!(
+        discarded,
+        ServerResponse::Collaboration(
+            loom_protocol::CollaborationResponse::QueuedDirectionsDiscarded { count: 1, .. }
+        )
+    ));
+
+    // This step runs a read tool; the worker would deliver the queued direction
+    // before the next model request, but it was withdrawn.
+    model.respond_with_tool(active_turn, "list_files", serde_json::json!({}));
+    let redirected = model.next_for_manager();
+    let messages = redirected.request["messages"].as_array().unwrap();
+    assert!(
+        !messages.iter().any(|message| {
+            message["content"]
+                .as_str()
+                .is_some_and(|content| content.contains("Focus on the crates directory"))
+        }),
+        "a withdrawn direction must not reach the agent"
+    );
+    model.respond_with_text(redirected, "Repository layout summarized.");
+
+    assert_eq!(
+        await_settled_run(&connection, root_run_id).state,
+        AgentRunState::Completed
+    );
+
+    drop(connection);
+    backend.shutdown().unwrap();
+    drop(backend);
+    drop(model);
+    fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
 fn a_running_model_call_can_be_interrupted_without_blocking_the_request() {
     let (endpoint, started) = slow_model_endpoint();
     let backend =

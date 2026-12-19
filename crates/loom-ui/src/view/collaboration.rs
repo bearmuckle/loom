@@ -640,6 +640,58 @@ impl LoomView {
         }
     }
 
+    /// Withdraws the queued directions: the worker drops what the agent has not
+    /// read, and the text returns to the composer so nothing the person wrote
+    /// is lost.
+    pub(crate) fn cancel_queued_directions(&mut self, cx: &mut Context<Self>) {
+        let session_id = self.active_session.id;
+        let Some(run_id) = self.active_run_id else {
+            return;
+        };
+        let texts = self
+            .queued_for_active_session()
+            .into_iter()
+            .map(|queued| queued.text.clone())
+            .collect::<Vec<_>>();
+        if texts.is_empty() {
+            return;
+        }
+        self.dispatch(
+            cx,
+            ClientRequest::Collaboration(CollaborationRequest::DiscardQueuedDirections { run_id }),
+            move |view, response, cx| {
+                match response.result {
+                    Ok(ServerResponse::Collaboration(
+                        CollaborationResponse::QueuedDirectionsDiscarded { .. },
+                    )) => {
+                        // What the agent read in the meantime already left the
+                        // queue; the rest goes back to the composer.
+                        let remaining = view
+                            .queued_directions
+                            .iter()
+                            .filter(|queued| queued.session_id == session_id)
+                            .map(|queued| queued.text.clone())
+                            .collect::<Vec<_>>();
+                        view.queued_directions
+                            .retain(|queued| queued.session_id != session_id);
+                        if !remaining.is_empty() {
+                            view.collaboration.restore_draft = Some(remaining.join("\n\n"));
+                        }
+                    }
+                    Err(error) if is_unsupported_error(&error) => view.record_status(
+                        "This worker is too old to cancel queued messages; update it.",
+                    ),
+                    Err(error) => view.record_backend_error("cancel queued messages", error),
+                    Ok(response) => view.record_backend_error(
+                        "cancel queued messages",
+                        unexpected_response("cancel queued messages", response),
+                    ),
+                }
+                cx.notify();
+            },
+        );
+    }
+
     /// Makes the agent read the queued directions now. The run is interrupted
     /// so the step it is in does not delay them, which also discards the
     /// worker's held copies, and they are sent as one message once it stops.

@@ -24,7 +24,7 @@ behind the format.
 
 ## Wire format
 
-Protocol 12.3. A client offers the WebSocket subprotocol `loom.binary.v1`, next
+Protocol 12.4. A client offers the WebSocket subprotocol `loom.binary.v1`, next
 to its `loom.bearer.<token>` entry when it has one, and the listener selects it.
 A handshake without it is answered with HTTP 426 and `unsupported_protocol`; a
 text message closes the connection. Envelopes and events carry no
@@ -899,6 +899,16 @@ connections may omit it.
 - `DirectAgent { run_id, expected, text }`,
   `AnswerAgentQuestion { run_id, expected, text }`, and
   `ControlRun { run_id, expected, action }` → `RunAction(RunActionOutcome)`.
+- `DiscardQueuedDirections { run_id }` → `QueuedDirectionsDiscarded { run_id,
+  count }` (12.4). A direction sent to a run that is working waits in a durable
+  queue for the agent's next safe step; this withdraws every one the agent has
+  not read, and `count` is how many there were. A running run drops them at its
+  next boundary before delivering, an idle one at once, and the cursor is
+  stored so a restart does not bring them back. It needs no `expected`
+  revision, because it changes nothing the run has acted on. Participant role.
+  An `Interrupt` also discards what is still queued, so a message sent with it
+  is the only instruction the agent gets. A worker older than 12.4 refuses the
+  request as unsupported.
 - `GetRunRevision { run_id }` → `RunRevision { revision }`. Observer role.
 - `ListSessionCollaboration { session_id, after_sequence, limit }` →
   `SessionCollaboration { entries, next_after_sequence }`. Observer role. The

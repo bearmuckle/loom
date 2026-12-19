@@ -201,6 +201,7 @@ impl InProcessBackend {
                         // appended here and nowhere else, so no turn can land
                         // between an assistant tool call and its result.
                         let project = deliver_project_agent_messages(persistence, &mut runtime);
+                        task_handle.apply_discard_directions(&mut runtime);
                         let directions = deliver_queued_run_directions(persistence, &mut runtime);
                         let notices = deliver_project_child_notices(persistence, &mut runtime);
                         let mut delivered = false;
@@ -381,6 +382,7 @@ impl InProcessBackend {
                                         .runtime
                                         .lock()
                                         .unwrap_or_else(PoisonError::into_inner);
+                                    task_handle.apply_discard_directions(&mut runtime);
                                     match deliver_queued_run_directions(persistence, &mut runtime) {
                                         Ok(delivered) => {
                                             if delivered {

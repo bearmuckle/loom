@@ -318,6 +318,10 @@ struct RunHandle {
     /// the run worker before its next request so a replaced API key reaches a
     /// registered run.
     pending_provider: Mutex<Option<Box<dyn ModelProvider>>>,
+    /// The newest queued direction a person withdrew while a turn was in
+    /// flight. The run worker drops everything up to it at its next boundary,
+    /// before delivering, so a withdrawn direction never reaches the agent.
+    discard_directions_through: AtomicU64,
 }
 
 /// A resolved model switch waiting for the run to reach its next turn.
