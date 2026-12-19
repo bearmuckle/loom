@@ -4,6 +4,7 @@ mod archive;
 mod composer;
 mod dialogs;
 mod inspector;
+mod migration;
 mod pickers;
 mod root;
 mod settings;

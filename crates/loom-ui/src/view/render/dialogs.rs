@@ -1556,7 +1556,11 @@ impl LoomView {
 /// A phone cannot hold it there: the card's fixed width added to that offset
 /// puts its right side past the viewport edge, so a phone insets the card inside
 /// the viewport, over a dimmed backdrop, instead.
-fn dialog_surface(id: &'static str, phone: bool, card: impl IntoElement) -> gpui_kit::AnyElement {
+pub(super) fn dialog_surface(
+    id: &'static str,
+    phone: bool,
+    card: impl IntoElement,
+) -> gpui_kit::AnyElement {
     div()
         .id(id)
         .test_support()
@@ -1581,7 +1585,7 @@ fn dialog_surface(id: &'static str, phone: bool, card: impl IntoElement) -> gpui
 
 /// The card a small dialog is drawn on, sized to the layout showing it. The
 /// caller names it, so both the card and its actions can be identified.
-fn dialog_card(phone: bool) -> gpui_kit::Div {
+pub(super) fn dialog_card(phone: bool) -> gpui_kit::Div {
     div()
         .when(phone, |card| card.w_full().max_w(px(420.)))
         .when(!phone, |card| card.w(px(420.)))
@@ -1596,7 +1600,7 @@ fn dialog_card(phone: bool) -> gpui_kit::Div {
 
 /// Gives one dialog action a finger-sized target that splits the card's width,
 /// which a phone needs because there the card is as narrow as the screen.
-fn dialog_action(button: gpui_kit::Div, phone: bool) -> gpui_kit::Div {
+pub(super) fn dialog_action(button: gpui_kit::Div, phone: bool) -> gpui_kit::Div {
     button.when(phone, |button| {
         button
             .flex_1()

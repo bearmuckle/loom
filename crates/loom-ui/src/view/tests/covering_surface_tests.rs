@@ -61,6 +61,10 @@ fn open_surface(
                 view.begin_session_rename(session, false, window, cx);
             }
             CoveringSurface::SubProject => view.begin_sub_project_dialog(cx),
+            CoveringSurface::MigrateProject => {
+                let project_id = view.active_session.id;
+                view.begin_project_migration(project_id, cx);
+            }
         });
     })
     .unwrap();

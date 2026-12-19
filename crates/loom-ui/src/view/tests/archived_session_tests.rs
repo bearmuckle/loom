@@ -2770,8 +2770,9 @@ fn the_project_context_menu_offers_delete_project_only_for_a_project_root(cx: &m
         assert_eq!(menu.find(0usize).label(), Some("Rename"));
         assert_eq!(menu.find(1usize).label(), Some("Archive project"));
         assert_eq!(menu.find(2usize).label(), Some("Stop automatic titles"));
-        assert_eq!(menu.find(3usize).label(), Some("Delete project"));
-        menu.click(3usize, cx);
+        assert_eq!(menu.find(3usize).label(), Some("Move to another worker…"));
+        assert_eq!(menu.find(4usize).label(), Some("Delete project"));
+        menu.click(4usize, cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -2812,8 +2813,10 @@ fn the_project_context_menu_offers_delete_project_only_for_a_project_root(cx: &m
         let menu = window.within("popup-menu");
         assert_eq!(menu.find(1usize).label(), Some("Archive"));
         assert_eq!(menu.find(2usize).label(), Some("Stop automatic titles"));
+        // It can still move: a session is its own project.
+        assert_eq!(menu.find(3usize).label(), Some("Move to another worker…"));
         assert!(
-            menu.try_find(3usize).is_none(),
+            menu.try_find(4usize).is_none(),
             "a session without a project record has no project to delete"
         );
     })

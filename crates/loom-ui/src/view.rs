@@ -181,6 +181,8 @@ pub(crate) enum CoveringSurface {
     Rename,
     /// The dialog that names a new sub project of the project on screen.
     SubProject,
+    /// The dialog that moves a project to another worker.
+    MigrateProject,
 }
 
 impl CoveringSurface {
@@ -188,13 +190,14 @@ impl CoveringSurface {
     /// `id` match beside it is exhaustive, so a new variant has to be named
     /// there and here, and has to satisfy the exclusivity test.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Settings(SettingsSection::Agents),
         Self::ArchivedSessions,
         Self::NewProject,
         Self::GitHubLogin,
         Self::Rename,
         Self::SubProject,
+        Self::MigrateProject,
     ];
 
     /// The id of the surface's own root element, which is what a render test
@@ -208,6 +211,7 @@ impl CoveringSurface {
             Self::GitHubLogin => "github-login-dialog",
             Self::Rename => "rename-dialog",
             Self::SubProject => "sub-project-dialog",
+            Self::MigrateProject => "project-migration-dialog",
         }
     }
 
@@ -866,6 +870,8 @@ pub(crate) struct LoomView {
     pub(crate) rename_dialog: Option<RenameDialogState>,
     /// The sub project dialog: its parent project, while the branch is named.
     pub(crate) sub_project_dialog: Option<SubProjectDialogState>,
+    /// The dialog that moves a project to another worker.
+    pub(crate) migration_dialog: Option<migration::ProjectMigrationDialog>,
     sub_project_input_state: Option<Entity<InputState>>,
     /// The confirmation an archived project deletion goes through. A whole tree
     /// is never removed without it.
@@ -2285,6 +2291,7 @@ impl LoomView {
             clear_access_deny_reason: None,
             rename_input_state: None,
             sub_project_dialog: None,
+            migration_dialog: None,
             sub_project_input_state: None,
             source_path_input: None,
             repository_filter_input: None,
@@ -2447,6 +2454,7 @@ mod connectivity;
 mod helpers;
 mod lifecycle;
 mod mark;
+mod migration;
 mod notifications;
 mod offline;
 pub(crate) mod opening;

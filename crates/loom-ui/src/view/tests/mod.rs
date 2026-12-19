@@ -33,6 +33,7 @@ mod live_tree_tests;
 mod local_source_path_tests;
 mod loom_mark_tests;
 mod loom_view_render_tests;
+mod migration_tests;
 mod new_project_pane_tests;
 mod notification_tests;
 mod offline_tests;

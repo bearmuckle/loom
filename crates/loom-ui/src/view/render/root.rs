@@ -1208,6 +1208,9 @@ impl LoomView {
             Some(CoveringSurface::SubProject) => self
                 .render_sub_project_dialog(layout, cx)
                 .into_any_element(),
+            Some(CoveringSurface::MigrateProject) => {
+                self.render_migration_dialog(layout, cx).into_any_element()
+            }
         }
     }
 }

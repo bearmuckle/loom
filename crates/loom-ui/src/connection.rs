@@ -403,6 +403,9 @@ const SHARED_NEGOTIATION_CAPABILITIES: &[Capability] = &[
     Capability::ReadProjectChildReview,
     Capability::IntegrateProjectChild,
     Capability::CleanupProjectChildWorktree,
+    // Moving a project exports it from one worker and imports it into another;
+    // both requests are refused on a connection that did not negotiate this.
+    Capability::MigrateProject,
     // Access and collaboration writes are capability-checked before dispatch
     // (`authorize_request_access` in the worker), so a client that omits them
     // cannot grant roles, request or approve access, or send peer messages:

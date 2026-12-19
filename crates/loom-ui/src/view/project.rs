@@ -832,6 +832,17 @@ impl LoomView {
                 }
             }
         }
+        if is_project {
+            let move_view = menu_view.clone();
+            let move_session_id = session.id;
+            menu = menu.item(PopupMenuItem::new("Move to another worker…").on_click(
+                move |_, _, cx| {
+                    move_view.update(cx, |view, cx| {
+                        view.begin_project_migration(move_session_id, cx);
+                    });
+                },
+            ));
+        }
         if is_project_root {
             let delete_view = menu_view.clone();
             let delete_session_id = session.id;
