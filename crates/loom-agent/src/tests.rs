@@ -1992,6 +1992,39 @@ fn queued_user_directions_deliver_at_a_safe_boundary() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn discarded_directions_are_never_delivered() {
+    let root = workspace();
+    let mut runtime = AgentRuntime::new(
+        AgentSessionId::new(),
+        AgentTask::new("run", ModelId::new("deterministic/demo")).unwrap(),
+        Box::new(DeterministicProvider::demo()),
+        ToolExecutor::new(&root).unwrap(),
+    );
+    runtime.begin().unwrap();
+    runtime.discard_queued_directions_through(3);
+    assert_eq!(runtime.last_queued_direction_sequence(), 3);
+    // The queued copies count as handled: nothing reaches the model.
+    assert!(runtime.deliver_queued_direction(2, "stale").unwrap());
+    assert!(
+        !runtime
+            .messages()
+            .iter()
+            .any(|message| message.content == "stale")
+    );
+    // The cursor never moves backwards, and later directions still deliver.
+    runtime.discard_queued_directions_through(1);
+    assert_eq!(runtime.last_queued_direction_sequence(), 3);
+    assert!(runtime.deliver_queued_direction(4, "fresh").unwrap());
+    assert!(
+        runtime
+            .messages()
+            .iter()
+            .any(|message| message.content == "fresh")
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[cfg(unix)]
 struct SleepCommandProvider {
     descriptor: loom_model::ModelDescriptor,

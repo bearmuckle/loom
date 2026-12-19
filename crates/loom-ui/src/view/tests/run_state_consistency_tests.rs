@@ -1833,3 +1833,70 @@ fn reopened_demo_run_preserves_completed_elapsed_across_workspace_feed_poll(
         );
     });
 }
+
+#[gpui_kit::test]
+fn a_direction_sent_to_a_busy_run_is_shown_as_queued_until_the_agent_reads_it(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let now = Timestamp::now();
+    let run_id = RunId::new();
+    let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        view.sessions = vec![view.active_session.clone()];
+        let run = run_snapshot_with_times(
+            view.active_session.id,
+            run_id,
+            anthropic_sonnet(),
+            AgentRunState::Executing,
+            now,
+            now,
+            None,
+        );
+        view.adopt_active_run(run);
+        let session_id = view.active_session.id;
+        view.queued_directions
+            .push(crate::view::collaboration::QueuedDirection {
+                session_id,
+                text: "also update the docs".to_owned(),
+            });
+        view
+    });
+
+    cx.update_window(handle.into(), |view, window, cx| {
+        let view = view.downcast::<LoomView>().unwrap();
+        window.render_frame(cx);
+        // It waits above the composer, with the option to force it, and is
+        // not yet part of the transcript.
+        assert!(window.try_find("queued-directions").is_some());
+        assert!(window.try_find("send-queued-now").is_some());
+        view.read_with(cx, |view, _| {
+            assert!(!view.timeline.iter().any(|item| matches!(
+                item,
+                TimelineItem::User(text) if text == "also update the docs"
+            )));
+        });
+
+        // The agent reads it: it moves into the transcript and leaves the queue.
+        view.update(cx, |view, _| {
+            let attempt_id = view.active_run.as_ref().unwrap().attempt_id;
+            view.consume_agent_event(&AgentEvent::UserMessage {
+                run_id,
+                attempt_id,
+                control_revision: 2,
+                interaction_id: None,
+                text: "also update the docs".to_owned(),
+            });
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("queued-directions").is_none());
+        view.read_with(cx, |view, _| {
+            assert!(view.queued_directions.is_empty());
+            assert!(view.timeline.iter().any(|item| matches!(
+                item,
+                TimelineItem::User(text) if text == "also update the docs"
+            )));
+        });
+    })
+    .unwrap();
+}

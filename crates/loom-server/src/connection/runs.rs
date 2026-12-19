@@ -1195,6 +1195,21 @@ impl InProcessConnection {
 
     /// Pauses or interrupts a run. The request only raises the control flag, so
     /// it is never queued behind the model call it is stopping.
+    /// An interrupt discards the directions still queued for the run, so the
+    /// message sent with it, or the next one, is the only instruction it gets.
+    fn discard_directions_on_interrupt(
+        &self,
+        stop: RunStop,
+        runtime: &mut AgentRuntime,
+    ) -> Result<()> {
+        if matches!(stop, RunStop::Interrupt)
+            && let Some(persistence) = self.backend.persistence.as_ref()
+        {
+            discard_queued_run_directions(persistence.as_ref(), runtime)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn stop_run(
         &self,
         run_id: loom_core::RunId,
@@ -1217,6 +1232,7 @@ impl InProcessConnection {
                     AgentRunState::Completed | AgentRunState::Failed | AgentRunState::Cancelled
                 ) {
                     let mut runtime = handle.try_runtime()?;
+                    self.discard_directions_on_interrupt(stop, &mut runtime)?;
                     let result = match stop {
                         RunStop::Interrupt => runtime.interrupt(),
                         RunStop::Pause => runtime.pause(),
@@ -1234,6 +1250,7 @@ impl InProcessConnection {
             )));
         }
         let mut runtime = handle.runtime_for_entry()?;
+        self.discard_directions_on_interrupt(stop, &mut runtime)?;
         let result = match stop {
             RunStop::Interrupt => runtime.interrupt(),
             RunStop::Pause => runtime.pause(),

@@ -495,6 +495,26 @@ pub(crate) fn deliver_queued_run_directions(
     Ok(delivered)
 }
 
+/// Drops the directions queued for a run that were not delivered yet.
+///
+/// An interrupt ends the work they were queued behind. They are discarded
+/// rather than left to arrive when the run next continues, which is what makes
+/// "interrupt and send" safe: the new message is the only one the agent gets.
+pub(crate) fn discard_queued_run_directions(
+    persistence: &dyn Persistence,
+    runtime: &mut AgentRuntime,
+) -> Result<()> {
+    let queued = persistence.list_run_directions(
+        runtime.run_id(),
+        runtime.last_queued_direction_sequence(),
+        1024,
+    )?;
+    if let Some((sequence, _)) = queued.last() {
+        runtime.discard_queued_directions_through(*sequence);
+    }
+    Ok(())
+}
+
 pub(crate) fn project_member_branch_messaging_enabled(
     persistence: &dyn Persistence,
     root_session_id: AgentSessionId,

@@ -623,6 +623,13 @@ pub(crate) struct LoomView {
     session_ask_before_destructive_actions: BTreeMap<AgentSessionId, bool>,
     pub(crate) session_task_cache: BTreeMap<AgentSessionId, String>,
     pub(crate) optimistic_messages: Vec<String>,
+    /// Directions sent to a run that was busy. The worker holds them until the
+    /// agent's next safe step, so they are shown apart from the transcript and
+    /// move into it when the agent receives them.
+    pub(crate) queued_directions: Vec<crate::view::collaboration::QueuedDirection>,
+    /// The queued directions an interrupt was sent for: they go out as one
+    /// message once the run has stopped, so the agent reads them now.
+    pub(crate) forced_directions: Option<String>,
     pub(crate) sending_message: bool,
     /// The latest operational status or backend error, shown as a dismissible
     /// banner above the composer rather than inside the conversation.
@@ -2170,6 +2177,8 @@ impl LoomView {
             session_ask_before_destructive_actions: BTreeMap::new(),
             session_task_cache: BTreeMap::new(),
             optimistic_messages: Vec::new(),
+            queued_directions: Vec::new(),
+            forced_directions: None,
             sending_message: false,
             status_banner: None,
             reconnecting: None,

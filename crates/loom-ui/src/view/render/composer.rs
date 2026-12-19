@@ -122,6 +122,74 @@ impl LoomView {
                         ),
                 )
             })
+            .when(!self.queued_for_active_session().is_empty(), |element| {
+                let queued = self.queued_for_active_session();
+                let live = self.run_can_interrupt();
+                let count = queued.len();
+                let heading = if live {
+                    if count == 1 {
+                        "Queued: the agent reads it at its next step".to_owned()
+                    } else {
+                        format!("{count} queued: the agent reads them at its next step")
+                    }
+                } else {
+                    "Queued: delivered when the run continues".to_owned()
+                };
+                element.child(
+                    div()
+                        .id("queued-directions")
+                        .test_support()
+                        .role(Role::Status)
+                        .aria_label(heading.clone())
+                        .w_full()
+                        .mb_2()
+                        .px_3()
+                        .py_2()
+                        .rounded_sm()
+                        .bg(rgb(0x171c25))
+                        .border_l_2()
+                        .border_color(rgb(0x60a5fa))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .text_xs()
+                                        .text_color(rgb(0x93c5fd))
+                                        .child(heading),
+                                )
+                                .when(live, |row| {
+                                    row.child(
+                                        Button::new("send-queued-now")
+                                            .label("Interrupt and send now")
+                                            .accessibility_label(
+                                                "Interrupt the agent and send the queued messages now",
+                                            )
+                                            .small()
+                                            .on_click(cx.listener(|view, _, _, cx| {
+                                                view.force_queued_directions(cx)
+                                            })),
+                                    )
+                                }),
+                        )
+                        .children(queued.into_iter().enumerate().map(|(index, direction)| {
+                            div()
+                                .id(("queued-direction", index))
+                                .test_support()
+                                .text_sm()
+                                .text_color(rgb(0xe5e7eb))
+                                .line_clamp(2)
+                                .child(direction.text.clone())
+                        })),
+                )
+            })
             .when_some(self.offline_strip(), |element, text| {
                 let queued = self.offline_queue.count_for(self.active_session.id) > 0;
                 element.child(

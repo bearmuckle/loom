@@ -808,6 +808,10 @@ impl LoomView {
                 {
                     self.optimistic_messages.remove(index);
                 } else {
+                    // A direction held for a busy run lands in the transcript
+                    // now, where the agent read it.
+                    let session_id = self.active_session.id;
+                    self.settle_queued_direction(session_id, text);
                     self.timeline.push(TimelineItem::User(text.clone()));
                 }
             }

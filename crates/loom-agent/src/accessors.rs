@@ -228,6 +228,13 @@ impl AgentRuntime {
         self.last_queued_direction_sequence
     }
 
+    /// Marks every direction queued up to `sequence` as handled without
+    /// delivering it, so an interrupted run does not pick up instructions that
+    /// were meant for the work it was just stopped from doing.
+    pub fn discard_queued_directions_through(&mut self, sequence: u64) {
+        self.last_queued_direction_sequence = self.last_queued_direction_sequence.max(sequence);
+    }
+
     /// Sets the durable inbox cursor before a new run begins in this session.
     pub fn set_project_message_cursor(&mut self, sequence: u64) {
         self.last_project_message_sequence = self.last_project_message_sequence.max(sequence);

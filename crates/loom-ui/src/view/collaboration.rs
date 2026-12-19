@@ -13,6 +13,14 @@ use crate::collaboration::{
 };
 use loom_core::{GitHubSignInStatus, ParticipantIdentity, RunControlAction};
 
+/// A direction the worker is holding for a busy run until the agent's next
+/// safe step.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct QueuedDirection {
+    pub(crate) session_id: AgentSessionId,
+    pub(crate) text: String,
+}
+
 impl LoomView {
     /// The worker node the active session lives on.
     pub(crate) fn active_node_id(&self) -> &str {
@@ -432,6 +440,8 @@ impl LoomView {
                 true
             }
             ComposerRoute::DirectAgent { run_id, expected } => {
+                // A live run takes the direction at its next safe step, not now.
+                let queued = self.run_can_interrupt();
                 self.send_ordered(
                     CollaborationRequest::DirectAgent {
                         run_id,
@@ -439,6 +449,7 @@ impl LoomView {
                         text: text.clone(),
                     },
                     text,
+                    queued,
                     cx,
                 );
                 true
@@ -451,6 +462,7 @@ impl LoomView {
                         text: text.clone(),
                     },
                     text,
+                    false,
                     cx,
                 );
                 true
@@ -537,12 +549,20 @@ impl LoomView {
         &mut self,
         request: CollaborationRequest,
         draft: String,
+        queued: bool,
         cx: &mut Context<Self>,
     ) {
         self.sending_message = true;
         self.collaboration.conflict = None;
-        self.optimistic_messages.push(draft.clone());
-        self.timeline.push(TimelineItem::User(draft.clone()));
+        if queued {
+            self.queued_directions.push(QueuedDirection {
+                session_id: self.active_session.id,
+                text: draft.clone(),
+            });
+        } else {
+            self.optimistic_messages.push(draft.clone());
+            self.timeline.push(TimelineItem::User(draft.clone()));
+        }
         self.dispatch(
             cx,
             ClientRequest::Collaboration(request),
@@ -600,8 +620,77 @@ impl LoomView {
         cx.notify();
     }
 
+    /// The directions held for the active session, oldest first.
+    pub(crate) fn queued_for_active_session(&self) -> Vec<&QueuedDirection> {
+        self.queued_directions
+            .iter()
+            .filter(|queued| queued.session_id == self.active_session.id)
+            .collect()
+    }
+
+    /// Drops a queued direction the agent has now received, so it is shown once,
+    /// in the transcript, where the agent read it.
+    pub(crate) fn settle_queued_direction(&mut self, session_id: AgentSessionId, text: &str) {
+        if let Some(index) = self
+            .queued_directions
+            .iter()
+            .position(|queued| queued.session_id == session_id && queued.text == text)
+        {
+            self.queued_directions.remove(index);
+        }
+    }
+
+    /// Makes the agent read the queued directions now. The run is interrupted
+    /// so the step it is in does not delay them, which also discards the
+    /// worker's held copies, and they are sent as one message once it stops.
+    pub(crate) fn force_queued_directions(&mut self, cx: &mut Context<Self>) {
+        let session_id = self.active_session.id;
+        let texts = self
+            .queued_for_active_session()
+            .into_iter()
+            .map(|queued| queued.text.clone())
+            .collect::<Vec<_>>();
+        if texts.is_empty() || !self.run_can_interrupt() {
+            return;
+        }
+        self.queued_directions
+            .retain(|queued| queued.session_id != session_id);
+        self.forced_directions = Some(texts.join("\n\n"));
+        self.interrupt_active_run(cx);
+        cx.notify();
+    }
+
+    /// Sends the forced directions once the interrupt has landed. Nothing is
+    /// lost when the send cannot go out: the text returns to the composer.
+    pub(crate) fn send_forced_directions(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = self.forced_directions.take() else {
+            return;
+        };
+        if !self.send_composer_text(text.clone(), cx) {
+            self.collaboration.restore_draft = Some(text);
+        }
+        cx.notify();
+    }
+
+    /// The interrupt did not land, so the directions stay with the person.
+    pub(crate) fn abandon_forced_directions(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.forced_directions.take() {
+            self.collaboration.restore_draft = Some(text);
+            cx.notify();
+        }
+    }
+
     /// Removes the optimistic row for a send the server did not apply.
     fn withdraw_optimistic(&mut self, draft: &str) {
+        let session_id = self.active_session.id;
+        if let Some(index) = self
+            .queued_directions
+            .iter()
+            .rposition(|queued| queued.session_id == session_id && queued.text == draft)
+        {
+            self.queued_directions.remove(index);
+            return;
+        }
         if let Some(index) = self
             .optimistic_messages
             .iter()
@@ -789,6 +878,9 @@ impl LoomView {
                         self.consume_collaboration_entry(&entry);
                         self.adopt_run(run);
                         self.start_run_polling(cx);
+                        if self.forced_directions.is_some() && !self.run_can_interrupt() {
+                            self.send_forced_directions(cx);
+                        }
                     }
                     RunActionOutcome::Conflict {
                         expected,
@@ -821,6 +913,13 @@ impl LoomView {
     }
 
     fn clear_control_in_flight(&mut self, action: &RunControlAction) {
+        // The interrupt a forced send waited on failed, so the directions go
+        // back to the person instead of being lost.
+        if matches!(action, RunControlAction::Interrupt)
+            && let Some(text) = self.forced_directions.take()
+        {
+            self.collaboration.restore_draft = Some(text);
+        }
         if is_approval(action) {
             self.approval_request_in_flight = false;
         }

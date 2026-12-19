@@ -537,8 +537,14 @@ impl LoomView {
             Ok(ServerResponse::Run(RunResponse::AgentRun(run)))
             | Ok(ServerResponse::Run(RunResponse::AgentRunStarted(run))) => {
                 self.adopt_active_run(run);
+                if self.forced_directions.is_some() && !self.run_can_interrupt() {
+                    self.send_forced_directions(cx);
+                }
             }
-            Err(error) => self.record_backend_error(operation, error),
+            Err(error) => {
+                self.abandon_forced_directions(cx);
+                self.record_backend_error(operation, error)
+            }
             Ok(response) => {
                 self.record_backend_error(operation, unexpected_response(operation, response))
             }
