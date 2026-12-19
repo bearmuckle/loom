@@ -935,7 +935,7 @@ fn the_providers_page_can_be_scoped_to_any_connected_worker(cx: &mut TestAppCont
         window.render_frame(cx);
         window
             .within("settings-dialog")
-            .click("providers-worker-41", cx);
+            .click("settings-worker-41", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -969,4 +969,62 @@ fn github_write_access_is_configured_on_the_scoped_worker(cx: &mut TestAppContex
         job.request.request,
         ClientRequest::Provider(ProviderRequest::ConfigureGitHubWriteAccess { enabled: true })
     ));
+}
+
+#[gpui_kit::test]
+fn worker_settings_are_edited_on_the_scoped_worker_alone(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let view = cx.new(|cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        let (backend, _jobs) = BackendWorker::deferred_for_test();
+        view.node_backends.insert("other-node".to_owned(), backend);
+        let home_before = view.workspace_config.project_agent_concurrency;
+        // Until the worker's own config has loaded there is nothing to edit.
+        view.select_settings_node("other-node".to_owned(), cx);
+        assert_eq!(view.settings_node_id(), "other-node");
+        assert!(view.scoped_workspace_config().is_none());
+        view.adjust_project_agent_concurrency(1, cx);
+        assert_eq!(view.workspace_config.project_agent_concurrency, home_before);
+
+        let other = loom_core::WorkspaceConfig {
+            revision: 7,
+            project_agent_concurrency: 3,
+            ..Default::default()
+        };
+        view.node_workspace_configs
+            .insert("other-node".to_owned(), other);
+        view.adjust_project_agent_concurrency(1, cx);
+        let stored = &view.node_workspace_configs["other-node"];
+        assert_eq!(stored.project_agent_concurrency, 4);
+        assert_eq!(stored.revision, 8);
+        assert_eq!(view.workspace_config.project_agent_concurrency, home_before);
+
+        // Back on the home worker the edit lands on the home config.
+        let home = view.default_backend_node_id.clone();
+        view.select_settings_node(home, cx);
+        view.set_auto_title_projects(false, cx);
+        assert!(!view.workspace_config.auto_title_projects);
+        assert!(view.node_workspace_configs["other-node"].auto_title_projects);
+        view
+    });
+    drop(view);
+}
+
+#[test]
+fn distributing_the_worker_list_keeps_a_workers_own_values() {
+    let mut shared = loom_core::WorkspaceConfig {
+        revision: 5,
+        project_agent_concurrency: 2,
+        ..Default::default()
+    };
+    let peer = loom_core::WorkspaceConfig {
+        revision: 9,
+        project_agent_concurrency: 6,
+        auto_archive_completed_agents: false,
+        ..Default::default()
+    };
+    super::super::worker_settings::overlay_worker_settings(&mut shared, &peer);
+    assert_eq!(shared.project_agent_concurrency, 6);
+    assert!(!shared.auto_archive_completed_agents);
+    assert_eq!(shared.revision, 9, "never below the worker's own revision");
 }

@@ -752,8 +752,9 @@ impl LoomView {
     }
 
     /// Loads the provider list for `node_id` and scopes provider settings to it.
-    fn load_provider_scope(&mut self, node_id: String, cx: &mut Context<Self>) {
+    pub(super) fn load_provider_scope(&mut self, node_id: String, cx: &mut Context<Self>) {
         self.providers_node_id = Some(node_id.clone());
+        self.load_node_workspace_config(node_id.clone(), cx);
         self.providers.clear();
         self.github_connected = false;
         self.dispatch_to_node(
@@ -833,8 +834,19 @@ impl LoomView {
                                 }
                             },
                         };
-                        if let Err(error) =
-                            set_workspace_config(&connection, workspace_id, config.clone())
+                        // The worker keeps the values it acts on itself; only the
+                        // shared worker list is written to it.
+                        let mut shared = config.clone();
+                        match workspace_config(&connection, workspace_id) {
+                            Ok(peer) => {
+                                worker_settings::overlay_worker_settings(&mut shared, &peer)
+                            }
+                            Err(error) => {
+                                errors.push((format!("read workspace config of {name}"), error));
+                                continue;
+                            }
+                        }
+                        if let Err(error) = set_workspace_config(&connection, workspace_id, shared)
                         {
                             errors.push((format!("distribute workspace config to {name}"), error));
                         }
@@ -851,6 +863,11 @@ impl LoomView {
                 for (context, error) in errors {
                     view.record_backend_error(&context, error);
                 }
+                // Distribution can raise a worker's stored revision, so what
+                // the dialog cached for the scoped worker is read again.
+                view.node_workspace_configs.clear();
+                let scoped = view.settings_node_id();
+                view.load_node_workspace_config(scoped, cx);
                 cx.notify();
             })
             .ok();
@@ -875,8 +892,16 @@ impl LoomView {
                             }
                         },
                     };
+                    let mut shared = config.clone();
+                    match workspace_config_async(&connection, workspace_id).await {
+                        Ok(peer) => worker_settings::overlay_worker_settings(&mut shared, &peer),
+                        Err(error) => {
+                            errors.push((format!("read workspace config of {name}"), error));
+                            continue;
+                        }
+                    }
                     if let Err(error) =
-                        set_workspace_config_async(&connection, workspace_id, config.clone()).await
+                        set_workspace_config_async(&connection, workspace_id, shared).await
                     {
                         errors.push((format!("distribute workspace config to {name}"), error));
                     }
@@ -891,6 +916,11 @@ impl LoomView {
                 for (context, error) in errors {
                     view.record_backend_error(&context, error);
                 }
+                // Distribution can raise a worker's stored revision, so what
+                // the dialog cached for the scoped worker is read again.
+                view.node_workspace_configs.clear();
+                let scoped = view.settings_node_id();
+                view.load_node_workspace_config(scoped, cx);
                 cx.notify();
             })
             .ok();
@@ -913,10 +943,7 @@ impl LoomView {
     /// Opens the Providers settings pane scoped to a specific worker node.
     pub(crate) fn open_providers_for_node(&mut self, node_id: String, cx: &mut Context<Self>) {
         self.show_surface(CoveringSurface::Settings(SettingsSection::Providers));
-        self.refresh_github_write_access(node_id.clone(), cx);
-        self.refresh_github_repository_access(node_id.clone(), cx);
-        self.load_provider_scope(node_id, cx);
-        cx.notify();
+        self.select_settings_node(node_id, cx);
     }
 
     pub(crate) fn configure_api_key_provider(
@@ -1418,7 +1445,9 @@ impl LoomView {
 /// one, or a newly created `Default` when it has none. A workspace is never
 /// shared across workers, so this resolves per connection.
 #[cfg(not(target_family = "wasm"))]
-fn resolve_workspace_id(connection: &ClientConnection) -> Result<WorkspaceId, LoomError> {
+pub(super) fn resolve_workspace_id(
+    connection: &ClientConnection,
+) -> Result<WorkspaceId, LoomError> {
     let workspaces = list_workspaces(connection)?;
     if let Some(workspace) = active_workspace(&workspaces) {
         return Ok(workspace.id);
@@ -1427,7 +1456,7 @@ fn resolve_workspace_id(connection: &ClientConnection) -> Result<WorkspaceId, Lo
 }
 
 #[cfg(target_family = "wasm")]
-async fn resolve_workspace_id_async(
+pub(super) async fn resolve_workspace_id_async(
     connection: &ClientConnection,
 ) -> Result<WorkspaceId, LoomError> {
     let workspaces = list_workspaces_async(connection).await?;

@@ -667,6 +667,11 @@ pub(crate) struct LoomView {
     covering_surface: Option<CoveringSurface>,
     pub(crate) providers: Vec<ProviderSummary>,
     providers_node_id: Option<String>,
+    /// Each non-home worker's own workspace config, loaded when settings are
+    /// scoped to it. The worker-side values (agent concurrency, run queue
+    /// timeout, auto-archive, automatic titles) are per worker; the home
+    /// worker's live in `workspace_config`.
+    pub(crate) node_workspace_configs: BTreeMap<String, WorkspaceConfig>,
     provider_api_key_inputs: BTreeMap<loom_model::ProviderId, Entity<InputState>>,
     provider_setup_status: BTreeMap<loom_model::ProviderId, String>,
     /// The form that adds an OpenAI-compatible provider from the Providers
@@ -2196,6 +2201,7 @@ impl LoomView {
             covering_surface: None,
             providers: Vec::new(),
             providers_node_id: None,
+            node_workspace_configs: BTreeMap::new(),
             provider_api_key_inputs: BTreeMap::new(),
             provider_setup_status: BTreeMap::new(),
             provider_add_form: ProviderAddForm::default(),
@@ -2452,6 +2458,7 @@ mod timeline;
 mod timeline_scroller;
 mod tool_detail;
 mod transcript_cache;
+mod worker_settings;
 mod workers;
 
 #[cfg(test)]

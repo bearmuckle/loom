@@ -41,7 +41,7 @@ enum SettingsControl {
     RepositoryAccess,
     GitHubWrites,
     ProviderList,
-    ProviderWorker,
+    WorkerScope,
     WorkerList,
     WorkerConnect,
     WorkerSignIn,
@@ -193,44 +193,25 @@ impl LoomView {
         };
         let element = |control: SettingsControl| settings_element(&view, control);
 
+        // Naming the worker matters only when there is a choice.
+        let mut worker_group = SettingGroup::new().title("Worker");
+        if self.settings_scope_choices().len() > 1 {
+            worker_group =
+                worker_group.item(element(SettingsControl::WorkerScope).keywords(["worker"]));
+        }
         let agents = SettingPage::new("Agents")
             .icon(Icon::new(AssetIconName::Bot))
             .resettable(false)
             .group(
-                SettingGroup::new()
-                    .title("Approvals")
-                    .item(item(
-                        "Auto-approve non-destructive actions",
-                        "In Agent and Edit, writes, commands, and network won't prompt",
-                        SettingsControl::AutoApprove,
-                    ))
-                    .item(item(
-                        "Ask before destructive actions",
-                        "Deletes, pushes, and other irreversible actions prompt first",
-                        SettingsControl::AskBeforeDestructive,
-                    )),
-            )
-            .group(
-                SettingGroup::new()
-                    .title("Runs")
-                    // Model names are long, so the picker sits under its label
-                    // instead of squeezing beside it.
-                    .item(
-                        item(
-                            "Default model for new sessions",
-                            "Used when a session has no model of its own",
-                            SettingsControl::DefaultModel,
-                        )
-                        .layout(gpui_kit::Axis::Vertical),
-                    )
+                worker_group
                     .item(item(
                         "Parallel project agents",
-                        "Maximum delegated agents running at once",
+                        "Maximum delegated agents running at once on this worker",
                         SettingsControl::AgentConcurrency,
                     ))
                     .item(item(
                         "Run queue timeout",
-                        "How long a run may wait for a free agent slot before it is rejected",
+                        "How long a run may wait for a free agent slot on this worker before it is rejected",
                         SettingsControl::RunQueueTimeout,
                     ))
                     .item(item(
@@ -242,7 +223,31 @@ impl LoomView {
                         "Automatic project titles",
                         "Name a project from the work its agent plans, or from its goal; a manual rename stops it",
                         SettingsControl::AutoTitleProjects,
+                    )),
+            )
+            .group(
+                SettingGroup::new()
+                    .title("Sessions")
+                    .item(item(
+                        "Auto-approve non-destructive actions",
+                        "In Agent and Edit, writes, commands, and network won't prompt",
+                        SettingsControl::AutoApprove,
                     ))
+                    .item(item(
+                        "Ask before destructive actions",
+                        "Deletes, pushes, and other irreversible actions prompt first",
+                        SettingsControl::AskBeforeDestructive,
+                    ))
+                    // Model names are long, so the picker sits under its label
+                    // instead of squeezing beside it.
+                    .item(
+                        item(
+                            "Default model for new sessions",
+                            "Used when a session has no model of its own",
+                            SettingsControl::DefaultModel,
+                        )
+                        .layout(gpui_kit::Axis::Vertical),
+                    )
                     .item(item(
                         "Session indicator pulse threshold",
                         "Pulse when CPU usage is above this value",
@@ -286,7 +291,7 @@ impl LoomView {
             .resettable(false)
             .group(
                 SettingGroup::new()
-                    .item(element(SettingsControl::ProviderWorker).keywords(["worker"])),
+                    .item(element(SettingsControl::WorkerScope).keywords(["worker"])),
             )
             .group(
                 SettingGroup::new()
@@ -392,6 +397,11 @@ impl LoomView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let connected = self.is_connected();
+        // The worker-side values belong to the scoped worker; until its config
+        // has loaded they are shown from the home worker and not editable.
+        let scoped_config = self.scoped_workspace_config();
+        let worker_ready = connected && scoped_config.is_some();
+        let worker_config = scoped_config.unwrap_or(&self.workspace_config);
         match control {
             SettingsControl::AutoApprove => Switch::new("session-auto-approve-toggle")
                 .checked(self.auto_approve_actions)
@@ -456,7 +466,7 @@ impl LoomView {
                 .into_any_element()
             }
             SettingsControl::AgentConcurrency => {
-                let concurrency = self.workspace_config.project_agent_concurrency;
+                let concurrency = worker_config.project_agent_concurrency;
                 settings_stepper(
                     "project-agent-concurrency-value",
                     Button::new("project-agent-concurrency-decrease")
@@ -464,7 +474,7 @@ impl LoomView {
                         .accessibility_label("Decrease parallel project agents")
                         .small()
                         .disabled(
-                            !connected
+                            !worker_ready
                                 || concurrency <= loom_protocol::MIN_PROJECT_AGENT_CONCURRENCY,
                         )
                         .on_click(cx.listener(|view, _, _, cx| {
@@ -476,7 +486,7 @@ impl LoomView {
                         .accessibility_label("Increase parallel project agents")
                         .small()
                         .disabled(
-                            !connected
+                            !worker_ready
                                 || concurrency >= loom_protocol::MAX_PROJECT_AGENT_CONCURRENCY,
                         )
                         .on_click(cx.listener(|view, _, _, cx| {
@@ -486,7 +496,7 @@ impl LoomView {
                 .into_any_element()
             }
             SettingsControl::RunQueueTimeout => {
-                let timeout = self.workspace_config.run_admission_timeout_secs;
+                let timeout = worker_config.run_admission_timeout_secs;
                 settings_stepper(
                     "run-admission-timeout-value",
                     Button::new("run-admission-timeout-decrease")
@@ -494,7 +504,8 @@ impl LoomView {
                         .accessibility_label("Decrease run queue timeout")
                         .small()
                         .disabled(
-                            !connected || timeout <= loom_protocol::MIN_RUN_ADMISSION_TIMEOUT_SECS,
+                            !worker_ready
+                                || timeout <= loom_protocol::MIN_RUN_ADMISSION_TIMEOUT_SECS,
                         )
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.adjust_run_admission_timeout(-5, cx);
@@ -505,7 +516,8 @@ impl LoomView {
                         .accessibility_label("Increase run queue timeout")
                         .small()
                         .disabled(
-                            !connected || timeout >= loom_protocol::MAX_RUN_ADMISSION_TIMEOUT_SECS,
+                            !worker_ready
+                                || timeout >= loom_protocol::MAX_RUN_ADMISSION_TIMEOUT_SECS,
                         )
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.adjust_run_admission_timeout(5, cx);
@@ -515,8 +527,8 @@ impl LoomView {
             }
             SettingsControl::AutoArchiveAgents => {
                 Switch::new("auto-archive-completed-agents-toggle")
-                    .checked(self.workspace_config.auto_archive_completed_agents)
-                    .disabled(!connected)
+                    .checked(worker_config.auto_archive_completed_agents)
+                    .disabled(!worker_ready)
                     .accessibility_label("Auto-archive completed sub agents")
                     .on_change(cx.listener(|view, checked: &bool, _, cx| {
                         view.set_auto_archive_completed_agents(*checked, cx);
@@ -524,8 +536,8 @@ impl LoomView {
                     .into_any_element()
             }
             SettingsControl::AutoTitleProjects => Switch::new("auto-title-projects-toggle")
-                .checked(self.workspace_config.auto_title_projects)
-                .disabled(!connected)
+                .checked(worker_config.auto_title_projects)
+                .disabled(!worker_ready)
                 .accessibility_label("Automatic project titles")
                 .on_change(cx.listener(|view, checked: &bool, _, cx| {
                     view.set_auto_title_projects(*checked, cx);
@@ -708,26 +720,16 @@ impl LoomView {
                     view.toggle_github_write_access(*checked, cx);
                 }))
                 .into_any_element(),
-            SettingsControl::ProviderWorker => {
-                // GitHub access and providers are configured on one worker at a
+            SettingsControl::WorkerScope => {
+                // GitHub access, providers and the worker's own settings are
+                // configured on one worker at a
                 // time, so every connected worker is offered here and the one in
                 // scope is marked, instead of only the default being reachable.
                 let scoped = self
                     .providers_node_id
                     .clone()
                     .unwrap_or_else(|| self.default_backend_node_id.clone());
-                let choices = self
-                    .worker_nodes
-                    .iter()
-                    .filter(|node| self.node_backends.contains_key(&node.status.node_id))
-                    .map(|node| {
-                        (
-                            node.id,
-                            node.status.node_id.clone(),
-                            worker_node_display_name(node),
-                        )
-                    })
-                    .collect::<Vec<_>>();
+                let choices = self.settings_scope_choices();
                 let node_name = self
                     .node_names
                     .get(&scoped)
@@ -748,13 +750,13 @@ impl LoomView {
                         element.child(div().flex().flex_wrap().gap_2().children(
                             choices.into_iter().map(|(id, node_id, name)| {
                                 let selected = node_id == scoped;
-                                Button::new(format!("providers-worker-{id}"))
+                                Button::new(format!("settings-worker-{id}"))
                                     .label(name.clone())
                                     .accessibility_label(format!("Configure {name}"))
                                     .small()
                                     .when(selected, |button| button.primary())
                                     .on_click(cx.listener(move |view, _, _, cx| {
-                                        view.open_providers_for_node(node_id.clone(), cx)
+                                        view.select_settings_node(node_id.clone(), cx)
                                     }))
                             }),
                         ))

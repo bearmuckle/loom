@@ -388,17 +388,16 @@ impl LoomView {
     }
 
     pub(crate) fn adjust_project_agent_concurrency(&mut self, delta: i8, cx: &mut Context<Self>) {
-        let next = adjusted_project_agent_concurrency(
-            self.workspace_config.project_agent_concurrency,
-            delta,
+        self.edit_worker_settings(
+            |config| {
+                let next =
+                    adjusted_project_agent_concurrency(config.project_agent_concurrency, delta);
+                let changed = next != config.project_agent_concurrency;
+                config.project_agent_concurrency = next;
+                changed
+            },
+            cx,
         );
-        if next == self.workspace_config.project_agent_concurrency {
-            return;
-        }
-        self.workspace_config.project_agent_concurrency = next;
-        self.workspace_config.revision = self.workspace_config.revision.saturating_add(1);
-        self.persist_and_distribute_workspace_config(None, cx);
-        cx.notify();
     }
 
     pub(crate) fn adjust_run_admission_timeout(
@@ -406,44 +405,48 @@ impl LoomView {
         delta_minutes: i8,
         cx: &mut Context<Self>,
     ) {
-        let next = adjusted_run_admission_timeout_secs(
-            self.workspace_config.run_admission_timeout_secs,
-            delta_minutes,
+        self.edit_worker_settings(
+            |config| {
+                let next = adjusted_run_admission_timeout_secs(
+                    config.run_admission_timeout_secs,
+                    delta_minutes,
+                );
+                let changed = next != config.run_admission_timeout_secs;
+                config.run_admission_timeout_secs = next;
+                changed
+            },
+            cx,
         );
-        if next == self.workspace_config.run_admission_timeout_secs {
-            return;
-        }
-        self.workspace_config.run_admission_timeout_secs = next;
-        self.workspace_config.revision = self.workspace_config.revision.saturating_add(1);
-        self.persist_and_distribute_workspace_config(None, cx);
-        cx.notify();
     }
 
     /// Turns automatic archiving of completed, integrated sub agents on or off
-    /// for this workspace.
+    /// on the worker the settings are scoped to.
     pub(crate) fn set_auto_archive_completed_agents(
         &mut self,
         enabled: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.workspace_config.auto_archive_completed_agents == enabled {
-            return;
-        }
-        self.workspace_config.auto_archive_completed_agents = enabled;
-        self.workspace_config.revision = self.workspace_config.revision.saturating_add(1);
-        self.persist_and_distribute_workspace_config(None, cx);
-        cx.notify();
+        self.edit_worker_settings(
+            |config| {
+                let changed = config.auto_archive_completed_agents != enabled;
+                config.auto_archive_completed_agents = enabled;
+                changed
+            },
+            cx,
+        );
     }
 
-    /// Turns automatic project titles on or off for this workspace.
+    /// Turns automatic project titles on or off on the worker the settings are
+    /// scoped to.
     pub(crate) fn set_auto_title_projects(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.workspace_config.auto_title_projects == enabled {
-            return;
-        }
-        self.workspace_config.auto_title_projects = enabled;
-        self.workspace_config.revision = self.workspace_config.revision.saturating_add(1);
-        self.persist_and_distribute_workspace_config(None, cx);
-        cx.notify();
+        self.edit_worker_settings(
+            |config| {
+                let changed = config.auto_title_projects != enabled;
+                config.auto_title_projects = enabled;
+                changed
+            },
+            cx,
+        );
     }
 
     pub(crate) fn set_font_scale_percent(

@@ -939,7 +939,7 @@ impl LoomView {
             .retention_node_id
             .clone()
             .filter(|node_id| self.node_backends.contains_key(node_id))
-            .unwrap_or_else(|| self.default_backend_node_id.clone())
+            .unwrap_or_else(|| self.settings_node_id())
     }
 
     /// The backend of the worker the retention card is scoped to.
