@@ -395,7 +395,6 @@ impl LoomView {
             }
             ServerEvent::Agent { event } => self.consume_agent_event(event),
             ServerEvent::SessionFilesystemChanged { change } => {
-                self.record_status(format!("Workspace {:?}: {}", change.kind, change.path));
                 // The Changes tab renders a fetched snapshot, so a change newer
                 // than that snapshot is unviewed content even while the tab is
                 // displayed. `consume_event` has no `Context`, so it cannot
@@ -839,9 +838,6 @@ impl LoomView {
             }
             AgentEvent::ContextInspected { run_id, inspection } => {
                 if self.active_run_id.is_none_or(|id| id == *run_id) {
-                    if inspection.compacted {
-                        self.record_status(format!("Context compacted into lossy excerpts (approximately {} tokens removed). Full history is retained.", inspection.omitted_tokens));
-                    }
                     self.context_inspection = Some(inspection.clone());
                 }
             }

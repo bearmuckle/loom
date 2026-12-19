@@ -2637,12 +2637,7 @@ fn context_events_update_usage_and_only_record_compaction(cx: &mut TestAppContex
             run_id,
             inspection: inspection.clone(),
         });
-        assert!(
-            view.status_banner
-                .as_ref()
-                .is_some_and(|note| note.text.contains("Context compacted")
-                    && note.text.contains("lossy excerpts"))
-        );
+        assert!(view.status_banner.is_none());
         let count = view.timeline.len();
         inspection.compacted = false;
         view.consume_agent_event(&loom_protocol::AgentEvent::ContextInspected {
