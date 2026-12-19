@@ -736,6 +736,10 @@ pub(crate) struct ArchivedSessionsState {
     /// not already have are requested.
     pub(crate) projects: Vec<loom_core::ProjectSnapshot>,
     pub(crate) retention: RetentionPolicyState,
+    /// The worker whose retention policy the card shows and edits. `None` is
+    /// the home worker. Each worker keeps a policy of its own, so the card
+    /// names the worker it is scoped to and can be pointed at any connected one.
+    pub(crate) retention_node_id: Option<String>,
     /// Whether the active backend advertises `ConfigureArchiveRetention`, so the
     /// card can store a change. A worker without durable storage does not.
     pub(crate) retention_editable: bool,
@@ -929,6 +933,65 @@ impl LoomView {
         cx.notify();
     }
 
+    /// The worker whose retention policy the card is scoped to.
+    pub(crate) fn retention_node_id(&self) -> String {
+        self.archived_sessions
+            .retention_node_id
+            .clone()
+            .filter(|node_id| self.node_backends.contains_key(node_id))
+            .unwrap_or_else(|| self.default_backend_node_id.clone())
+    }
+
+    /// The backend of the worker the retention card is scoped to.
+    fn retention_backend(&self) -> BackendWorker {
+        self.node_backends
+            .get(&self.retention_node_id())
+            .cloned()
+            .unwrap_or_else(|| self.backend.clone())
+    }
+
+    /// Scopes the retention card to `node_id` and loads that worker's policy.
+    ///
+    /// The previous worker's policy and any unapplied draft are dropped first,
+    /// so the card never shows one worker's values under another's name.
+    pub(crate) fn select_retention_node(&mut self, node_id: String, cx: &mut Context<Self>) {
+        if !self.node_backends.contains_key(&node_id) {
+            return;
+        }
+        let state = &mut self.archived_sessions;
+        state.retention_node_id = Some(node_id.clone());
+        state.retention = RetentionPolicyState::Loading;
+        state.retention_editable = false;
+        state.retention_draft = None;
+        state.retention_saving = false;
+        state.retention_saved = false;
+        state.retention_refusal = None;
+        let backend = self.retention_backend();
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let retention = retention_policy(&backend).await;
+            let editable = archive_retention_editable(&backend).await;
+            view.update(cx, |view, cx| {
+                // A later pick supersedes this answer.
+                if view.retention_node_id() != node_id {
+                    return;
+                }
+                let stored = match &retention {
+                    RetentionPolicyState::Available(policy) => Some(*policy),
+                    RetentionPolicyState::Loading | RetentionPolicyState::Unavailable => None,
+                };
+                let editable = editable && stored.is_some();
+                let state = &mut view.archived_sessions;
+                state.retention = retention;
+                state.retention_editable = editable;
+                state.retention_draft = if editable { stored } else { None };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Whether the draft differs from the policy the worker reported.
     pub(crate) fn archive_retention_draft_is_dirty(&self) -> bool {
         match (
@@ -957,8 +1020,9 @@ impl LoomView {
         self.archived_sessions.retention_saved = false;
         self.archived_sessions.retention_refusal = None;
         log::info!("[loom-ui] storing the archive retention policy {policy:?}");
-        self.dispatch(
+        self.dispatch_to_node(
             cx,
+            self.retention_node_id(),
             ClientRequest::Control(ControlRequest::SetArchiveRetentionPolicy { policy }),
             |view, response, cx| view.finish_archive_retention_save(response, cx),
         );
@@ -1041,7 +1105,7 @@ impl LoomView {
             .iter()
             .map(|(node_id, backend)| (node_id.clone(), backend.clone()))
             .collect::<BTreeMap<_, _>>();
-        let retention_backend = self.backend.clone();
+        let retention_backend = self.retention_backend();
         // Project snapshots the client already has are never re-fetched: the
         // sidebar's cached trees and the surface's own load both count.
         let mut known_projects = self

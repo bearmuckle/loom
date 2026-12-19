@@ -242,6 +242,52 @@ impl LoomView {
             .into_any()
     }
 
+    /// One button per connected worker, marking the one the retention card is
+    /// scoped to. Each worker keeps its own policy, so with more than one
+    /// connected the card has to say which one it edits and let it be changed.
+    fn render_retention_worker_picker(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        let scoped = self.retention_node_id();
+        let choices = self
+            .worker_nodes
+            .iter()
+            .filter(|node| self.node_backends.contains_key(&node.status.node_id))
+            .map(|node| {
+                (
+                    node.id,
+                    node.status.node_id.clone(),
+                    worker_node_display_name(node),
+                )
+            })
+            .collect::<Vec<_>>();
+        if choices.len() < 2 {
+            return None;
+        }
+        Some(
+            div()
+                .id("archive-retention-worker-picker")
+                .test_support()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(div().text_xs().text_color(rgb(0x8f98a6)).child("Worker"))
+                .children(choices.into_iter().map(|(id, node_id, name)| {
+                    Button::new(format!("archive-retention-node-{id}"))
+                        .label(name.clone())
+                        .accessibility_label(format!("Retention policy of {name}"))
+                        .small()
+                        .when(node_id == scoped, |button| button.primary())
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.select_retention_node(node_id.clone(), cx)
+                        }))
+                }))
+                .into_any_element(),
+        )
+    }
+
     /// The retention-policy card.
     ///
     /// It is an editor when the worker behind the active backend can store a
@@ -266,17 +312,29 @@ impl LoomView {
                 "This worker does not store policy changes, so it keeps the policy it started with."
                     .to_owned()
             });
-            return render_retention_policy_text(RetentionPolicyText::of(&state.retention), reason);
+            let text =
+                render_retention_policy_text(RetentionPolicyText::of(&state.retention), reason);
+            return match self.render_retention_worker_picker(cx) {
+                Some(picker) => div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(picker)
+                    .child(text)
+                    .into_any_element(),
+                None => text,
+            };
         };
 
         let (choices, selected) = retention_window_choices(draft);
         let (sub_agent_choices, sub_agent_selected) = sub_agent_retention_window_choices(draft);
         let saving = state.retention_saving;
+        let scoped_node = self.retention_node_id();
         let worker = self
             .node_names
-            .get(&self.default_backend_node_id)
+            .get(&scoped_node)
             .cloned()
-            .unwrap_or_else(|| self.default_backend_node_id.clone());
+            .unwrap_or_else(|| scoped_node.clone());
         let status = if saving {
             div()
                 .id("archive-retention-saving")
@@ -313,6 +371,7 @@ impl LoomView {
             .flex()
             .flex_col()
             .gap_2()
+            .children(self.render_retention_worker_picker(cx))
             .child(
                 div()
                     .text_sm()

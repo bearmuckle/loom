@@ -2949,3 +2949,54 @@ fn a_refused_project_deletion_renders_the_reason_in_the_dialog(cx: &mut TestAppC
         assert!(view.read(cx).project_delete_dialog.is_some());
     });
 }
+
+#[gpui_kit::test]
+fn the_retention_card_can_be_scoped_to_any_connected_worker(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        let mut home = connection_placeholder(
+            50,
+            "ws://home.example:8765".to_owned(),
+            WorkerConnectionState::Connected,
+            None,
+        );
+        home.status.node_id = view.default_backend_node_id.clone();
+        view.worker_nodes.push(home);
+        let (backend, _jobs) = BackendWorker::deferred_for_test();
+        view.node_backends.insert("other-node".to_owned(), backend);
+        let mut other = connection_placeholder(
+            51,
+            "ws://other.example:8765".to_owned(),
+            WorkerConnectionState::Connected,
+            None,
+        );
+        other.status.node_id = "other-node".to_owned();
+        view.worker_nodes.push(other);
+        assert_eq!(view.retention_node_id(), view.default_backend_node_id);
+        view.open_archived_sessions(cx);
+        view
+    });
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .within("archived-sessions-dialog")
+            .click("archive-retention-node-51", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        let view = window.root::<LoomView>().unwrap().unwrap();
+        let view = view.read(cx);
+        assert_eq!(view.retention_node_id(), "other-node");
+        // The other worker has not reported a policy, so the home worker's is
+        // not shown under its name.
+        assert!(!matches!(
+            view.archived_sessions.retention,
+            RetentionPolicyState::Available(_)
+        ));
+        assert!(view.archived_sessions.retention_draft.is_none());
+    })
+    .unwrap();
+}
