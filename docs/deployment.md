@@ -231,6 +231,15 @@ scripts and CI.
   who may sign in at all, which is what a worker reachable from an untrusted
   network wants. `--no-github-sign-in` turns sign-in off, so every client must
   present an operator bearer token.
+- A person who signed in holds no authority over the worker itself: authorizing
+  GitHub repository access, setting the write grant for pushes and pull
+  requests, and managing provider credentials are refused for them, as those
+  are shared by everyone on the worker. `--admin-login <login>` (repeatable,
+  matched case-insensitively) names the GitHub logins that administer the
+  worker; a connection signed in as one of them may do these things, as an
+  operator token may. Without it, only an operator-token connection can. For a
+  service installed with `install.sh --service`, add the flag to `ExecStart` in
+  `~/.config/systemd/user/loom-server.service` and restart it.
 - The startup log names whether sign-in is enabled, how many logins are
   allowed (or that any GitHub account may), and where the OAuth client id came
   from. Using the embedded client id logs a warning as well.

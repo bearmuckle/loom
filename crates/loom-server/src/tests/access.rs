@@ -1226,3 +1226,29 @@ fn pending_access_requests_survive_a_backend_restart() {
     backend.shutdown().unwrap();
     let _ = fs::remove_dir_all(directory);
 }
+
+#[test]
+fn a_named_administrator_configures_the_worker_like_an_operator() {
+    let backend = InProcessBackend::new();
+    backend.set_github_sign_in_config(
+        crate::services::identity::GitHubSignInConfig::default().with_admins(["owner".to_owned()]),
+    );
+    let people = People::new(backend.clone());
+    let admin = people.connect(&person("Owner"));
+    let other = people.connect(&person("Guest"));
+    let write_access =
+        || ClientRequest::Provider(ProviderRequest::ConfigureGitHubWriteAccess { enabled: true });
+    // The login is matched case-insensitively and only for the named person.
+    assert!(send(&admin, write_access()).is_ok());
+    assert_eq!(
+        send(&other, write_access()).unwrap_err().code,
+        ErrorCode::AuthorizationDenied
+    );
+    assert!(
+        send(
+            &admin,
+            ClientRequest::Provider(ProviderRequest::GetGitHubWriteAccess)
+        )
+        .is_ok()
+    );
+}

@@ -51,6 +51,10 @@ pub struct GitHubSignInConfig {
     /// GitHub logins allowed to sign in, as typed on the worker's command
     /// line. Empty allows every GitHub account.
     pub allowlist: Vec<String>,
+    /// GitHub logins that administer the worker: a connection signed in as one
+    /// of them may manage the worker-wide provider configuration and GitHub
+    /// credential, as an operator token may. Empty names nobody.
+    pub admins: Vec<String>,
     /// OAuth app client id; `None` uses the embedded GitHub CLI public client.
     pub client_id: Option<String>,
     /// Device-authorization endpoint override, for tests against a fixture.
@@ -66,6 +70,7 @@ impl Default for GitHubSignInConfig {
         Self {
             enabled: true,
             allowlist: Vec::new(),
+            admins: Vec::new(),
             client_id: None,
             device_code_url: None,
             access_token_url: None,
@@ -100,6 +105,22 @@ impl GitHubSignInConfig {
     /// How many logins may sign in; zero means any GitHub account may.
     pub fn allowlist_size(&self) -> usize {
         self.allowlist.len()
+    }
+
+    /// Names the logins that administer the worker.
+    pub fn with_admins(mut self, admins: impl IntoIterator<Item = String>) -> Self {
+        self.admins = admins.into_iter().collect();
+        self
+    }
+
+    /// Whether `login` administers this worker.
+    pub fn is_admin_login(&self, login: &str) -> bool {
+        let login = login.trim();
+        !login.is_empty()
+            && self
+                .admins
+                .iter()
+                .any(|admin| admin.trim().eq_ignore_ascii_case(login))
     }
 
     /// Whether `login` may sign in to this worker.
@@ -351,6 +372,16 @@ mod tests {
             id: github_participant_id(7),
             display_name: login.to_owned(),
         }
+    }
+
+    #[test]
+    fn administrators_are_named_logins_matched_case_insensitively() {
+        let config = GitHubSignInConfig::default().with_admins(["Octocat".to_owned()]);
+        assert!(config.is_admin_login("octocat"));
+        assert!(config.is_admin_login("  OCTOCAT "));
+        assert!(!config.is_admin_login("mallory"));
+        assert!(!config.is_admin_login(""));
+        assert!(!GitHubSignInConfig::default().is_admin_login("octocat"));
     }
 
     #[test]

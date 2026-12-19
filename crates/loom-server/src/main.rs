@@ -108,6 +108,7 @@ struct ServerOptions {
     /// GitHub logins allowed to sign in to this worker. Empty allows every
     /// GitHub account, which starts with no session grant.
     allow_github_login: Vec<String>,
+    admin_github_login: Vec<String>,
     /// Refuses GitHub sign-in, so a WebSocket upgrade must carry an operator
     /// bearer token.
     no_github_sign_in: bool,
@@ -142,6 +143,7 @@ impl Default for ServerOptions {
             auto_update: true,
             restart_after: None,
             allow_github_login: Vec::new(),
+            admin_github_login: Vec::new(),
             no_github_sign_in: false,
             github_oauth_client_id: None,
             providers: ProviderRegistryChoice::Configured,
@@ -217,6 +219,12 @@ impl ServerOptions {
         }
         let config = GitHubSignInConfig::new(
             self.allow_github_login
+                .iter()
+                .map(|login| login.trim().to_owned())
+                .filter(|login| !login.is_empty()),
+        )
+        .with_admins(
+            self.admin_github_login
                 .iter()
                 .map(|login| login.trim().to_owned())
                 .filter(|login| !login.is_empty()),
@@ -320,6 +328,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<ParsedArgs, Loom
             "--allow-github-login" => options
                 .allow_github_login
                 .push(required_value(&mut args, "--allow-github-login")?),
+            "--admin-login" => options
+                .admin_github_login
+                .push(required_value(&mut args, "--admin-login")?),
             "--github-oauth-client-id" => {
                 options.github_oauth_client_id =
                     Some(required_value(&mut args, "--github-oauth-client-id")?);
@@ -380,6 +391,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<ParsedArgs, Loom
                 options
                     .allow_github_login
                     .push(value["--allow-github-login=".len()..].to_owned());
+            }
+            value if value.starts_with("--admin-login=") => {
+                options
+                    .admin_github_login
+                    .push(value["--admin-login=".len()..].to_owned());
             }
             value if value.starts_with("--github-oauth-client-id=") => {
                 options.github_oauth_client_id =
@@ -454,7 +470,7 @@ fn help_text() -> String {
          [--max-frame-bytes <bytes>] \
          [--tls-cert <pem> --tls-key <pem>] \
          [--allow-insecure-remote] [--no-auto-update] [--diagnostics] \
-         [--allow-github-login <login> ...] [--no-github-sign-in] \
+         [--allow-github-login <login> ...] [--admin-login <login> ...] [--no-github-sign-in] \
          [--github-oauth-client-id <id>] [--providers configured|demo] \
         [--read-only-commands <bool>]\n\
          \n\
@@ -492,6 +508,10 @@ fn help_text() -> String {
          \x20 --allow-github-login <login>\n\
          \x20                        restrict sign-in to this GitHub login; repeat for each \
          person (default: any GitHub account may sign in, starting with no session access)\n\
+         \x20 --admin-login <login>\n\
+         \x20                        let this GitHub login administer the worker: authorize \
+         GitHub repository access, set the write grant and manage provider credentials; \
+         repeat for each person (default: only operator-token connections may)\n\
          \x20 --no-github-sign-in   refuse GitHub sign-in, so every client must present \
          an operator bearer token\n\
          \x20 --github-oauth-client-id <id>\n\
@@ -915,6 +935,11 @@ mod tests {
         assert_eq!(defaults.restart_after, None);
         let opted_out = serve_options(&["--no-auto-update"]);
         assert!(!opted_out.auto_update);
+        let admins = serve_options(&["--admin-login", "Octocat", "--admin-login=hubot"]);
+        let config = admins.github_sign_in_config();
+        assert!(config.is_admin_login("octocat") && config.is_admin_login("HUBOT"));
+        assert!(!config.is_admin_login("mallory"));
+        assert!(!defaults.github_sign_in_config().is_admin_login("octocat"));
         let restarted = serve_options(&["--restart-after", "4242"]);
         assert_eq!(restarted.restart_after, Some(4242));
         let restarted_equals = serve_options(&["--restart-after=4243"]);

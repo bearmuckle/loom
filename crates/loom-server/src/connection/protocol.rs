@@ -1254,10 +1254,21 @@ impl InProcessConnection {
             return Ok(());
         };
         if Self::is_worker_credential_admin(request) {
+            // An administrator the operator named with `--admin-login` manages
+            // the worker-wide configuration like an operator connection does.
+            if self
+                .backend
+                .identity
+                .config()
+                .is_admin_login(&participant.display_name)
+            {
+                return Ok(());
+            }
             return Err(LoomError::new(
                 ErrorCode::AuthorizationDenied,
                 "worker provider configuration and credentials are managed by the worker \
-                 administrator, not by participant connections",
+                 administrator, not by participant connections; start the worker with \
+                 --admin-login <your GitHub login> or connect with an operator token",
                 false,
             ));
         }
