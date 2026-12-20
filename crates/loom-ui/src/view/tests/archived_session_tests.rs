@@ -2744,7 +2744,9 @@ fn open_project_menu(
 }
 
 #[gpui_kit::test]
-fn the_project_context_menu_offers_delete_project_only_for_a_project_root(cx: &mut TestAppContext) {
+fn the_project_context_menu_offers_no_delete_because_only_archived_projects_are_deleted(
+    cx: &mut TestAppContext,
+) {
     cx.update(gpui_kit::init);
     let root = AgentSessionId::new();
     let child = AgentSessionId::new();
@@ -2766,25 +2768,21 @@ fn the_project_context_menu_offers_delete_project_only_for_a_project_root(cx: &m
         open_project_menu(cx, session(root, "Checkout flow"), Some(project.clone()));
     cx.update_window(root_window, |_, window, cx| {
         window.render_frame(cx);
-        let mut menu = window.within("popup-menu");
+        let menu = window.within("popup-menu");
         assert_eq!(menu.find(0usize).label(), Some("Rename"));
         assert_eq!(menu.find(1usize).label(), Some("Archive project"));
         assert_eq!(menu.find(2usize).label(), Some("Stop automatic titles"));
         assert_eq!(menu.find(3usize).label(), Some("Move to another worker…"));
-        assert_eq!(menu.find(4usize).label(), Some("Delete project"));
-        menu.click(4usize, cx);
+        // A live project cannot be deleted: it is archived first, and the
+        // archived-sessions surface deletes it.
+        assert!(
+            menu.try_find(4usize).is_none(),
+            "a live project offers no delete"
+        );
     })
     .unwrap();
-    cx.run_until_parked();
     cx.update(|cx| {
-        let view = root_view.read(cx);
-        let dialog = view
-            .project_delete_dialog
-            .as_ref()
-            .expect("the menu item opens the confirmation");
-        assert_eq!(dialog.session_id, root);
-        assert_eq!(dialog.name, "Checkout flow");
-        assert_eq!(dialog.session_count, 2);
+        assert!(root_view.read(cx).project_delete_dialog.is_none());
     });
 
     // A delegated sub agent is managed by its manager: the menu opens its

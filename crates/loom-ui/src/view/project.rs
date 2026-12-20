@@ -621,11 +621,8 @@ impl LoomView {
             .as_ref()
             .filter(|project| project.root_session_id == session.id)
             .map_or("Archive", |_| "Archive project");
-        // Deleting a project removes the whole tree, so it is offered only for
-        // the root and always goes through the confirmation.
-        let is_project_root = menu_project
-            .as_ref()
-            .is_some_and(|project| project.root_session_id == session.id);
+        // Deleting a project is not offered here: only an archived project can
+        // be deleted, and that action lives on the archived-sessions surface.
         if is_project {
             let archive_view = menu_view.clone();
             let archive_session = session.clone();
@@ -842,17 +839,6 @@ impl LoomView {
                     });
                 },
             ));
-        }
-        if is_project_root {
-            let delete_view = menu_view.clone();
-            let delete_session_id = session.id;
-            menu = menu.item(
-                PopupMenuItem::new("Delete project").on_click(move |_, _, cx| {
-                    delete_view.update(cx, |view, cx| {
-                        view.begin_project_delete(delete_session_id, cx);
-                    });
-                }),
-            );
         }
         menu
     }
