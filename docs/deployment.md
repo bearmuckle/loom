@@ -109,7 +109,7 @@ release must name it as the minimum client version.
 
 ## Installing from a release
 
-`scripts/install.sh` installs a release on Linux (x86_64, aarch64) or macOS. It
+`scripts/install.sh` installs a release on Linux (x86_64, aarch64) or macOS 14 or newer. It
 is attached to every release and published with the browser client, so either
 URL serves the same script:
 

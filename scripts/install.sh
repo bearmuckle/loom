@@ -417,6 +417,17 @@ main() {
 
     platform="$(detect_platform)" ||
         fail "no Loom release is built for $(uname -s) $(uname -m); see https://github.com/$REPOSITORY/releases for the available archives"
+    # Releases are built for modern macOS only.
+    if [ "$(uname -s)" = Darwin ] && have sw_vers; then
+        macos_major="$(sw_vers -productVersion 2>/dev/null | cut -d. -f1)"
+        case "$macos_major" in
+            '' | *[!0-9]*) ;;
+            *)
+                [ "$macos_major" -ge 14 ] ||
+                    fail "Loom needs macOS 14 or newer; this is macOS $(sw_vers -productVersion)"
+                ;;
+        esac
+    fi
 
     if [ -z "$version" ]; then
         version="$(latest_tag)" || fail "could not find the latest release; pass --version <tag>"

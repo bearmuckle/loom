@@ -99,7 +99,10 @@ jobs:
             deb_variant: aarch64
             archive: tar.gz
           # macOS ships one universal binary per package: both slices are built
-          # on macos-15 (itself arm64) and combined with `lipo`.
+          # on macos-15 (itself arm64) and combined with `lipo`. Only modern
+          # macOS is supported: both slices are built for macOS 14 and newer
+          # (`MACOSX_DEPLOYMENT_TARGET` below), so nothing is kept compatible
+          # with older systems.
           - name: macos-universal
             os: macos-15
             rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -174,9 +177,13 @@ jobs:
         run: cargo build --release --locked --package loom-ui --package loom-server --target ${{ matrix.target }}
       - name: Build client and server (apple silicon slice)
         if: matrix.universal
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
         run: cargo build --release --locked --package loom-ui --package loom-server --target aarch64-apple-darwin
       - name: Build client and server (intel slice)
         if: matrix.universal
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
         run: cargo build --release --locked --package loom-ui --package loom-server --target x86_64-apple-darwin
       - name: Combine the macOS slices
         if: matrix.universal
