@@ -106,19 +106,26 @@ impl BrowserOptions {
         let saved_model = saved_default_model(&storage)?;
         let reuse_saved_token =
             query_remote.is_empty() || saved_remote.as_deref() == Some(query_remote.as_str());
+        let remote = if query_remote.is_empty() {
+            saved_remote.unwrap_or_default()
+        } else {
+            query_remote
+        };
+        let token = if query_token.is_empty() && reuse_saved_token {
+            saved_token.unwrap_or_default()
+        } else if query_token.is_empty() {
+            String::new()
+        } else {
+            query_token
+        };
+        // The page's own worker may also be one this browser holds a token for
+        // from the Workers settings; without this a start address that names no
+        // token would connect it unsigned on every reload.
+        let peer_tokens = storage.get_item(PEER_TOKENS_KEY).ok().flatten();
+        let token = crate::peer_tokens::or_kept(token, peer_tokens.as_deref(), &remote);
         Ok(Self {
-            remote: if query_remote.is_empty() {
-                saved_remote.unwrap_or_default()
-            } else {
-                query_remote
-            },
-            token: if query_token.is_empty() && reuse_saved_token {
-                saved_token.unwrap_or_default()
-            } else if query_token.is_empty() {
-                String::new()
-            } else {
-                query_token
-            },
+            remote,
+            token,
             workspace: None,
             model: saved_model,
             session,

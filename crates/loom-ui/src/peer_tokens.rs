@@ -31,6 +31,16 @@ pub(crate) fn token_for(serialized: Option<&str>, url: &str) -> Option<String> {
         .filter(|token| !token.trim().is_empty())
 }
 
+/// `token` when it names one, otherwise the token kept for `url`, so a worker
+/// reached by address alone still connects with the credential this browser
+/// holds for it.
+pub(crate) fn or_kept(token: String, serialized: Option<&str>, url: &str) -> String {
+    if !token.trim().is_empty() || url.trim().is_empty() {
+        return token;
+    }
+    token_for(serialized, url).unwrap_or_default()
+}
+
 /// The entry after storing `token` for `url`; an empty token forgets it.
 pub(crate) fn with_token(serialized: Option<&str>, url: &str, token: &str) -> String {
     let mut tokens = parse(serialized);
@@ -51,6 +61,20 @@ pub(crate) fn without(serialized: Option<&str>, url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_token_falls_back_to_the_one_kept_for_the_address() {
+        let stored = with_token(None, "wss://a.example/ws", "kept");
+        let kept = Some(stored.as_str());
+        assert_eq!(or_kept(String::new(), kept, "wss://a.example/ws"), "kept");
+        assert_eq!(
+            or_kept("given".to_owned(), kept, "wss://a.example/ws"),
+            "given"
+        );
+        assert_eq!(or_kept(String::new(), kept, "wss://b.example/ws"), "");
+        assert_eq!(or_kept(String::new(), kept, ""), "");
+        assert_eq!(or_kept(String::new(), None, "wss://a.example/ws"), "");
+    }
 
     #[test]
     fn a_token_is_found_by_address_with_or_without_a_trailing_slash() {
