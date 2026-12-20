@@ -85,6 +85,11 @@ pub enum Capability {
     /// Clients and workers that do not negotiate this capability refuse ACP
     /// sessions rather than assuming native durability or policy semantics.
     AcpAgentSessions,
+    /// Allows reading and gossiping the fleet roster, defaults, and device list.
+    ReadFleet,
+    /// Allows enrolling/retiring workers, enrolling/revoking devices, and
+    /// changing fleet defaults or per-worker overrides.
+    ManageFleet,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

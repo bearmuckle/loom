@@ -357,16 +357,17 @@ pub(super) async fn websocket_handler(
         )
             .into_response();
     }
-    let sign_in_enabled = state.backend.github_sign_in_enabled();
+    let allow_pre_login =
+        state.backend.github_sign_in_enabled() || state.backend.has_active_fleet_enrollment();
     let auth = match request_auth(&headers) {
         Ok(token) => match state.auth.authenticate(token) {
             Ok(auth) => Some(auth),
             Err(error) => return auth_error_response(error),
         },
-        // An upgrade carrying no credential at all is accepted only when this
-        // worker lets people sign in with GitHub, and then only as a pre-login
-        // connection that can do nothing but sign in.
-        Err(error) if sign_in_enabled && error.code == ErrorCode::AuthenticationRequired => None,
+        // An upgrade carrying no credential at all is accepted when this worker
+        // lets people sign in with GitHub or has an active single-use fleet
+        // enrollment code, and then only as a pre-login connection.
+        Err(error) if allow_pre_login && error.code == ErrorCode::AuthenticationRequired => None,
         Err(error) => return auth_error_response(error),
     };
     // A client that offered subprotocols rejects an upgrade that selects none.

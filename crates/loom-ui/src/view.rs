@@ -56,8 +56,8 @@ use loom_protocol::{
     ProjectRequest, ProjectResponse, ProviderRequest, ProviderResponse, RepositoryRequest,
     RepositoryResponse, RequestEnvelope, ResponseEnvelope, RunRequest, RunResponse, ServerEvent,
     ServerResponse, SessionDirectory, SessionRepository, SessionRequest, SessionResponse,
-    TaskRequest, TerminalRequest, ToolResult, UsageRequest, UsageResponse, WorkerNodeConfig,
-    WorkerNodeResources, WorkerNodeStatus, WorkspaceConfig, WorkspaceRequest, WorkspaceResponse,
+    TaskRequest, TerminalRequest, ToolResult, UsageRequest, UsageResponse, WorkerNodeResources,
+    WorkerNodeStatus, WorkspaceConfig, WorkspaceRequest, WorkspaceResponse,
 };
 #[cfg(not(target_family = "wasm"))]
 #[cfg(not(target_family = "wasm"))]
@@ -890,6 +890,18 @@ pub(crate) struct LoomView {
     next_worker_node_id: u64,
     worker_node_polls_scheduled: BTreeSet<u64>,
     workspace_config: WorkspaceConfig,
+    /// Replicated Fleet Mesh state last fetched from the connected worker.
+    pub(crate) fleet_state: Option<loom_core::FleetState>,
+    pub(crate) fleet_local_worker_id: Option<loom_core::WorkerId>,
+    pub(crate) fleet_vault_summaries: Vec<loom_core::VaultSecretSummary>,
+    pub(crate) fleet_devices: Vec<loom_core::DeviceRecord>,
+    /// Most recently generated one-time worker join command (`install.sh ...`).
+    pub(crate) fleet_join_command: Option<String>,
+    /// Post-retirement secret rotation reminder banner.
+    pub(crate) fleet_retire_notice: Option<String>,
+    /// Remaining cached fleet worker URLs to try if browser bootstrap fails.
+    #[cfg(target_family = "wasm")]
+    pub(crate) browser_failover_urls: Vec<String>,
     /// Scroll state for the Settings overlay body so clipped sections stay
     /// reachable with a visible scrollbar and newly added workers scroll into view.
     /// The settings layout's page selection and search, created on the first
@@ -2326,6 +2338,14 @@ impl LoomView {
             worker_nodes: Vec::new(),
             worker_node_polls_scheduled: BTreeSet::new(),
             workspace_config: WorkspaceConfig::default(),
+            fleet_state: None,
+            fleet_local_worker_id: None,
+            fleet_vault_summaries: Vec::new(),
+            fleet_devices: Vec::new(),
+            fleet_join_command: None,
+            fleet_retire_notice: None,
+            #[cfg(target_family = "wasm")]
+            browser_failover_urls: Vec::new(),
             settings_state: None,
             settings_state_subscription: None,
             settings_synced_section: std::cell::Cell::new(None),
@@ -2454,6 +2474,7 @@ pub(crate) mod client_update;
 mod collaboration;
 mod composer;
 mod connectivity;
+mod fleet;
 mod helpers;
 mod lifecycle;
 mod mark;

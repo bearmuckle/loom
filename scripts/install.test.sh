@@ -229,6 +229,18 @@ FAKE
     expect "a denied publish says how to allow it" \
         sh -c 'case "$1" in *"tailscale set --operator"*) ;; *) exit 1 ;; esac' _ "$output"
     refuse "refuses --tailscale without --service" run "$work/p8" --tailscale
+    refuse "refuses --join without --enroll" service "$h5" --join wss://sponsor.ts.net/ws
+    refuse "refuses --enroll without --join" service "$h5" --enroll loom_join_abc
+    refuse "refuses --join without --service" run "$work/p8" --join wss://sponsor.ts.net/ws --enroll loom_join_abc
+    h6="$work/h6"
+    mkdir -p "$h6"
+    rm -f "$work/running"
+    expect "joins fleet during --service --tailscale --join --enroll" \
+        service "$h6" --tailscale --join wss://sponsor.ts.net/ws --enroll loom_join_secret123
+    expect "enrollment code is never written into the systemd unit" \
+        sh -c '! grep -q "loom_join_secret123" "$1"' _ "$h6/.config/systemd/user/loom-server.service"
+    expect "systemd unit advertises the tailnet address" \
+        grep -q -- "--advertise wss://box.tail1234.ts.net/ws" "$h6/.config/systemd/user/loom-server.service"
     ;;
 esac
 

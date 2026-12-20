@@ -6,7 +6,7 @@
 //! like any other worker, and SSH is not used again.
 
 use loom_core::LoomError;
-use loom_local::ssh::{self, SshTarget};
+use loom_local::ssh::{self, FleetJoinConfig, SshTarget};
 
 /// Whether `url` names a host to deploy to.
 pub(crate) fn is_ssh_url(url: &str) -> bool {
@@ -16,14 +16,27 @@ pub(crate) fn is_ssh_url(url: &str) -> bool {
 /// The address and token to connect with: `url` and `token` as given, or, for
 /// an `ssh://` address, those of the worker deployed there.
 pub(crate) fn resolve(url: String, token: String) -> Result<(String, String), LoomError> {
+    resolve_with_fleet_join(url, token, None)
+}
+
+/// Like [`resolve`], and when `fleet_join` is `Some`, enrolls the newly
+/// provisioned SSH worker into the active fleet automatically.
+pub(crate) fn resolve_with_fleet_join(
+    url: String,
+    token: String,
+    fleet_join: Option<&FleetJoinConfig>,
+) -> Result<(String, String), LoomError> {
     if !is_ssh_url(&url) {
         return Ok((url, token));
     }
     let target = SshTarget::parse(&url)?;
     let host = target.display();
-    let worker = ssh::provision_with_system_ssh(&target, &mut |step| {
-        log::info!("[loom-ui] {host}: {}", step.label());
-    })?;
+    let runner = ssh::SystemSsh;
+    let source = loom_local::worker::GitHubReleases::default();
+    let worker =
+        ssh::provision_with_fleet_join(&runner, &source, &target, fleet_join, &mut |step| {
+            log::info!("[loom-ui] {host}: {}", step.label());
+        })?;
     log::info!(
         "[loom-ui] {host}: loom-server {} is running at {}{}",
         worker.tag,

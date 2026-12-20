@@ -9,6 +9,7 @@ use super::*;
 mod access;
 mod control;
 mod filesystem;
+mod fleet;
 mod project;
 mod provider;
 mod repository;
@@ -39,6 +40,7 @@ impl InProcessConnection {
             | ClientRequest::Control(ControlRequest::SetArchiveRetentionPolicy { .. }) => {
                 self.control_dispatch(request, request_id)
             }
+            ClientRequest::Fleet(_) => self.fleet_dispatch(request, request_id),
             ClientRequest::Workspace(WorkspaceRequest::CreateWorkspace { .. }) => {
                 self.workspace_dispatch(request, request_id)
             }

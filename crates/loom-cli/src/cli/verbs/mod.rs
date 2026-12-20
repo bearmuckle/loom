@@ -21,6 +21,7 @@
 mod cache;
 mod child_models;
 mod events;
+mod fleet;
 mod jev;
 pub(crate) mod migrate;
 mod operator;
@@ -397,6 +398,17 @@ pub(crate) fn used_capabilities(verb: &Verb) -> CapabilitySet {
         Verb::ProjectChild { .. } => {
             capabilities.extend([Capability::ReadProject, Capability::ControlProjectChild]);
         }
+        Verb::FleetList | Verb::FleetDevices => {
+            capabilities.push(Capability::ReadFleet);
+        }
+        Verb::FleetEnrollWorker { .. }
+        | Verb::FleetRetireWorker { .. }
+        | Verb::FleetPairDevice { .. }
+        | Verb::FleetRevokeDevice { .. }
+        | Verb::FleetRotateKeys => {
+            capabilities.extend([Capability::ReadFleet, Capability::ManageFleet]);
+        }
+        Verb::Pair { .. } => {}
     }
     CapabilitySet::new(capabilities)
 }
@@ -1022,6 +1034,24 @@ pub(crate) async fn run<C: Client>(
                 out,
             )
             .await
+        }
+        Verb::FleetList => fleet::list(client, invocation, out).await,
+        Verb::FleetEnrollWorker { label, ttl_secs } => {
+            fleet::enroll_worker(client, invocation, label.as_deref(), *ttl_secs, out).await
+        }
+        Verb::FleetRetireWorker { worker_id } => {
+            fleet::retire_worker(client, invocation, *worker_id, out).await
+        }
+        Verb::FleetDevices => fleet::devices(client, invocation, out).await,
+        Verb::FleetPairDevice { ttl_secs } => {
+            fleet::pair_device(client, invocation, *ttl_secs, out).await
+        }
+        Verb::FleetRevokeDevice { device_id } => {
+            fleet::revoke_device(client, invocation, *device_id, out).await
+        }
+        Verb::FleetRotateKeys => fleet::rotate_keys(client, invocation, out).await,
+        Verb::Pair { link, device_name } => {
+            fleet::pair_local(invocation, link, device_name.as_deref(), out)
         }
     }
 }

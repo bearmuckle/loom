@@ -81,15 +81,17 @@ mod auth;
 mod backend;
 mod build_cache;
 
+pub use backend::join_remote_fleet;
 use backend::{
-    CachedMirrorRefresh, MirrorFreshness, ProcessService, RepositoryService, RunService,
-    SessionFilesystemService, SessionService, WorkspaceService,
+    CachedMirrorRefresh, FleetService, MirrorFreshness, ProcessService, RepositoryService,
+    RunService, SessionFilesystemService, SessionService, WorkspaceService,
 };
 mod connection;
 mod deployment;
 mod dispatch;
 mod event_journal;
 mod fail_stop;
+mod fleet_crypto;
 mod fs_copy;
 mod github;
 mod instance;
@@ -459,6 +461,7 @@ pub struct InProcessBackend {
     read_only_commands: AtomicBool,
     idempotency_store: IdempotencyStore,
     admissions: AdmissionService,
+    fleet: FleetService,
     /// Participant directory, session grants, and connection presence.
     access: Arc<AccessService>,
     /// GitHub sign-in policy and pending sign-ins for people.

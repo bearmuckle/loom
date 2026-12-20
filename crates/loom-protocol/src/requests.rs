@@ -777,6 +777,7 @@ pub enum ClientRequest {
     Project(ProjectRequest),
     Access(AccessRequest),
     Collaboration(CollaborationRequest),
+    Fleet(FleetRequest),
 }
 
 /// Multi-user messages and run actions with server-side attribution.
@@ -973,4 +974,88 @@ pub enum AccessRequest {
     /// every session they had access to, and a connection that was accepted
     /// without a credential returns to its pre-login state.
     SignOutGitHub,
+}
+
+/// Distributed Fleet Mesh control-plane requests (protocol 13.0).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum FleetRequest {
+    /// Reads the worker's current [`FleetState`] (with encrypted vault
+    /// envelopes stripped for clients).
+    GetFleetState {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since_clock: Option<u64>,
+    },
+
+    /// Merges a signed [`FleetState`] pushed by a peer worker or gossiped by a
+    /// client, returning the merged client-safe state (or full state for
+    /// authenticated worker peers).
+    SyncFleetState { state: Box<FleetState> },
+
+    /// Mints a short-lived, single-use enrollment code for joining a new
+    /// worker into the fleet.
+    CreateWorkerEnrollment {
+        #[serde(default = "default_worker_enrollment_ttl_secs")]
+        ttl_secs: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
+
+    /// Pre-auth request executed by a new worker to join this fleet using a
+    /// single-use `loom_join_...` code.
+    JoinFleet {
+        enroll_code: String,
+        worker_id: WorkerId,
+        name: String,
+        endpoints: Vec<WorkerEndpoint>,
+        signing_pubkey: [u8; 32],
+        encryption_pubkey: [u8; 32],
+    },
+
+    /// Permanently tombstones a worker, re-keying `FleetVault` without its
+    /// encryption public key.
+    RetireWorker { worker_id: WorkerId },
+
+    /// Replaces fleet-wide default configuration inherited by all workers.
+    UpdateFleetDefaults { defaults: Box<FleetDefaults> },
+
+    /// Sets per-worker overrides overlaid on top of [`FleetDefaults`].
+    SetWorkerOverrides {
+        worker_id: WorkerId,
+        overrides: Box<WorkerConfigOverrides>,
+    },
+
+    /// Mints a short-lived, single-use pairing code for onboarding a new
+    /// client device (desktop, phone, browser, CLI).
+    CreateDeviceEnrollment {
+        #[serde(default = "default_device_enrollment_ttl_secs")]
+        ttl_secs: u32,
+        #[serde(default)]
+        role: DeviceRole,
+    },
+
+    /// Pre-auth request executed by a client to exchange a single-use
+    /// `loom_pair_...` code for a permanent per-device token and the fleet
+    /// roster.
+    RedeemDeviceEnrollment {
+        enroll_code: String,
+        device_name: String,
+    },
+
+    /// Lists all known devices (active and revoked) in the fleet.
+    ListDevices,
+
+    /// Permanently revokes one device across the entire fleet.
+    RevokeDevice { device_id: DeviceId },
+
+    /// Rotates the fleet signing key and re-signs all fleet entries.
+    RotateFleetKeys,
+}
+
+const fn default_worker_enrollment_ttl_secs() -> u32 {
+    900
+}
+
+const fn default_device_enrollment_ttl_secs() -> u32 {
+    600
 }

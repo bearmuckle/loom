@@ -534,6 +534,7 @@ pub enum ServerResponse {
     Project(ProjectResponse),
     Access(AccessResponse),
     Collaboration(CollaborationResponse),
+    Fleet(FleetResponse),
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -683,4 +684,61 @@ pub enum AccessResponse {
 
     /// The connection signed out of GitHub and holds no participant identity.
     SignedOutGitHub,
+}
+
+/// Distributed Fleet Mesh control-plane responses (protocol 13.0).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum FleetResponse {
+    FleetState {
+        state: Box<FleetState>,
+        #[serde(default)]
+        vault_summaries: Vec<VaultSecretSummary>,
+        local_worker_id: WorkerId,
+    },
+
+    WorkerEnrollment {
+        enroll_code: String,
+        expires_at: loom_core::Timestamp,
+        sponsor_urls: Vec<String>,
+    },
+
+    /// Returned to a joining worker; includes encrypted `FleetVault` envelopes
+    /// wrapped for the joining worker's X25519 public key.
+    JoinedFleet {
+        state: Box<FleetState>,
+    },
+
+    WorkerRetired {
+        state: Box<FleetState>,
+        /// Labels of external secrets previously shared with the retired worker.
+        #[serde(default)]
+        shared_secret_labels: Vec<String>,
+    },
+
+    DeviceEnrollment {
+        enroll_code: String,
+        expires_at: loom_core::Timestamp,
+        seed_urls: Vec<String>,
+    },
+
+    DeviceEnrolled {
+        fleet_id: FleetId,
+        device_id: DeviceId,
+        device_token: String,
+        state: Box<FleetState>,
+    },
+
+    Devices {
+        devices: Vec<DeviceRecord>,
+    },
+
+    DeviceRevoked {
+        device_id: DeviceId,
+        state_clock: u64,
+    },
+
+    FleetKeysRotated {
+        state: Box<FleetState>,
+    },
 }

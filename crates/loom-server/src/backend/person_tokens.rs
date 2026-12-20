@@ -23,7 +23,7 @@ impl InProcessBackend {
 
     /// The token store of the listener serving this backend, when one attached
     /// it.
-    fn person_token_store(&self) -> Option<Arc<AuthTokenStore>> {
+    pub(super) fn person_token_store(&self) -> Option<Arc<AuthTokenStore>> {
         self.person_tokens().store.clone()
     }
 
@@ -43,6 +43,7 @@ impl InProcessBackend {
                 error.message
             );
         }
+        self.sync_fleet_auth_into_store(&store);
         self.person_tokens().store = Some(store);
     }
 

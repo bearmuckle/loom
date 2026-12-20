@@ -337,6 +337,37 @@ impl AuthTokenStore {
         Ok(())
     }
 
+    /// Upserts or revokes a token record by deterministic id and SHA-256 digest
+    /// (used for fleet-wide device credentials and fleet peer sync tokens).
+    pub(crate) fn upsert_hashed_token(
+        &self,
+        token_id: String,
+        digest: [u8; 32],
+        scope: AuthorizationScope,
+        participant: Option<ParticipantIdentity>,
+        revoked: bool,
+    ) -> Result<()> {
+        let mut tokens = self.tokens.lock().map_err(|_| auth_internal_error())?;
+        if let Some(existing) = tokens.get_mut(&token_id) {
+            existing.digest = digest;
+            existing.scope = scope;
+            existing.participant = participant;
+            existing.revoked = revoked;
+        } else {
+            tokens.insert(
+                token_id,
+                TokenRecord {
+                    digest,
+                    scope,
+                    participant,
+                    revoked,
+                    sequence: self.next_sequence.fetch_add(1, Ordering::Relaxed),
+                },
+            );
+        }
+        Ok(())
+    }
+
     /// The digest a token value is stored and verified by.
     ///
     /// A caller that keeps credentials durably stores the same verifier this

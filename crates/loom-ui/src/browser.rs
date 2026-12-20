@@ -25,15 +25,13 @@ use web_sys::{CloseEvent, MessageEvent, Storage, UrlSearchParams, WebSocket};
 
 const SAVED_CONNECTION_KEY: &str = "loom.bootstrap_connection";
 const SAVED_DEFAULT_MODEL_KEY: &str = "loom.default_model";
-const PEER_TOKENS_KEY: &str = "loom.peer_worker_tokens";
+const FLEET_PROFILE_KEY: &str = "loom.fleet_profile";
 
-/// Configuration read from the page's URL query string.
+/// Configuration read from the page's URL fragment/query string or saved fleet profile.
 ///
-/// Example: `index.html?remote=ws://127.0.0.1:8791/ws`. The token is optional:
-/// with none the page connects unsigned and offers a GitHub sign-in, and with
-/// one it is an operator connection. `?session=<id>` names one session to open
-/// once the workspace has loaded, so a link can point at a conversation; the
-/// token never belongs in such a link, because links are shared.
+/// Pairing links carry `#join=<url1>,<url2>&enroll=loom_pair_<code>` strictly
+/// in the URL `#fragment`, never in the query string. Legacy `?token=` query
+/// strings are refused so credentials never leak into server logs or referrers.
 pub(crate) struct BrowserOptions {
     remote: String,
     token: String,
@@ -41,6 +39,8 @@ pub(crate) struct BrowserOptions {
     model: Option<ModelId>,
     session: Option<String>,
     demo: bool,
+    pairing: Option<loom_core::FleetPairingLink>,
+    failover_urls: Vec<String>,
 }
 
 impl BrowserOptions {
@@ -52,6 +52,8 @@ impl BrowserOptions {
             model: None,
             session: None,
             demo: false,
+            pairing: None,
+            failover_urls: Vec::new(),
         }
     }
 
@@ -69,21 +71,22 @@ impl BrowserOptions {
             model,
             session,
             demo: false,
+            pairing: None,
+            failover_urls: Vec::new(),
         }
     }
 
     pub(crate) fn from_location() -> Result<Self, LoomError> {
         let window = web_sys::window()
             .ok_or_else(|| LoomError::invalid_request("no browser window is available"))?;
-        let search = window.location().search().unwrap_or_default();
+        let location = window.location();
+        let search = location.search().unwrap_or_default();
+        let hash = location.hash().unwrap_or_default();
         let params = UrlSearchParams::new_with_str(&search)
             .map_err(|_| LoomError::invalid_request("could not parse the page's query string"))?;
         let demo = params.get("demo").is_some_and(|value| {
             value.is_empty() || matches!(value.as_str(), "1" | "true" | "yes")
         });
-        // The session the page names, read without the `UrlSearchParams` above
-        // so the same parser the desktop link handler uses decides what a
-        // session link is.
         let session = loom_core::session_parameter(&search);
         if demo {
             return Ok(Self {
@@ -93,17 +96,61 @@ impl BrowserOptions {
                 model: Some(ModelId::new("deterministic/demo")),
                 session: None,
                 demo: true,
+                pairing: None,
+                failover_urls: Vec::new(),
+            });
+        }
+        // Single-use fleet pairing link in URL `#fragment` (`#join=...&enroll=...`).
+        // Strip the fragment immediately before any network call so the secret
+        // never lingers in browser history.
+        if hash.contains("join=") && hash.contains("enroll=") {
+            Self::strip_fragment_from_address();
+            let pairing = loom_core::FleetPairingLink::parse(&hash)?;
+            let storage = browser_storage()?;
+            let saved_model = saved_default_model(&storage)?;
+            let remote = pairing.seed_urls.first().cloned().unwrap_or_default();
+            return Ok(Self {
+                remote,
+                token: String::new(),
+                workspace: None,
+                model: saved_model,
+                session,
+                demo: false,
+                pairing: Some(pairing),
+                failover_urls: Vec::new(),
             });
         }
         let query_remote = params.get("remote").unwrap_or_default();
         let query_token = params.get("token").unwrap_or_default();
+        if !query_token.is_empty() {
+            Self::strip_connection_from_address();
+            return Err(LoomError::invalid_request(
+                "legacy ?token= links are no longer accepted; pair this browser using a fresh \
+                 QR code or #join=...&enroll=... link from Settings -> Workers",
+            ));
+        }
         let storage = browser_storage()?;
-        let (saved_remote, saved_token) = if query_remote.is_empty() || query_token.is_empty() {
-            saved_connection(&storage)?
-        } else {
-            (None, None)
-        };
         let saved_model = saved_default_model(&storage)?;
+        // Prefer the persisted fleet profile (`loom.fleet_profile`), which
+        // carries one device token and all cached worker URLs for failover.
+        if query_remote.is_empty()
+            && let Some(profile) = load_fleet_profile()
+        {
+            let urls = profile.candidate_urls(None);
+            if let Some((first, rest)) = urls.split_first() {
+                return Ok(Self {
+                    remote: first.clone(),
+                    token: profile.device_token,
+                    workspace: None,
+                    model: saved_model,
+                    session,
+                    demo: false,
+                    pairing: None,
+                    failover_urls: rest.to_vec(),
+                });
+            }
+        }
+        let (saved_remote, saved_token) = saved_connection(&storage)?;
         let reuse_saved_token =
             query_remote.is_empty() || saved_remote.as_deref() == Some(query_remote.as_str());
         let remote = if query_remote.is_empty() {
@@ -111,18 +158,13 @@ impl BrowserOptions {
         } else {
             query_remote
         };
-        let token = if query_token.is_empty() && reuse_saved_token {
+        let token = if reuse_saved_token {
             saved_token.unwrap_or_default()
-        } else if query_token.is_empty() {
-            String::new()
+        } else if let Some(profile) = load_fleet_profile() {
+            profile.device_token
         } else {
-            query_token
+            String::new()
         };
-        // The page's own worker may also be one this browser holds a token for
-        // from the Workers settings; without this a start address that names no
-        // token would connect it unsigned on every reload.
-        let peer_tokens = storage.get_item(PEER_TOKENS_KEY).ok().flatten();
-        let token = crate::peer_tokens::or_kept(token, peer_tokens.as_deref(), &remote);
         Ok(Self {
             remote,
             token,
@@ -130,7 +172,32 @@ impl BrowserOptions {
             model: saved_model,
             session,
             demo: false,
+            pairing: None,
+            failover_urls: Vec::new(),
         })
+    }
+
+    pub(crate) fn pairing(&self) -> Option<&loom_core::FleetPairingLink> {
+        self.pairing.as_ref()
+    }
+
+    pub(crate) fn failover_urls(&self) -> &[String] {
+        &self.failover_urls
+    }
+
+    /// Removes the URL `#fragment` from the address bar immediately after
+    /// reading a pairing link.
+    pub(crate) fn strip_fragment_from_address() {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let location = window.location();
+        let pathname = location.pathname().unwrap_or_default();
+        let search = location.search().unwrap_or_default();
+        let address = format!("{pathname}{search}");
+        if let Ok(history) = window.history() {
+            let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&address));
+        }
     }
 
     pub(crate) fn remote(&self) -> &str {
@@ -314,36 +381,40 @@ fn saved_connection(storage: &Storage) -> Result<(Option<String>, Option<String>
     Ok((remote, token))
 }
 
-/// The access token this browser kept for an additional worker, if any.
-pub(crate) fn saved_peer_token(url: &str) -> Option<String> {
+/// Loads the persisted browser fleet profile (`loom.fleet_profile`).
+pub(crate) fn load_fleet_profile() -> Option<crate::fleet_profile::ClientFleetProfile> {
     let storage = browser_storage().ok()?;
-    let serialized = storage.get_item(PEER_TOKENS_KEY).ok().flatten();
-    crate::peer_tokens::token_for(serialized.as_deref(), url)
+    let serialized = storage.get_item(FLEET_PROFILE_KEY).ok().flatten();
+    crate::fleet_profile::ClientFleetProfile::parse(serialized.as_deref())
 }
 
-/// Keeps the access token of an additional worker, or forgets it when `token`
-/// is empty, so a reloaded page can connect to the worker again.
-pub(crate) fn save_peer_token(url: &str, token: &str) {
-    update_peer_tokens(|serialized| crate::peer_tokens::with_token(serialized, url, token));
-}
-
-/// Forgets the access token of an additional worker that was removed.
-pub(crate) fn forget_peer_token(url: &str) {
-    update_peer_tokens(|serialized| crate::peer_tokens::without(serialized, url));
-}
-
-fn update_peer_tokens(change: impl FnOnce(Option<&str>) -> String) {
+/// Persists the browser fleet profile (`loom.fleet_profile`).
+pub(crate) fn save_fleet_profile(profile: &crate::fleet_profile::ClientFleetProfile) {
     let Ok(storage) = browser_storage() else {
         return;
     };
-    let serialized = storage.get_item(PEER_TOKENS_KEY).ok().flatten();
-    let updated = change(serialized.as_deref());
-    if let Err(error) = storage.set_item(PEER_TOKENS_KEY, &updated) {
+    let Some(serialized) = profile.to_json() else {
+        return;
+    };
+    if let Err(error) = storage.set_item(FLEET_PROFILE_KEY, &serialized) {
         log::warn!(
-            "[loom-ui] could not keep the worker access token: {}",
+            "[loom-ui] could not save fleet profile in browser storage: {}",
             describe_js(&error)
         );
     }
+}
+
+/// Clears the persisted browser fleet profile.
+pub(crate) fn clear_fleet_profile() {
+    let Ok(storage) = browser_storage() else {
+        return;
+    };
+    let _ = storage.remove_item(FLEET_PROFILE_KEY);
+}
+
+/// Returns the single fleet device token if paired in this browser.
+pub(crate) fn saved_fleet_device_token() -> Option<String> {
+    load_fleet_profile().map(|profile| profile.device_token)
 }
 
 pub(crate) fn browser_storage() -> Result<Storage, LoomError> {

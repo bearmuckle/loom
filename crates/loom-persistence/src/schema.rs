@@ -1568,6 +1568,12 @@ fn migrate_schema_transaction(connection: &Connection, from_version: u32) -> Res
                 }
                 version = 25;
             }
+            // v26 adds the distributed Fleet Mesh tables (`fleet_identity`,
+            // `fleet_workers`, `fleet_devices`, `fleet_vault`, `fleet_enrollments`).
+            // Baseline schema re-application below creates them idempotently.
+            25 => {
+                version = 26;
+            }
             other => return Err(unsupported_database_error(other)),
         }
     }
@@ -1623,6 +1629,7 @@ fn apply_baseline_schema(connection: &Connection) -> Result<()> {
             PROJECT_CANCELLATION_CASCADE_SCHEMA,
             "project cancellation recovery schema",
         ),
+        (FLEET_SCHEMA, "fleet mesh schema"),
     ] {
         connection.execute_batch(batch).map_err(|error| {
             persistence_error(format!("could not create {name}: {error}"), true)

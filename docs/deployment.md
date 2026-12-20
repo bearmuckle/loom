@@ -157,6 +157,16 @@ curl -fsSL https://github.com/bearmuckle/loom/releases/latest/download/install.s
   `--tailscale` to publish it at a `wss://` address your other devices can reach;
   the prerequisites are those of
   [deploying over SSH](#deploying-a-worker-over-ssh).
+- To join an existing fleet and inherit its defaults, provider catalog, and
+  encrypted vault secrets automatically, pass `--join <sponsor-wss-url> --enroll <loom_join_code>`
+  (generated via Settings → Workers or `loom-cli fleet enroll-worker`). The
+  installer runs a one-shot `loom-server --join ... --enroll ... --advertise ... --join-only`
+  handshake before writing the systemd unit so the enrollment code never lands
+  in `loom-server.service`, and configures `--advertise wss://<machine>.<tailnet>.ts.net/ws`.
+- Pair phones, browsers, desktops, and CLIs once for the whole fleet using a
+  single-use `#join=<seeds>&enroll=loom_pair_...` link or QR code (`loom-cli fleet pair-device`
+  / `loom-cli pair <link>` or Settings → Workers → Pair a device). Every client
+  keeps one per-device `loom_dev_...` token and cached failover worker URLs.
 - It is the same layout as deploying over SSH, so either can upgrade what the
   other installed.
 - It refuses to replace a worker the desktop app installed on that machine.

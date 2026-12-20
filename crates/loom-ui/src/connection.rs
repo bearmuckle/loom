@@ -414,6 +414,8 @@ const SHARED_NEGOTIATION_CAPABILITIES: &[Capability] = &[
     Capability::ManageSessionAccess,
     Capability::RequestSessionAccess,
     Capability::SendPeerMessage,
+    Capability::ReadFleet,
+    Capability::ManageFleet,
     Capability::JsonProtocol,
 ];
 

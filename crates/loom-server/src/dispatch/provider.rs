@@ -34,10 +34,14 @@ impl InProcessConnection {
             }) => {
                 self.backend
                     .providers
-                    .configure_github_repository(access_token)?;
-                // The token lives in the credential store; keep the durable
+                    .configure_github_repository(access_token.clone())?;
+                // The token lives in the credential store and is replicated to
+                // fleet peers via the encrypted FleetVault; keep the durable
                 // idempotency journal free of the raw access token.
                 self.backend.persist_state()?;
+                let _ = self
+                    .backend
+                    .seal_fleet_github_repository_token(&access_token);
                 Ok(ServerResponse::Provider(
                     ProviderResponse::ProviderConfigured,
                 ))
@@ -48,11 +52,14 @@ impl InProcessConnection {
             }) => {
                 self.backend
                     .providers
-                    .configure_api_key_provider(&provider_id, api_key)?;
+                    .configure_api_key_provider(&provider_id, api_key.clone())?;
                 // Do not add this secret-bearing request to the durable
                 // idempotency journal. Persist only the resulting provider
                 // config, which contains an opaque credential reference.
                 self.backend.persist_state()?;
+                let _ = self
+                    .backend
+                    .seal_fleet_provider_api_key(&provider_id, &api_key);
                 // A registered run holds the provider it resolved when it
                 // started, so the replaced key only reaches its next request
                 // once the run is re-authenticated.
@@ -90,6 +97,7 @@ impl InProcessConnection {
                     .providers
                     .remove_api_key_provider(&provider_id)?;
                 self.backend.persist_state()?;
+                let _ = self.backend.delete_fleet_provider_api_key(&provider_id);
                 Ok(ServerResponse::Provider(
                     ProviderResponse::ProviderConfigured,
                 ))
@@ -130,6 +138,7 @@ impl InProcessConnection {
             }) => self.github_repository_login_status(&login_id),
             ClientRequest::Provider(ProviderRequest::ConfigureGitHubWriteAccess { enabled }) => {
                 self.backend.providers.set_github_write_access(enabled)?;
+                let _ = self.backend.update_fleet_github_write_access(enabled);
                 Ok(ServerResponse::Provider(
                     ProviderResponse::GitHubWriteAccess { enabled },
                 ))

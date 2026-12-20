@@ -3,9 +3,9 @@
 ## Status
 
 Loom stores durable backend state in one SQLite database with a single typed
-schema, currently version 25. Loom is pre-1.0: a database written by a newer or
+schema, currently version 26. Loom is pre-1.0: a database written by a newer or
 unknown revision is rejected unchanged and must be wiped, while versions in the
-supported migration window (2 through 24) are upgraded in place by
+supported migration window (2 through 25) are upgraded in place by
 `migrate_schema`. Keep migration steps small and
 self-contained because they may be dropped again before 1.0. When the domain
 model changes in a way the schema cannot absorb, bump the baseline version and
