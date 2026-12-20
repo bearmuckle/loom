@@ -128,7 +128,7 @@ Suggested backend boundaries:
   session, run, filesystem, feed, project) behind a `Persistence` supertrait.
   Durable state is written in per-mutation transactions, and large immutable
   payloads live in a content-addressed store inside SQLite. It uses a single
-  typed schema (currently version 7, with an in-place upgrade ladder from
+  typed schema (currently version 25, with an in-place upgrade ladder from
   version 2); a database written by an unsupported revision is rejected
   unchanged. `FilePersistence` and `FilePersistence::in_memory()` share the same
   schema, repository, and serialization code path. The crate depends only on
@@ -176,6 +176,8 @@ Suggested backend boundaries:
   `SHA256SUMS` verification, and archive extraction.
 - `loom-shell`: local server startup, diagnostics, and administration (the `loom` binary).
 - `loom-cli`: the headless protocol client; it embeds no backend.
+- `loom-mcp`: the Model Context Protocol server that fronts a worker over the
+  versioned protocol; see [the MCP server guide](mcp-server.md).
 
 The backend should expose domain services rather than exposing raw model APIs,
 filesystem, and process primitives directly. This keeps provider

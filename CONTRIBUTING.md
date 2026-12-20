@@ -86,7 +86,7 @@ from a shared compiler cache:
    `SCCACHE_CACHE_SIZE="20G"`.
 4. Verify it is being used with `sccache --show-stats`.
 
-CI does not use sccache; the workflow relies on `Swatinem/rust-cache` instead.
+CI uses `sccache` together with `Swatinem/rust-cache` in the `rust` job.
 
 ## Security reports
 

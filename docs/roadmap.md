@@ -4,7 +4,7 @@ Each milestone should end with a demonstrable vertical slice. Avoid building
 an entire layer in isolation before proving the end-to-end path.
 
 > **Storage note.** Backend state lives in a single SQLite database with a
-> typed schema (currently version 4, with an in-place migration ladder from
+> typed schema (currently version 25, with an in-place migration ladder from
 > version 2); a database written by a newer or unknown revision is rejected
 > unchanged and must be wiped explicitly. Per-run project-agent grants are one
 > versioned JSON payload (`run_runtime_config.project_grants`) and
