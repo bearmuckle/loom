@@ -136,7 +136,17 @@ case "\$*" in
     *) exec "$real_curl" "\$@" ;;
 esac
 FAKE
-    chmod +x "$fake/systemctl" "$fake/loginctl" "$fake/curl"
+    # A tailscale that is always present and publishes nothing, so a test that
+    # does not ask for one can never reach the real Tailscale of the machine it
+    # runs on (an uninstall would otherwise stop publishing a real worker).
+    cat > "$fake/tailscale" <<FAKE
+#!/bin/sh
+echo "\$*" >> "$work/tailscale-default.log"
+case "\$*" in
+    "serve status --json") echo '{}' ;;
+esac
+FAKE
+    chmod +x "$fake/systemctl" "$fake/loginctl" "$fake/curl" "$fake/tailscale"
     service() { # home, args...
         home="$1"
         shift
@@ -171,6 +181,8 @@ FAKE
     service "$h1" --uninstall >/dev/null 2>&1
     expect "--service --uninstall removes the unit" test ! -e "$unit"
     expect "--service --uninstall keeps the token" test -s "$h1/.loom/token"
+    expect "--service --uninstall never unpublishes what is not published" \
+        sh -c '! grep -q "off" "$1"' _ "$work/tailscale-default.log"
 
     # The desktop app's unit is left alone.
     h2="$work/h2"
