@@ -640,7 +640,9 @@ impl GitService {
             .recurse_untracked_dirs(true)
             .show_untracked_content(true);
         if let Some(path) = normalized.as_deref() {
-            options.pathspec(path);
+            options
+                .pathspec(path)
+                .map_err(|error| git_error("could not configure Git diff pathspec", error))?;
         }
         let diff = if staged {
             let head = repository
@@ -787,7 +789,9 @@ impl GitService {
             .show_untracked_content(true)
             .context_lines(request.context);
         for path in request.paths {
-            options.pathspec(self.validate_path(path)?);
+            options
+                .pathspec(self.validate_path(path)?)
+                .map_err(|error| git_error("could not configure Git diff pathspec", error))?;
         }
         let mut diff = repository
             .diff_tree_to_workdir_with_index(Some(&tree), Some(&mut options))
@@ -862,7 +866,6 @@ impl GitService {
             let name = branch
                 .name()
                 .map_err(|error| git_error("Git branch contained invalid UTF-8", error))?
-                .unwrap_or_default()
                 .to_owned();
             if name.is_empty() {
                 continue;
@@ -870,7 +873,7 @@ impl GitService {
             let upstream = branch
                 .upstream()
                 .ok()
-                .and_then(|upstream| upstream.name().ok().flatten().map(str::to_owned));
+                .and_then(|upstream| upstream.name().ok().map(str::to_owned));
             result.push(GitBranch {
                 name,
                 current: branch.is_head(),
@@ -931,12 +934,7 @@ impl GitService {
             let commits = unpushed_commits(tip)?;
             if commits > 0 {
                 unpushed.push(GitUnpushedBranch {
-                    branch: branch
-                        .name()
-                        .ok()
-                        .flatten()
-                        .unwrap_or("(unnamed)")
-                        .to_owned(),
+                    branch: branch.name().ok().unwrap_or("(unnamed)").to_owned(),
                     commits,
                     has_upstream: branch.upstream().is_ok(),
                 });
@@ -2268,7 +2266,7 @@ impl GitService {
         let worktree_name_exists = worktrees.iter().try_fold(false, |found, name| {
             let name =
                 name.map_err(|error| git_error("could not read Git worktree name", error))?;
-            Ok::<_, LoomError>(found || name == Some(worktree_name))
+            Ok::<_, LoomError>(found || name == worktree_name)
         })?;
         if worktree_name_exists {
             return Err(LoomError::conflict(format!(

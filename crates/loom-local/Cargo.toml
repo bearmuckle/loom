@@ -25,7 +25,6 @@ tokio-tungstenite.workspace = true
 futures-util.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
-rustls-pemfile.workspace = true
 reqwest.workspace = true
 flate2.workspace = true
 tar.workspace = true

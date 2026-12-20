@@ -56,8 +56,10 @@ impl ServerTlsConfig {
 
     /// Builds the rustls server configuration this listener serves with.
     pub(super) fn server_config(&self) -> Result<Arc<rustls::ServerConfig>> {
-        let mut certificate_reader = io::BufReader::new(self.certificate_pem.as_slice());
-        let certificates = rustls_pemfile::certs(&mut certificate_reader)
+        use rustls::pki_types::pem::{Error as PemError, PemObject};
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+        let certificates = CertificateDer::pem_slice_iter(&self.certificate_pem)
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(|error| {
                 LoomError::invalid_request(format!(
@@ -69,15 +71,14 @@ impl ServerTlsConfig {
                 "the TLS certificate PEM contains no certificates",
             ));
         }
-        let mut key_reader = io::BufReader::new(self.private_key_pem.as_slice());
-        let private_key = rustls_pemfile::private_key(&mut key_reader)
-            .map_err(|error| {
-                LoomError::invalid_request(format!(
+        let private_key =
+            PrivateKeyDer::from_pem_slice(&self.private_key_pem).map_err(|error| match error {
+                PemError::NoItemsFound => {
+                    LoomError::invalid_request("the TLS private key PEM contains no private key")
+                }
+                error => LoomError::invalid_request(format!(
                     "could not parse the TLS private key PEM: {error}"
-                ))
-            })?
-            .ok_or_else(|| {
-                LoomError::invalid_request("the TLS private key PEM contains no private key")
+                )),
             })?;
         let config = rustls::ServerConfig::builder_with_provider(Arc::new(
             rustls::crypto::aws_lc_rs::default_provider(),
@@ -163,8 +164,10 @@ pub(super) fn client_tls_config(ca_pem: &[u8]) -> Result<Arc<rustls::ClientConfi
     }
     let (native_added, native_ignored) = roots.add_parsable_certificates(native.certs);
     log::debug!("trusting {native_added} OS root certificate(s); ignored {native_ignored}");
-    let mut reader = io::BufReader::new(ca_pem);
-    let certificates = rustls_pemfile::certs(&mut reader)
+    let certificates =
+        <rustls::pki_types::CertificateDer<'static> as rustls::pki_types::pem::PemObject>::pem_slice_iter(
+            ca_pem,
+        )
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|error| {
             LoomError::invalid_request(format!("could not parse the TLS CA PEM: {error}"))

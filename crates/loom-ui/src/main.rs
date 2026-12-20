@@ -389,9 +389,12 @@ mod tests {
     }
 
     fn covers(bytes: &[u8], character: char) -> bool {
-        ttf_parser::Face::parse(bytes, 0)
-            .map(|face| face.glyph_index(character).is_some())
-            .unwrap_or(false)
+        use skrifa::MetadataProvider as _;
+
+        skrifa::FontRef::from_index(bytes, 0)
+            .ok()
+            .and_then(|font| font.charmap().map(character))
+            .is_some()
     }
 
     #[cfg(not(target_family = "wasm"))]

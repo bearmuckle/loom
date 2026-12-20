@@ -219,7 +219,8 @@ pub fn normalize_host(host: &str) -> String {
 /// Reads the TLS material and builds the rustls server configuration the MCP
 /// listener serves with.
 pub fn server_tls_config(tls: &TlsConfig) -> Result<std::sync::Arc<rustls::ServerConfig>, String> {
-    use std::io::BufReader;
+    use rustls::pki_types::pem::{Error as PemError, PemObject};
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
     let certificate_pem = std::fs::read(&tls.cert).map_err(|error| {
         format!(
@@ -233,17 +234,17 @@ pub fn server_tls_config(tls: &TlsConfig) -> Result<std::sync::Arc<rustls::Serve
             tls.key.display()
         )
     })?;
-    let mut certificate_reader = BufReader::new(certificate_pem.as_slice());
-    let certificates = rustls_pemfile::certs(&mut certificate_reader)
+    let certificates = CertificateDer::pem_slice_iter(&certificate_pem)
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|error| format!("could not parse the TLS certificate PEM: {error}"))?;
     if certificates.is_empty() {
         return Err("the TLS certificate PEM contains no certificates".to_owned());
     }
-    let mut key_reader = BufReader::new(private_key_pem.as_slice());
-    let private_key = rustls_pemfile::private_key(&mut key_reader)
-        .map_err(|error| format!("could not parse the TLS private key PEM: {error}"))?
-        .ok_or_else(|| "the TLS private key PEM contains no private key".to_owned())?;
+    let private_key =
+        PrivateKeyDer::from_pem_slice(&private_key_pem).map_err(|error| match error {
+            PemError::NoItemsFound => "the TLS private key PEM contains no private key".to_owned(),
+            error => format!("could not parse the TLS private key PEM: {error}"),
+        })?;
     let server_config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))

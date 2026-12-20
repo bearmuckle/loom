@@ -15,7 +15,7 @@ FROM rust:1.100-bookworm AS builder
 WORKDIR /src
 
 # The `git2` dependency enables the `https` and `ssh` features, and the version
-# range libgit2-sys accepts for a *system* libgit2 (1.9.7..1.10.0) is in no
+# range libgit2-sys accepts for a *system* libgit2 (2.0.x) is in no
 # Debian or Ubuntu release, so libgit2, libssh2 and zlib are built from source.
 # That needs CMake, a C toolchain, and the OpenSSL and zlib headers; `rusqlite`
 # is bundled, so it needs the C toolchain too.

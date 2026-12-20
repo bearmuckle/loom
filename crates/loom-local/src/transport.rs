@@ -6,7 +6,7 @@
 //! and the CLI): frame-size limits, TLS with an optional extra CA, and the
 //! plaintext-to-remote opt-in behave identically.
 
-use std::{collections::VecDeque, fmt, fs, io, net::IpAddr, path::Path, sync::Arc, time::Duration};
+use std::{collections::VecDeque, fmt, fs, net::IpAddr, path::Path, sync::Arc, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
 use loom_core::{ErrorCode, LoomError, RequestId, Result};
@@ -472,8 +472,10 @@ fn client_tls_config(ca_pem: &[u8]) -> Result<Arc<rustls::ClientConfig>> {
     }
     let (native_added, native_ignored) = roots.add_parsable_certificates(native.certs);
     log::debug!("trusting {native_added} OS root certificate(s); ignored {native_ignored}");
-    let mut reader = io::BufReader::new(ca_pem);
-    let certificates = rustls_pemfile::certs(&mut reader)
+    let certificates =
+        <rustls::pki_types::CertificateDer<'static> as rustls::pki_types::pem::PemObject>::pem_slice_iter(
+            ca_pem,
+        )
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|error| {
             LoomError::invalid_request(format!("could not parse the TLS CA PEM: {error}"))
@@ -695,6 +697,7 @@ fn tls_failure_detail(error: &TungsteniteError) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
     use std::sync::Arc;
 
     use loom_protocol::{ClientRequest, ControlRequest, encode_response};

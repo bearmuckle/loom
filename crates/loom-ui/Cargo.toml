@@ -91,7 +91,7 @@ loom-persistence.workspace = true
 # Tests drive the view against an in-process backend instead of a child process.
 loom-server.workspace = true
 tokio.workspace = true
-ttf-parser.workspace = true
+skrifa.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 env_logger.workspace = true

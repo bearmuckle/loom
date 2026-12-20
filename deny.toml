@@ -10,30 +10,15 @@
 # failure policy is set here, so a new advisory fails the check.
 #
 # `unmaintained = "workspace"` fails for an unmaintained crate that a
-# workspace crate depends on directly, which is what `ttf-parser` and
-# `rustls-pemfile` are below. An unmaintained crate that is only reached
-# transitively is not considered: it follows from a toolkit's own choice and
-# would fail this check without an actionable fix. Unsoundness fails wherever it
-# is found.
+# workspace crate depends on directly. An unmaintained crate that is only
+# reached transitively is not considered: it follows from a toolkit's own choice
+# and would fail this check without an actionable fix. Unsoundness fails
+# wherever it is found.
 unmaintained = "workspace"
 unsound = "all"
 # A yanked crate must not reach a release: the lock has to be updated.
 yanked = "deny"
-# The advisories below are ones the current `Cargo.lock` cannot satisfy. Each is
-# ignored with the reason and with what clears it; cargo-deny warns when an
-# entry stops matching anything, which is the reminder to delete it.
-ignore = [
-    # `ttf-parser` is a direct dependency of `loom-ui` (and arrives again
-    # through `fontdb`/`rustybuzz` under gpui-kit). The advisory has no fixed
-    # version: the crate's author stopped maintaining it and points at
-    # `skrifa`, which the gpui toolkit does not use yet. Removing it means
-    # changing the client's dependencies, which is not part of this change.
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is pulled in by gpui-kit and has no fixed release" },
-    # `rustls-pemfile` is maintained upstream as `rustls-pki-types`'s
-    # `PemObject` trait, but it is still a direct dependency of `loom-server`
-    # and of `gpui-pre-reqwest`. Migrating is a source change.
-    { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile is used by loom-server; migrating to rustls-pki-types is a source change" },
-]
+ignore = []
 
 [licenses]
 # See LICENSES.md: the applications and the crates that link them are
@@ -67,15 +52,7 @@ allow = [
 # and treats a match below this confidence as no licence at all; an unlicensed
 # crate fails the check.
 confidence-threshold = 0.93
-exceptions = [
-    # `libfuzzer-sys` declares `(MIT OR Apache-2.0) AND NCSA`. NCSA is
-    # permissive and MIT-like, but it is a new licensing decision, so it is
-    # allowed for this one crate instead of being added to the list above. The
-    # crate is only a `cfg(fuzzing)` dependency of `rav1e`, which the AVIF
-    # encoder `gpui-base` enables inside `image`: no normal build, test build or
-    # shipped binary compiles it, and the lockfile check still walks it.
-    { crate = "libfuzzer-sys", allow = ["NCSA"] },
-]
+exceptions = []
 
 [bans]
 # Duplicate versions are reported but are not fatal: this workspace carries
