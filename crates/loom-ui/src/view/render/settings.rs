@@ -35,6 +35,7 @@ enum SettingsControl {
     PullRequestLinks,
     OutputDetail,
     Notifications,
+    ClearTranscriptCache,
     Theme,
     FontScale,
     Copilot,
@@ -284,6 +285,15 @@ impl LoomView {
                         "Link the related pull request above the conversation in the session header",
                         SettingsControl::PullRequestLinks,
                     )),
+            )
+            .group(
+                SettingGroup::new().title("Cache").item(item(
+                    "Cached conversations",
+                    "Pages of conversations are kept on this device so reopening one is quick: \
+                     up to 64 pages or 8 MiB, for at most 30 days. Clearing them only means \
+                     the next open reads from the worker again.",
+                    SettingsControl::ClearTranscriptCache,
+                )),
             );
 
         let providers = SettingPage::new("Providers")
@@ -588,6 +598,11 @@ impl LoomView {
                 .on_change(cx.listener(|view, checked: &bool, _, cx| {
                     view.set_notifications(*checked, cx);
                 }))
+                .into_any_element(),
+            SettingsControl::ClearTranscriptCache => Button::new("clear-transcript-cache")
+                .label("Clear cache")
+                .small()
+                .on_click(cx.listener(|view, _, _, cx| view.clear_transcript_cache(cx)))
                 .into_any_element(),
             SettingsControl::Theme => settings_choice_container(
                 ThemeChoice::ALL

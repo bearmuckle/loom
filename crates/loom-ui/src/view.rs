@@ -2242,7 +2242,7 @@ impl LoomView {
             conversation_opening: false,
             opening: Default::default(),
             transcript_generation: 0,
-            transcript_cache: TranscriptPageCache::default(),
+            transcript_cache: TranscriptPageCache::load(),
             transcript_prepend_count: 0,
             timeline_view: None,
             plan: None,
@@ -2475,6 +2475,7 @@ mod timeline;
 mod timeline_scroller;
 mod tool_detail;
 mod transcript_cache;
+mod transcript_store;
 mod worker_settings;
 mod workers;
 

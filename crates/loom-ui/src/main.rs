@@ -181,6 +181,7 @@ fn main() {
                         view.update(cx, |view, cx| {
                             view.reconnect_configured_worker_nodes(cx);
                             view.watch_for_client_updates(cx);
+                            view.watch_transcript_cache(cx);
                             view.observe_system_appearance(window, cx);
                             let theme = view.theme_choice;
                             view.select_theme(theme, window, cx);
@@ -248,6 +249,7 @@ fn start_browser_client(cx: &mut App) {
                     .update(cx, |view, cx| {
                         view.observe_system_appearance(window, cx);
                         view.observe_page_visibility(window, cx);
+                        view.watch_transcript_cache(cx);
                         view.composer_focus_handle.focus(window, cx);
                         let theme = view.theme_choice;
                         view.select_theme(theme, window, cx);

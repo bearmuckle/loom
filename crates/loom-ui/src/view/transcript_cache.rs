@@ -13,12 +13,20 @@
 //!
 //! The cache is bounded by page count and by the serialized size of what it
 //! holds, and the least recently used page goes first.
+//!
+//! It also survives a restart of the client or a reload of the browser page:
+//! what it holds is written to this device's storage (see `transcript_store`)
+//! and read back at start. A page is only ever served for the run, cursor, and
+//! stream epoch it was read at, so a stale page cannot be shown for a changed
+//! run, and a page older than [`MAX_CACHED_AGE_MS`] is dropped, bounding how
+//! long a conversation lingers on the device.
 
 use std::collections::VecDeque;
 
 use loom_core::{AgentSessionId, EventSequence, RunId, Timestamp};
 use loom_model::{AgentRunSnapshot, AgentRunState};
 use loom_protocol::ActivityDetail;
+use serde::{Deserialize, Serialize};
 
 use super::TranscriptPage;
 
@@ -26,9 +34,21 @@ use super::TranscriptPage;
 pub(super) const MAX_CACHED_PAGES: usize = 64;
 /// The most serialized message bytes kept across every page.
 pub(super) const MAX_CACHED_BYTES: usize = 8 * 1024 * 1024;
+/// How long a page may be kept, measured from when it was read. A conversation
+/// is not left on the device indefinitely, and a page this old is cheap to
+/// fetch again.
+pub(super) const MAX_CACHED_AGE_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+/// The most serialized bytes written to storage. A browser keeps this in
+/// `localStorage`, whose quota is a few MiB for the whole origin.
+#[cfg(target_family = "wasm")]
+pub(super) const MAX_STORED_BYTES: usize = 2 * 1024 * 1024;
+#[cfg(not(target_family = "wasm"))]
+pub(super) const MAX_STORED_BYTES: usize = MAX_CACHED_BYTES;
+/// The layout of the stored cache; a different one is ignored, not migrated.
+const STORED_VERSION: u32 = 1;
 
 /// Which page a lookup names.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct PageKey {
     pub(super) session_id: AgentSessionId,
     pub(super) run_id: RunId,
@@ -38,7 +58,7 @@ pub(super) struct PageKey {
 }
 
 /// Why a newest page is still the one the worker would answer with now.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) enum PageRevision {
     /// The durable event cursor and stream epoch the page was read at.
     Cursor {
@@ -82,7 +102,28 @@ struct Entry {
     /// The revision the page was read at; only set for a newest page.
     revision: Option<PageRevision>,
     bytes: usize,
+    /// When the page was read, in Unix milliseconds.
+    saved_at: u64,
     page: TranscriptPage,
+}
+
+/// The cache as it is written to storage, most recently used page first.
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub(crate) struct StoredCache {
+    version: u32,
+    entries: Vec<StoredEntry>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct StoredEntry {
+    key: PageKey,
+    revision: Option<PageRevision>,
+    saved_at: u64,
+    page: TranscriptPage,
+}
+
+fn now_millis() -> u64 {
+    Timestamp::now().as_unix_millis()
 }
 
 /// Least-recently-used page cache; the front is the most recent.
@@ -90,11 +131,97 @@ struct Entry {
 pub(super) struct TranscriptPageCache {
     entries: VecDeque<Entry>,
     bytes: usize,
+    /// Set when what is stored no longer matches what is held.
+    dirty: bool,
     #[cfg(test)]
     hits: usize,
 }
 
 impl TranscriptPageCache {
+    /// The cache a previous run of the client left on this device, or an empty
+    /// one. Tests never read device storage.
+    pub(super) fn load() -> Self {
+        #[cfg(not(test))]
+        if let Some(stored) = super::transcript_store::load() {
+            return Self::from_stored(stored, now_millis());
+        }
+        Self::default()
+    }
+
+    /// Rebuilds a cache from what was stored, keeping the order and applying
+    /// every limit again, so a file written under other limits, or edited by
+    /// hand, cannot grow the cache past them.
+    pub(super) fn from_stored(stored: StoredCache, now: u64) -> Self {
+        let mut cache = Self::default();
+        if stored.version != STORED_VERSION {
+            return cache;
+        }
+        for entry in stored.entries {
+            if now.saturating_sub(entry.saved_at) > MAX_CACHED_AGE_MS {
+                continue;
+            }
+            let Ok(encoded) = serde_json::to_vec(&entry.page.0) else {
+                continue;
+            };
+            let bytes = encoded.len();
+            let newest = entry.key.before_ordinal.is_none();
+            // A newest page without a revision could never be served.
+            if bytes > MAX_CACHED_BYTES || (newest && entry.revision.is_none()) {
+                continue;
+            }
+            if cache.entries.len() >= MAX_CACHED_PAGES || cache.bytes + bytes > MAX_CACHED_BYTES {
+                break;
+            }
+            cache.bytes += bytes;
+            cache.entries.push_back(Entry {
+                key: entry.key,
+                revision: entry.revision,
+                bytes,
+                saved_at: entry.saved_at,
+                page: entry.page,
+            });
+        }
+        cache
+    }
+
+    /// What to write to storage: the most recently used pages that are still
+    /// young enough and fit in `max_bytes`.
+    pub(super) fn to_stored(&self, now: u64, max_bytes: usize) -> StoredCache {
+        let mut bytes = 0;
+        let mut entries = Vec::new();
+        for entry in &self.entries {
+            if now.saturating_sub(entry.saved_at) > MAX_CACHED_AGE_MS {
+                continue;
+            }
+            if bytes + entry.bytes > max_bytes {
+                break;
+            }
+            bytes += entry.bytes;
+            entries.push(StoredEntry {
+                key: entry.key,
+                revision: entry.revision.clone(),
+                saved_at: entry.saved_at,
+                page: entry.page.clone(),
+            });
+        }
+        StoredCache {
+            version: STORED_VERSION,
+            entries,
+        }
+    }
+
+    /// Whether storage is out of date, clearing the mark.
+    pub(super) fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
+    }
+
+    /// Forgets every page.
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+        self.dirty = true;
+    }
+
     /// The cached page for `key`. A newest page is returned only for the
     /// `revision` it was stored with, and never when `revision` is `None`.
     pub(super) fn get(
@@ -153,9 +280,11 @@ impl TranscriptPageCache {
             key,
             revision,
             bytes,
+            saved_at: now_millis(),
             page: page.clone(),
         });
         self.bytes += bytes;
+        self.dirty = true;
         while self.entries.len() > MAX_CACHED_PAGES || self.bytes > MAX_CACHED_BYTES {
             let Some(evicted) = self.entries.pop_back() else {
                 break;
@@ -167,7 +296,9 @@ impl TranscriptPageCache {
     /// Drops every page of `session_id`, for a session that was archived or
     /// deleted.
     pub(super) fn forget_session(&mut self, session_id: AgentSessionId) {
+        let before = self.entries.len();
         self.retain(|entry| entry.key.session_id != session_id);
+        self.dirty |= self.entries.len() != before;
     }
 
     fn retain(&mut self, mut keep: impl FnMut(&Entry) -> bool) {
@@ -414,5 +545,121 @@ mod tests {
         assert!(cache.bytes() < before && cache.bytes() > 0);
         assert!(cache.get(&kept, None).is_some());
         assert!(cache.get(&gone, None).is_none());
+    }
+
+    /// What survives a trip through storage, as a restart would see it.
+    fn restart(cache: &TranscriptPageCache, now: u64, max_bytes: usize) -> TranscriptPageCache {
+        let stored = cache.to_stored(now, max_bytes);
+        let encoded = serde_json::to_vec(&stored).unwrap();
+        TranscriptPageCache::from_stored(serde_json::from_slice(&encoded).unwrap(), now)
+    }
+
+    #[test]
+    fn pages_survive_a_restart_and_keep_serving_their_revision() {
+        let run = RunId::new();
+        let mut cache = TranscriptPageCache::default();
+        cache.insert(key(run, Some(5)), None, &page(5));
+        cache.insert(key(run, None), Some(cursor(9)), &page(9));
+        assert!(cache.take_dirty());
+        let mut reloaded = restart(&cache, now_millis(), MAX_STORED_BYTES);
+        assert_eq!(reloaded.len(), 2);
+        assert!(reloaded.get(&key(run, Some(5)), None).is_some());
+        // The newest page is served only for the cursor it was read at.
+        assert!(reloaded.get(&key(run, None), Some(&cursor(9))).is_some());
+        assert!(reloaded.get(&key(run, None), Some(&cursor(10))).is_none());
+        assert!(reloaded.get(&key(run, None), None).is_none());
+    }
+
+    #[test]
+    fn a_stored_page_older_than_the_age_limit_is_dropped() {
+        let run = RunId::new();
+        let mut cache = TranscriptPageCache::default();
+        cache.insert(key(run, Some(1)), None, &page(1));
+        let saved_at = cache.entries[0].saved_at;
+        let young = restart(&cache, saved_at + MAX_CACHED_AGE_MS, MAX_STORED_BYTES);
+        assert_eq!(young.len(), 1);
+        let old = restart(&cache, saved_at + MAX_CACHED_AGE_MS + 1, MAX_STORED_BYTES);
+        assert_eq!(old.len(), 0);
+    }
+
+    #[test]
+    fn what_is_stored_fits_the_byte_limit_and_keeps_the_newest_pages() {
+        let run = RunId::new();
+        let mut cache = TranscriptPageCache::default();
+        for n in 1..=4u64 {
+            cache.insert(key(run, Some(n)), None, &big_page(n, 1000));
+        }
+        let one = cache.entries[0].bytes;
+        let reloaded = restart(&cache, now_millis(), one * 2 + 1);
+        assert_eq!(reloaded.len(), 2);
+        assert!(reloaded.bytes() <= one * 2 + 1);
+        let mut reloaded = reloaded;
+        // The two most recently used pages are the ones kept.
+        assert!(reloaded.get(&key(run, Some(4)), None).is_some());
+        assert!(reloaded.get(&key(run, Some(3)), None).is_some());
+        assert!(reloaded.get(&key(run, Some(1)), None).is_none());
+    }
+
+    #[test]
+    fn a_stored_cache_is_held_to_the_current_limits() {
+        let run = RunId::new();
+        let mut cache = TranscriptPageCache::default();
+        for n in 0..(MAX_CACHED_PAGES as u64 + 10) {
+            cache.insert(key(run, Some(n)), None, &page(n));
+        }
+        let mut stored = cache.to_stored(now_millis(), MAX_STORED_BYTES);
+        // A file written under looser limits, or edited, cannot grow the cache.
+        let extra = stored.entries.last().map(|entry| StoredEntry {
+            key: key(run, Some(9999)),
+            revision: None,
+            saved_at: entry.saved_at,
+            page: page(9999),
+        });
+        stored.entries.extend(extra);
+        let reloaded = TranscriptPageCache::from_stored(stored, now_millis());
+        assert!(reloaded.len() <= MAX_CACHED_PAGES);
+    }
+
+    #[test]
+    fn a_store_of_another_version_or_a_newest_page_without_a_revision_is_ignored() {
+        let run = RunId::new();
+        let mut cache = TranscriptPageCache::default();
+        cache.insert(key(run, Some(1)), None, &page(1));
+        let mut stored = cache.to_stored(now_millis(), MAX_STORED_BYTES);
+        stored.version += 1;
+        assert_eq!(
+            TranscriptPageCache::from_stored(stored, now_millis()).len(),
+            0
+        );
+        let mut stored = cache.to_stored(now_millis(), MAX_STORED_BYTES);
+        stored.entries.push(StoredEntry {
+            key: key(run, None),
+            revision: None,
+            saved_at: now_millis(),
+            page: page(2),
+        });
+        assert_eq!(
+            TranscriptPageCache::from_stored(stored, now_millis()).len(),
+            1,
+            "the unservable newest page is dropped"
+        );
+    }
+
+    #[test]
+    fn only_a_change_marks_the_cache_for_writing_and_clearing_empties_it() {
+        let run = RunId::new();
+        let mut cache = TranscriptPageCache::default();
+        assert!(!cache.take_dirty());
+        cache.insert(key(run, Some(1)), None, &page(1));
+        assert!(cache.take_dirty());
+        assert!(!cache.take_dirty());
+        // A hit changes nothing that is stored.
+        let _ = cache.get(&key(run, Some(1)), None);
+        assert!(!cache.take_dirty());
+        cache.forget_session(AgentSessionId::new());
+        assert!(!cache.take_dirty());
+        cache.clear();
+        assert_eq!(cache.len(), 0);
+        assert!(cache.take_dirty());
     }
 }
