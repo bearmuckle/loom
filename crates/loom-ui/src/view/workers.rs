@@ -194,7 +194,6 @@ impl LoomView {
         node.connection_detail = Some(detail);
     }
 
-    #[cfg(any(not(target_family = "wasm"), test))]
     pub(crate) fn set_worker_node_connection_failure(
         &mut self,
         id: u64,
@@ -210,7 +209,6 @@ impl LoomView {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn attach_reconnected_worker_node(
         &mut self,
         id: u64,
@@ -337,7 +335,10 @@ impl LoomView {
         }
         if let Some(url) = &node.url {
             #[cfg(target_family = "wasm")]
-            crate::browser::BrowserOptions::forget_connection_for(url);
+            {
+                crate::browser::BrowserOptions::forget_connection_for(url);
+                crate::browser::forget_peer_token(url);
+            }
             let count = self.workspace_config.worker_nodes.len();
             self.workspace_config
                 .worker_nodes

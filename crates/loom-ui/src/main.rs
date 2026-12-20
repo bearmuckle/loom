@@ -23,6 +23,8 @@ mod desktop_integration;
 mod identity_store;
 #[cfg(all(not(target_family = "wasm"), test))]
 mod local_backend;
+#[cfg(any(target_family = "wasm", test))]
+mod peer_tokens;
 mod preferences;
 #[cfg(any(target_family = "wasm", test))]
 mod request_gate;

@@ -25,6 +25,7 @@ use web_sys::{CloseEvent, MessageEvent, Storage, UrlSearchParams, WebSocket};
 
 const SAVED_CONNECTION_KEY: &str = "loom.bootstrap_connection";
 const SAVED_DEFAULT_MODEL_KEY: &str = "loom.default_model";
+const PEER_TOKENS_KEY: &str = "loom.peer_worker_tokens";
 
 /// Configuration read from the page's URL query string.
 ///
@@ -304,6 +305,38 @@ fn saved_connection(storage: &Storage) -> Result<(Option<String>, Option<String>
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned);
     Ok((remote, token))
+}
+
+/// The access token this browser kept for an additional worker, if any.
+pub(crate) fn saved_peer_token(url: &str) -> Option<String> {
+    let storage = browser_storage().ok()?;
+    let serialized = storage.get_item(PEER_TOKENS_KEY).ok().flatten();
+    crate::peer_tokens::token_for(serialized.as_deref(), url)
+}
+
+/// Keeps the access token of an additional worker, or forgets it when `token`
+/// is empty, so a reloaded page can connect to the worker again.
+pub(crate) fn save_peer_token(url: &str, token: &str) {
+    update_peer_tokens(|serialized| crate::peer_tokens::with_token(serialized, url, token));
+}
+
+/// Forgets the access token of an additional worker that was removed.
+pub(crate) fn forget_peer_token(url: &str) {
+    update_peer_tokens(|serialized| crate::peer_tokens::without(serialized, url));
+}
+
+fn update_peer_tokens(change: impl FnOnce(Option<&str>) -> String) {
+    let Ok(storage) = browser_storage() else {
+        return;
+    };
+    let serialized = storage.get_item(PEER_TOKENS_KEY).ok().flatten();
+    let updated = change(serialized.as_deref());
+    if let Err(error) = storage.set_item(PEER_TOKENS_KEY, &updated) {
+        log::warn!(
+            "[loom-ui] could not keep the worker access token: {}",
+            describe_js(&error)
+        );
+    }
 }
 
 pub(crate) fn browser_storage() -> Result<Storage, LoomError> {

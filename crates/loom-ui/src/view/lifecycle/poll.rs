@@ -896,6 +896,153 @@ impl LoomView {
         cx.notify();
     }
 
+    /// Connects the workers the first worker's config lists but this page has
+    /// not reached yet, with the access token the browser kept for each.
+    ///
+    /// A reloaded page learns the addresses of its additional workers from the
+    /// shared config, which carries no secrets, so without this they would be
+    /// listed and stay offline until someone connected them again by hand.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn reconnect_configured_worker_nodes(&mut self, cx: &mut Context<Self>) {
+        let candidates = self
+            .worker_nodes
+            .iter()
+            .filter(|node| {
+                !node.is_local
+                    && node.connection.is_none()
+                    && node.connection_state != WorkerConnectionState::Connecting
+            })
+            .filter_map(|node| {
+                let url = node.url.as_ref()?;
+                (!is_ssh_worker_url(url)).then(|| (node.id, url.clone()))
+            })
+            .collect::<Vec<_>>();
+        for (id, url) in candidates {
+            if worker_url_embeds_credential(&url) {
+                self.set_worker_node_connection_failure(
+                    id,
+                    &url,
+                    "This saved URL contains credentials. Remove them from the URL and reconnect with the token in the separate access-token field.".to_owned(),
+                );
+                continue;
+            }
+            if let Some(node) = self.worker_nodes.iter_mut().find(|node| node.id == id) {
+                node.connection_state = WorkerConnectionState::Connecting;
+                node.connection_detail = None;
+            }
+            cx.spawn(async move |view, cx| {
+                let token = crate::browser::saved_peer_token(&url).unwrap_or_default();
+                let result = async {
+                    let unsigned = token.trim().is_empty();
+                    let identity_key = crate::identity_store::worker_key(Some(url.as_str()));
+                    let (connection, negotiation) =
+                        match connect_browser(&url, &token, &identity_key).await {
+                            Ok(connected) => connected,
+                            Err(BrowserConnectFailure::Transport(error)) => {
+                                return Err((WorkerConnectionStage::Transport, error, false));
+                            }
+                            Err(BrowserConnectFailure::Negotiation(error)) => {
+                                return Err((WorkerConnectionStage::Negotiation, error, false));
+                            }
+                        };
+                    let status = match worker_node_status_async(&connection, None).await {
+                        Ok(status) => status,
+                        Err(error) => {
+                            let cleanup_failed = connection.close().is_err();
+                            return Err((WorkerConnectionStage::Status, error, cleanup_failed));
+                        }
+                    };
+                    let pre_login = unsigned
+                        && current_participant_async(&connection)
+                            .await
+                            .map(|participant| participant.is_none())
+                            .unwrap_or(false);
+                    let saved = crate::identity_store::load(&identity_key);
+                    let mut remembered = None;
+                    if unsigned {
+                        remembered = saved;
+                    } else if let Some(saved) = saved {
+                        match crate::connection::resume_github_identity_async(&connection, saved.id)
+                            .await
+                        {
+                            Ok(Some(_)) => {}
+                            Ok(None) => crate::identity_store::clear(&identity_key),
+                            Err(error) => log::debug!(
+                                "[loom-ui] could not resume the GitHub identity for worker \
+                                 '{}': {}",
+                                identity_key,
+                                error.message
+                            ),
+                        }
+                    }
+                    Ok::<_, (WorkerConnectionStage, LoomError, bool)>((
+                        connection,
+                        status,
+                        pre_login,
+                        unsigned,
+                        remembered,
+                        negotiation
+                            .capabilities
+                            .contains(loom_core::Capability::GitHubSignIn),
+                    ))
+                }
+                .await;
+                view.update(cx, |view, cx| {
+                    let is_pending = view.worker_nodes.iter().any(|node| {
+                        node.id == id
+                            && !node.is_local
+                            && node.url.as_deref() == Some(url.as_str())
+                            && node.connection.is_none()
+                    });
+                    match result {
+                        Ok((
+                            connection,
+                            status,
+                            pre_login,
+                            unsigned,
+                            remembered,
+                            offers_sign_in,
+                        )) if is_pending => {
+                            view.github_sign_in_available |= offers_sign_in;
+                            // Marked before the node is attached, because
+                            // attaching reloads every connected worker's
+                            // sessions and a pre-login connection is refused
+                            // that read.
+                            if pre_login {
+                                view.mark_node_pre_login(status.node_id.clone());
+                            } else if unsigned {
+                                view.mark_node_unsigned(status.node_id.clone());
+                            }
+                            if let Some(identity) = remembered {
+                                view.remember_identity(status.node_id.clone(), identity);
+                            }
+                            view.attach_reconnected_worker_node(id, &url, connection, status, cx);
+                        }
+                        Ok((connection, ..)) => {
+                            // Another connect won the race for this row.
+                            let _ = connection.close();
+                        }
+                        Err((stage, error, cleanup_failed)) if is_pending => {
+                            view.fail_worker_node_connection(
+                                id,
+                                &url,
+                                stage,
+                                &error,
+                                None,
+                                cleanup_failed,
+                            );
+                        }
+                        Err(_) => {}
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
     pub(crate) fn poll_worker_node_once(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(connection) = self
             .worker_nodes

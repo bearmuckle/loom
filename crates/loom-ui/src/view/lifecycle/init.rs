@@ -2509,6 +2509,9 @@ impl LoomView {
                         if let Some(identity) = remembered {
                             view.remember_identity(status.node_id.clone(), identity);
                         }
+                        // The token stays on this device, so a reloaded page can
+                        // connect to the worker again; none forgets an old one.
+                        crate::browser::save_peer_token(&connected_url, &token);
                         view.add_worker_node(connection, status, connected_url, None, cx);
                         let url_matches = view.node_input_state.as_ref().is_some_and(|input| {
                             input.read(cx).value().trim() == submitted_url
@@ -2600,6 +2603,9 @@ impl LoomView {
                         if !view.sessions.is_empty() {
                             view.open_browser_landing_session(active_session, cx);
                         }
+                        // The additional workers the config lists are listed as
+                        // offline until they are connected again.
+                        view.reconnect_configured_worker_nodes(cx);
                         let url_matches = view
                             .node_input_state
                             .as_ref()
