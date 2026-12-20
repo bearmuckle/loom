@@ -74,18 +74,6 @@ impl LoomView {
         {
             self.node_backends.remove(&previous_node_id);
         }
-        if !self
-            .workspace_config
-            .worker_nodes
-            .iter()
-            .any(|node| node.url == url)
-            && !is_ssh_worker_url(&url)
-        {
-            self.workspace_config
-                .worker_nodes
-                .push(WorkerNodeConfig { url: url.clone() });
-            self.workspace_config.revision = self.workspace_config.revision.saturating_add(1);
-        }
         if let Some(node) = self
             .worker_nodes
             .iter_mut()
@@ -291,6 +279,7 @@ impl LoomView {
         }
         #[cfg(target_family = "wasm")]
         {
+            crate::browser::clear_fleet_profile();
             let focus_handle = self.composer_focus_handle.clone();
             *self = LoomView::new_browser_disconnected(
                 &crate::browser::BrowserOptions::empty(),
@@ -301,6 +290,8 @@ impl LoomView {
         #[cfg(not(target_family = "wasm"))]
         {
             crate::worker_setup::forget_initial_worker();
+            let fleet_path = loom_local::fleet_store::default_fleet_profile_path();
+            let _ = loom_local::fleet_store::clear_fleet_profile(&fleet_path);
             if let Some(startup) = self.startup.take() {
                 let focus_handle = self.composer_focus_handle.clone();
                 *self = LoomView::new_setup(&startup.options, None, None, focus_handle);
@@ -334,19 +325,9 @@ impl LoomView {
             crate::credential_store::clear(&identity_key);
             self.remembered_identities.remove(&node.status.node_id);
         }
+        #[cfg(target_family = "wasm")]
         if let Some(url) = &node.url {
-            #[cfg(target_family = "wasm")]
-            {
-                crate::browser::BrowserOptions::forget_connection_for(url);
-                crate::browser::forget_peer_token(url);
-            }
-            let count = self.workspace_config.worker_nodes.len();
-            self.workspace_config
-                .worker_nodes
-                .retain(|configured| configured.url != *url);
-            if self.workspace_config.worker_nodes.len() != count {
-                self.workspace_config.revision = self.workspace_config.revision.saturating_add(1);
-            }
+            crate::browser::BrowserOptions::forget_connection_for(url);
         }
         self.record_status(format!("Removed worker node {}", node.status.name));
         cx.notify();

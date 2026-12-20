@@ -635,6 +635,24 @@ impl ProviderRegistry {
         Ok(())
     }
 
+    /// Ensures `provider_id` is configured with `api_key`, keeping the
+    /// existing `CredentialRef` unchanged when the stored secret already
+    /// matches (so restarts and fleet syncs do not churn credential IDs).
+    pub fn ensure_api_key_provider(&self, provider_id: &ProviderId, api_key: String) -> Result<()> {
+        if let Ok(credentials) = self.instance_credentials()
+            && let Ok(configurations) = self.configurations.lock()
+            && let Some(existing_ref) = configurations
+                .get(provider_id)
+                .and_then(|config| config.credential.as_ref())
+            && credentials
+                .resolve(existing_ref)
+                .is_ok_and(|stored| stored == api_key)
+        {
+            return Ok(());
+        }
+        self.configure_api_key_provider(provider_id, api_key)
+    }
+
     /// Drops the API key configured for `provider_id`, leaving the provider in
     /// the catalog so it can be configured again. Returns whether a key was
     /// present. Only API-key providers may be cleared.

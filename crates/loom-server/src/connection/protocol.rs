@@ -1071,7 +1071,8 @@ impl InProcessConnection {
             | ClientRequest::Access(loom_protocol::AccessRequest::StartGitHubSignIn)
             | ClientRequest::Access(loom_protocol::AccessRequest::ResumeGitHubIdentity { .. })
             | ClientRequest::Access(loom_protocol::AccessRequest::GetGitHubSignInStatus { .. })
-            | ClientRequest::Access(loom_protocol::AccessRequest::SignOutGitHub) => {}
+            | ClientRequest::Access(loom_protocol::AccessRequest::SignOutGitHub)
+            | ClientRequest::Fleet(_) => {}
             ClientRequest::Access(loom_protocol::AccessRequest::GetRunCredential {
                 run_id: requested_run,
             }) => run_id = Some(*requested_run),

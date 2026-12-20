@@ -430,12 +430,54 @@ fn wait_healthy_script(port: u16) -> String {
     )
 }
 
+/// Optional fleet enrollment parameters applied when deploying a worker over
+/// SSH so it joins the caller's existing fleet automatically.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FleetJoinConfig {
+    pub sponsor_url: String,
+    pub enroll_code: String,
+}
+
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn fleet_join_script(tag: &str, port: u16, advertise_url: &str, join: &FleetJoinConfig) -> String {
+    format!(
+        "home=\"$HOME/.loom\"\n\
+         \"$home/server/{tag}/loom-server\" \\\n\
+           --bind 127.0.0.1:{port} \\\n\
+           --token-file \"$home/token\" \\\n\
+           --persistence \"$home/state.db\" \\\n\
+           --join {} \\\n\
+           --enroll {} \\\n\
+           --advertise {} \\\n\
+           --join-only\n",
+        shell_single_quote(&join.sponsor_url),
+        shell_single_quote(&join.enroll_code),
+        shell_single_quote(advertise_url),
+    )
+}
+
 /// Installs and starts a worker on `target`. Re-running upgrades it to this
 /// client's version and keeps its token and state.
 pub fn provision(
     runner: &dyn SshRunner,
     source: &dyn ReleaseSource,
     target: &SshTarget,
+    progress: &mut dyn FnMut(ProvisionStep),
+) -> Result<ProvisionedWorker> {
+    provision_with_fleet_join(runner, source, target, None, progress)
+}
+
+/// Like [`provision`], and when `fleet_join` is `Some`, joins the deployed
+/// worker into the caller's fleet before starting the service so it inherits
+/// fleet defaults, providers, and credentials automatically.
+pub fn provision_with_fleet_join(
+    runner: &dyn SshRunner,
+    source: &dyn ReleaseSource,
+    target: &SshTarget,
+    fleet_join: Option<&FleetJoinConfig>,
     progress: &mut dyn FnMut(ProvisionStep),
 ) -> Result<ProvisionedWorker> {
     progress(ProvisionStep::Probe);
@@ -487,6 +529,17 @@ pub fn provision(
         return Err(internal("the remote host returned an empty access token"));
     }
 
+    let advertise_url = format!("wss://{name}/ws");
+    if let Some(join) = fleet_join {
+        run_checked(
+            runner,
+            target,
+            "Joining the worker to the fleet",
+            &fleet_join_script(&tag, target.remote_port, &advertise_url, join),
+            &[],
+        )?;
+    }
+
     progress(ProvisionStep::Start);
     let started = run_checked(
         runner,
@@ -512,7 +565,7 @@ pub fn provision(
         target: target.clone(),
         tag,
         token,
-        url: format!("wss://{name}/ws"),
+        url: advertise_url,
         supervised: started.trim() == "systemd",
     })
 }

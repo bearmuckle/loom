@@ -65,6 +65,8 @@ Options:
                       itself (Linux with systemd); with --uninstall, remove it
   --tailscale         with --service, publish the worker at a wss:// address on
                       your tailnet (Tailscale must be installed and signed in)
+  --join <url>        with --service and --enroll, join an existing Loom fleet
+  --enroll <code>     single-use worker enrollment code minted by a fleet peer
   --port <n>          the loopback port of that service (default: 8765)
   --version <tag>     install this release (for example v0.16.0), not the latest
   --prefix <dir>      install into <dir>/bin (default: ~/.local)
@@ -236,7 +238,9 @@ publish() { # port
 }
 
 # Installs the verified binary $1 as release $2 and runs it on port $3; with a
-# tailnet name in $4, publishes it there.
+# tailnet name in $4, publishes it there; with $5/$6, joins an existing fleet
+# before writing and starting the service unit (so the single-use enrollment
+# code is never persisted in the unit file).
 install_service() {
     home="$(service_home)"
     unit="$(unit_path)"
@@ -249,13 +253,32 @@ install_service() {
         (umask 077 &&
             printf 'loom-%s' "$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" > "$home/token")
     fi
+    if [ -n "$4" ]; then
+        address="wss://$4/ws"
+    else
+        address="ws://127.0.0.1:$3/ws"
+    fi
+    if [ -n "${5:-}" ]; then
+        "$home/server/$2/loom-server" \
+            --bind "127.0.0.1:$3" \
+            --token-file "$home/token" \
+            --persistence "$home/state.db" \
+            --join "$5" \
+            --enroll "$6" \
+            --advertise "$address" \
+            --join-only || fail "could not join the fleet at $5"
+    fi
+    exec_advertise=""
+    if [ -n "$4" ]; then
+        exec_advertise=" --advertise $address"
+    fi
     cat > "$unit" <<UNIT
 [Unit]
 Description=Loom worker
 After=network-online.target
 
 [Service]
-ExecStart=%h/.loom/server/$2/loom-server --bind 127.0.0.1:$3 --token-file %h/.loom/token --persistence %h/.loom/state.db
+ExecStart=%h/.loom/server/$2/loom-server --bind 127.0.0.1:$3 --token-file %h/.loom/token --persistence %h/.loom/state.db$exec_advertise
 Restart=on-failure
 
 [Install]
@@ -343,6 +366,8 @@ main() {
     client=0
     service=0
     tailscale=0
+    join_url=""
+    enroll_code=""
     port=8765
     dry_run=0
     uninstall=0
@@ -356,6 +381,18 @@ main() {
             --client) client=1 ;;
             --service) service=1 ;;
             --tailscale) tailscale=1 ;;
+            --join)
+                [ $# -ge 2 ] || fail "--join needs a fleet sponsor URL"
+                join_url="$2"
+                shift
+                ;;
+            --join=*) join_url="${1#--join=}" ;;
+            --enroll)
+                [ $# -ge 2 ] || fail "--enroll needs an enrollment code"
+                enroll_code="$2"
+                shift
+                ;;
+            --enroll=*) enroll_code="${1#--enroll=}" ;;
             --port)
                 [ $# -ge 2 ] || fail "--port needs a number"
                 port="$2"
@@ -391,6 +428,15 @@ main() {
     esac
     if [ "$tailscale" -eq 1 ] && [ "$service" -eq 0 ]; then
         fail "--tailscale goes with --service"
+    fi
+    if [ -n "$join_url" ] && [ -z "$enroll_code" ]; then
+        fail "--join requires --enroll <code>"
+    fi
+    if [ -n "$enroll_code" ] && [ -z "$join_url" ]; then
+        fail "--enroll requires --join <url>"
+    fi
+    if [ -n "$join_url" ] && [ "$service" -eq 0 ]; then
+        fail "--join goes with --service"
     fi
     if [ "$service" -eq 1 ] && [ "$client" -eq 1 ]; then
         fail "--service and --client cannot be combined; the desktop app installs its own worker"
@@ -513,7 +559,7 @@ main() {
         [ -f "$work/unpacked/$name" ] || fail "$asset does not contain $name"
     done
     if [ "$service" -eq 1 ]; then
-        install_service "$work/unpacked/loom-server" "$version" "$port" "$tailnet"
+        install_service "$work/unpacked/loom-server" "$version" "$port" "$tailnet" "$join_url" "$enroll_code"
         return 0
     fi
     for name in $binaries; do

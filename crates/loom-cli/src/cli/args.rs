@@ -1110,6 +1110,26 @@ pub(crate) enum Verb {
         /// left it open. The project pre-read is never keyed.
         request_id: Option<RequestId>,
     },
+    FleetList,
+    FleetEnrollWorker {
+        label: Option<String>,
+        ttl_secs: u32,
+    },
+    FleetRetireWorker {
+        worker_id: loom_core::WorkerId,
+    },
+    FleetDevices,
+    FleetPairDevice {
+        ttl_secs: u32,
+    },
+    FleetRevokeDevice {
+        device_id: loom_core::DeviceId,
+    },
+    FleetRotateKeys,
+    Pair {
+        link: String,
+        device_name: Option<String>,
+    },
 }
 
 impl Verb {
@@ -1145,7 +1165,15 @@ impl Verb {
             | Verb::Send { .. }
             | Verb::Answer { .. }
             | Verb::Approve { .. }
-            | Verb::Deny { .. } => {}
+            | Verb::Deny { .. }
+            | Verb::FleetList
+            | Verb::FleetEnrollWorker { .. }
+            | Verb::FleetRetireWorker { .. }
+            | Verb::FleetDevices
+            | Verb::FleetPairDevice { .. }
+            | Verb::FleetRevokeDevice { .. }
+            | Verb::FleetRotateKeys
+            | Verb::Pair { .. } => {}
             Verb::Get { session, .. } => visit(session),
             Verb::Events(args) => visit(&mut args.session),
             Verb::Peek(args) => visit(&mut args.session),
@@ -1298,6 +1326,14 @@ pub(crate) fn verb_name(verb: &Verb) -> &'static str {
             ProjectChildAction::Interrupt => "project child interrupt",
             ProjectChildAction::Cancel => "project child cancel",
         },
+        Verb::FleetList => "fleet list",
+        Verb::FleetEnrollWorker { .. } => "fleet enroll-worker",
+        Verb::FleetRetireWorker { .. } => "fleet retire",
+        Verb::FleetDevices => "fleet devices",
+        Verb::FleetPairDevice { .. } => "fleet pair-device",
+        Verb::FleetRevokeDevice { .. } => "fleet revoke-device",
+        Verb::FleetRotateKeys => "fleet rotate-keys",
+        Verb::Pair { .. } => "pair",
     }
 }
 
@@ -1309,7 +1345,7 @@ pub(crate) fn verb_name(verb: &Verb) -> &'static str {
 pub(crate) fn is_local(verb: &Verb) -> bool {
     matches!(
         verb,
-        Verb::JevStatus(_) | Verb::JevAsk(_) | Verb::WireDump { .. }
+        Verb::JevStatus(_) | Verb::JevAsk(_) | Verb::WireDump { .. } | Verb::Pair { .. }
     )
 }
 
@@ -1361,6 +1397,8 @@ pub(crate) fn named_verb(arguments: &[String]) -> &'static str {
             "delete" => "delete",
             "session" => "session",
             "project" => "project",
+            "fleet" => "fleet",
+            "pair" => "pair",
             _ => "",
         })
         .unwrap_or("")
@@ -3164,6 +3202,8 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Parsed, String> {
         "wire" => parse_wire(&mut flags, rest)?,
         "session" => parse_session(&mut flags, rest)?,
         "project" => parse_project(&mut flags, rest)?,
+        "fleet" => parse_fleet(&mut flags, rest)?,
+        "pair" => parse_pair(&mut flags, rest)?,
         "delete" => {
             let Some(session) = rest.first() else {
                 return Err("delete requires a <session-id>".to_owned());
@@ -3793,6 +3833,79 @@ fn parse_session(flags: &mut FlagSet, rest: &[String]) -> Result<Verb, String> {
 /// addressed by a task id the snapshot names, the project-scoped `archive` and
 /// `delete`, and the `worktrees`/`worktree` verbs that read and act on the
 /// checkouts the snapshot records.
+fn parse_fleet(flags: &mut FlagSet, rest: &[String]) -> Result<Verb, String> {
+    let Some(sub_verb) = rest.first() else {
+        return Err(
+            "fleet requires 'list', 'enroll-worker', 'retire', 'devices', 'pair-device', \
+             'revoke-device', or 'rotate-keys'"
+                .to_owned(),
+        );
+    };
+    flags.verb = format!("fleet {sub_verb}");
+    match sub_verb.as_str() {
+        "list" => {
+            if rest.len() > 1 {
+                return Err("fleet list takes no positional arguments".to_owned());
+            }
+            Ok(Verb::FleetList)
+        }
+        "enroll-worker" => {
+            let label = flags.value("--label");
+            let ttl_secs = match flags.value("--ttl") {
+                Some(raw) => raw
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid --ttl '{raw}'; expected seconds"))?,
+                None => 900,
+            };
+            Ok(Verb::FleetEnrollWorker { label, ttl_secs })
+        }
+        "retire" => {
+            let Some(raw_id) = rest.get(1) else {
+                return Err("fleet retire requires a <worker-id>".to_owned());
+            };
+            let worker_id = raw_id
+                .parse::<loom_core::WorkerId>()
+                .map_err(|_| format!("invalid worker id '{raw_id}'"))?;
+            Ok(Verb::FleetRetireWorker { worker_id })
+        }
+        "devices" => Ok(Verb::FleetDevices),
+        "pair-device" => {
+            let ttl_secs = match flags.value("--ttl") {
+                Some(raw) => raw
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid --ttl '{raw}'; expected seconds"))?,
+                None => 600,
+            };
+            Ok(Verb::FleetPairDevice { ttl_secs })
+        }
+        "revoke-device" => {
+            let Some(raw_id) = rest.get(1) else {
+                return Err("fleet revoke-device requires a <device-id>".to_owned());
+            };
+            let device_id = raw_id
+                .parse::<loom_core::DeviceId>()
+                .map_err(|_| format!("invalid device id '{raw_id}'"))?;
+            Ok(Verb::FleetRevokeDevice { device_id })
+        }
+        "rotate-keys" => Ok(Verb::FleetRotateKeys),
+        other => Err(format!(
+            "unknown fleet sub-verb '{other}'; use list, enroll-worker, retire, devices, \
+             pair-device, revoke-device, or rotate-keys"
+        )),
+    }
+}
+
+fn parse_pair(flags: &mut FlagSet, rest: &[String]) -> Result<Verb, String> {
+    let Some(link) = rest.first() else {
+        return Err("pair requires a pairing link (#join=...&enroll=...)".to_owned());
+    };
+    let device_name = flags.value("--device-name");
+    Ok(Verb::Pair {
+        link: link.clone(),
+        device_name,
+    })
+}
+
 fn parse_project(flags: &mut FlagSet, rest: &[String]) -> Result<Verb, String> {
     let Some(sub_verb) = rest.first() else {
         return Err(

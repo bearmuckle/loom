@@ -8,6 +8,7 @@ mod deep_link;
 mod duration;
 mod error;
 mod filesystem;
+mod fleet;
 mod id;
 mod jev;
 mod limits;
@@ -46,18 +47,28 @@ pub use deep_link::{SessionLink, session_parameter};
 pub use duration::{parse_force_discard, parse_retention_window};
 pub use error::{ErrorCode, LoomError, Result};
 pub use filesystem::{
-    Checkpoint, CheckpointFile, ClonedRepository, ContextFileKind, ContextFileReference,
-    DEFAULT_RUN_ADMISSION_TIMEOUT_SECS, GITHUB_REPOSITORY_QUERY_MIN_CHARS, GitHubRepository,
+    ArchiveRetentionPolicy, Checkpoint, CheckpointFile, ClonedRepository, ContextFileKind,
+    ContextFileReference, DEFAULT_ARCHIVE_RETENTION_MS, DEFAULT_RUN_ADMISSION_TIMEOUT_SECS,
+    DEFAULT_SUB_AGENT_RETENTION_MS, GITHUB_REPOSITORY_QUERY_MIN_CHARS, GitHubRepository,
     MAX_PROJECT_AGENT_CONCURRENCY, MAX_RUN_ADMISSION_TIMEOUT_SECS, MIN_PROJECT_AGENT_CONCURRENCY,
     MIN_RUN_ADMISSION_TIMEOUT_SECS, RevertResult, SessionDirectory, SessionFilesystemChange,
     SessionFilesystemFile, SessionFilesystemSnapshot, SessionRepository, SessionSource, UndoResult,
-    WorkerNodeConfig, WorkspaceChangeKind, WorkspaceConfig, WorkspaceControl, WorkspaceEdit,
-    WorkspaceEditResult, WorkspaceEntry, WorkspaceEntryKind,
+    WorkspaceChangeKind, WorkspaceConfig, WorkspaceControl, WorkspaceEdit, WorkspaceEditResult,
+    WorkspaceEntry, WorkspaceEntryKind,
+};
+pub use fleet::{
+    DEVICE_ENROLL_PREFIX, DEVICE_TOKEN_PREFIX, DeviceRecord, DeviceRole,
+    FLEET_STATE_SCHEMA_VERSION, FleetDefaults, FleetEnrollmentKind, FleetEnrollmentRecord, FleetId,
+    FleetPairingLink, FleetState, SIGNING_DOMAIN_DEFAULTS, SIGNING_DOMAIN_DEVICE,
+    SIGNING_DOMAIN_VAULT, SIGNING_DOMAIN_WORKER, SharedProviderConfig, SignedEntry,
+    VaultSecretEnvelope, VaultSecretKind, VaultSecretSummary, WORKER_ENROLL_PREFIX,
+    WorkerConfigOverrides, WorkerEndpoint, WorkerRecord, WrappedKey, canonical_signing_bytes,
 };
 pub use id::{
     AccessRequestId, ActivityId, AgentMessageId, AgentSessionId, CheckpointId, CredentialId,
-    EventSequence, InteractionId, ParticipantId, ProjectId, ProjectManagerWaitId, RepositoryId,
-    RequestId, RunAttemptId, RunId, StepId, TaskId, TerminalId, ToolCallId, WorkspaceId,
+    DeviceId, EventSequence, InteractionId, ParticipantId, ProjectId, ProjectManagerWaitId,
+    RepositoryId, RequestId, RunAttemptId, RunId, SecretId, StepId, TaskId, TerminalId, ToolCallId,
+    WorkerId, WorkspaceId,
 };
 pub use jev::{
     DEFAULT_MAX_DECIDE_CALLS_PER_RUN, JevPolicy, JevSettings, ProjectJevPolicy, SessionJevPolicy,

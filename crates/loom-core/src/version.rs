@@ -4,10 +4,10 @@ use serde::{Deserialize, Serialize};
 /// domain layer so persisted event records can stamp their version without
 /// depending on the protocol contract crate.
 ///
-/// Major 12 is the binary-wire break: frames are MessagePack and no build
-/// decodes the JSON form, so every client and worker on a peer must share this
-/// major.
-pub const CURRENT_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(12, 4);
+/// Major 13 introduces the distributed Fleet Mesh control plane, replacing
+/// per-worker client tokens and `WorkspaceConfig.worker_nodes` with replicated
+/// `FleetState`, fleet-wide device enrollment/revocation, and `FleetVault`.
+pub const CURRENT_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(13, 0);
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct ProtocolVersion {

@@ -45,25 +45,11 @@ pub(crate) fn pairable_worker_url(url: &str) -> bool {
         && host != "0.0.0.0"
 }
 
-fn percent_encode(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    encoded
-}
-
-/// The link the hosted client reads `remote` and `token` from.
-pub(crate) fn phone_link(worker_url: &str, token: &str) -> String {
-    format!(
-        "{PHONE_CLIENT_URL}?remote={}&token={}",
-        percent_encode(worker_url),
-        percent_encode(token)
-    )
+/// The fleet pairing link carried strictly in the URL `#fragment`
+/// (`#join=<url1>,<url2>&enroll=loom_pair_<code>`) so credentials never appear
+/// in query strings, server logs, or referrers.
+pub(crate) fn fleet_pairing_link(seed_urls: &[String], enroll_code: &str) -> String {
+    loom_core::FleetPairingLink::format(PHONE_CLIENT_URL, seed_urls, enroll_code)
 }
 
 /// Per row, the `(start, length)` runs of dark modules.
@@ -93,75 +79,39 @@ pub(crate) fn qr_runs(text: &str) -> Option<(usize, QrRuns)> {
     Some((size, rows))
 }
 
-pub(crate) fn pairing_outcome(
-    worker_url: Option<&str>,
-    token: Option<String>,
+pub(crate) fn fleet_pairing_outcome(
+    seed_urls: &[String],
+    enroll_code: &str,
 ) -> PhonePairingOutcome {
-    let Some(url) = worker_url.filter(|url| pairable_worker_url(url)) else {
+    let reachable: Vec<String> = seed_urls
+        .iter()
+        .filter(|url| pairable_worker_url(url))
+        .cloned()
+        .collect();
+    if reachable.is_empty() {
         return PhonePairingOutcome::Unavailable(
-            "This worker is only reachable from this machine. Publish it on your tailnet or a \
-             public address to connect a phone."
+            "No worker in this fleet advertises a tailnet or public wss:// address yet. \
+             Publish a worker with --tailscale or --advertise to pair another device."
                 .to_owned(),
         );
-    };
-    let Some(token) = token.filter(|token| !token.trim().is_empty()) else {
+    }
+    if enroll_code.trim().is_empty() {
         return PhonePairingOutcome::Unavailable(
-            "This client does not hold an access token for this worker. Remove it and connect \
-             again with its token to pair a phone."
-                .to_owned(),
+            "Could not mint a single-use pairing code.".to_owned(),
         );
-    };
-    let link = phone_link(url, token.trim());
+    }
+    let link = fleet_pairing_link(&reachable, enroll_code);
     match qr_runs(&link) {
         Some((size, runs)) => PhonePairingOutcome::Code { link, size, runs },
-        None => {
-            PhonePairingOutcome::Unavailable("The connection is too long for a QR code.".to_owned())
-        }
+        None => PhonePairingOutcome::Unavailable(
+            "The pairing link is too long for a QR code.".to_owned(),
+        ),
     }
 }
 
 impl LoomView {
-    /// The access token this client uses for the worker at `url`, if it holds one.
-    fn worker_access_token(&self, url: &str, remote_startup: bool) -> Option<String> {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let _ = remote_startup;
-            let stored = PeerCredentialStore::new()
-                .get(self.workspace_id, url)
-                .ok()
-                .flatten();
-            stored.or_else(|| {
-                self.startup
-                    .as_ref()
-                    .filter(|startup| startup.url == url)
-                    .map(|startup| startup.token.clone())
-            })
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            let _ = url;
-            remote_startup.then(|| self.node_token_initial.clone())
-        }
-    }
-
-    pub(crate) fn open_phone_pairing(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(node) = self.worker_nodes.iter().find(|node| node.id == id) else {
-            return;
-        };
-        let worker_name = worker_node_display_name(node);
-        let url = node.url.clone();
-        let remote_startup = node.remote_startup;
-        // Only a worker a phone can reach has its token read, so a worker that
-        // could never be paired does not touch the credential store.
-        let token = url
-            .as_deref()
-            .filter(|url| pairable_worker_url(url))
-            .and_then(|url| self.worker_access_token(url, remote_startup));
-        self.phone_pairing = Some(PhonePairing {
-            worker_name,
-            outcome: pairing_outcome(url.as_deref(), token),
-        });
-        cx.notify();
+    pub(crate) fn open_phone_pairing(&mut self, _id: u64, cx: &mut Context<Self>) {
+        self.open_fleet_device_pairing(cx);
     }
 
     pub(crate) fn close_phone_pairing(&mut self, cx: &mut Context<Self>) {
@@ -255,8 +205,8 @@ impl LoomView {
                         .text_xs()
                         .text_color(rgb(0x8f98a6))
                         .child(
-                            "Scan with the phone camera. The code carries this worker's \
-                                 access token: keep it private, and close this when done.",
+                            "Scan with a phone or browser camera. The single-use code expires \
+                                 in 10 minutes and pairs the device with your fleet.",
                         ),
                 );
                 actions = actions.child(

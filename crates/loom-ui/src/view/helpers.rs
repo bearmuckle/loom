@@ -3581,7 +3581,7 @@ pub(crate) fn initial_worker_nodes(
     config: &WorkspaceConfig,
     local_url: Option<&str>,
 ) -> Vec<WorkerNodeEntry> {
-    let mut nodes = vec![WorkerNodeEntry {
+    let nodes = vec![WorkerNodeEntry {
         id: ACTIVE_BACKEND_NODE_ENTRY_ID,
         status: local_status,
         is_local: true,
@@ -3592,24 +3592,7 @@ pub(crate) fn initial_worker_nodes(
         connection_detail: None,
         severe_load_streak: 0,
     }];
-    for configured in &config.worker_nodes {
-        if local_url == Some(configured.url.as_str()) {
-            continue;
-        }
-        // An ssh:// entry is a deploy target, not an endpoint (older clients
-        // persisted them into the shared config). Browsers cannot open it and
-        // the native client deploys it explicitly, so it is not restored as a
-        // worker node.
-        if is_ssh_worker_url(&configured.url) {
-            continue;
-        }
-        nodes.push(connection_placeholder(
-            nodes.len() as u64,
-            configured.url.clone(),
-            WorkerConnectionState::Disconnected,
-            None,
-        ));
-    }
+    let _ = config;
     nodes
 }
 

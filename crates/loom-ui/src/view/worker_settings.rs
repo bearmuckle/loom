@@ -25,12 +25,7 @@ pub(super) fn overlay_worker_settings(shared: &mut WorkspaceConfig, peer: &Works
     shared.revision = shared.revision.max(peer.revision);
 }
 
-/// A config as it is written to a worker: ssh:// entries are deploy targets,
-/// not worker endpoints, and are never shared.
-fn outgoing(mut config: WorkspaceConfig) -> WorkspaceConfig {
-    config
-        .worker_nodes
-        .retain(|node| !is_ssh_worker_url(&node.url));
+fn outgoing(config: WorkspaceConfig) -> WorkspaceConfig {
     config
 }
 

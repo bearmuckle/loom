@@ -39,6 +39,7 @@ pub struct WorkspaceEventEnvelope {
 pub enum WorkspaceEvent {
     Renamed { name: String },
     ConfigChanged { revision: u64 },
+    FleetStateUpdated { state_clock: u64 },
 }
 
 /// Unified entries in a workspace reconnect stream.

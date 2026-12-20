@@ -75,6 +75,9 @@ uuid_id!(ProjectManagerWaitId);
 uuid_id!(ParticipantId);
 uuid_id!(CredentialId);
 uuid_id!(AccessRequestId);
+uuid_id!(WorkerId, Uuid::now_v7);
+uuid_id!(DeviceId, Uuid::now_v7);
+uuid_id!(SecretId, Uuid::now_v7);
 
 impl RequestId {
     /// Returns the immutable Unix-millisecond issue time for UUIDv7 request IDs.

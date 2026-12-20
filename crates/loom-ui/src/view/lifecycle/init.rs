@@ -54,6 +54,48 @@ impl LoomView {
             let token = options.token.clone().unwrap_or_default();
             return Self::bootstrap(options, remote_url, &token, false, focus_handle);
         }
+        // Try the enrolled fleet profile first (multi-seed failover with a
+        // single device token) before falling back to a legacy single-worker
+        // setup file.
+        let fleet_path = loom_local::fleet_store::default_fleet_profile_path();
+        if let Ok(Some(profile)) = loom_local::fleet_store::load_fleet_profile(&fleet_path) {
+            let local_host = std::env::var("HOSTNAME").ok();
+            let urls = profile.candidate_urls(local_host.as_deref());
+            let mut last_error: Option<(String, LoomError)> = None;
+            for url in urls {
+                info!("connecting to fleet worker '{url}'");
+                match Self::bootstrap(
+                    options,
+                    &url,
+                    &profile.device_token,
+                    false,
+                    focus_handle.clone(),
+                ) {
+                    Ok(view) => return Ok(view),
+                    Err(error) => {
+                        log::warn!(
+                            "[loom-ui] could not reach fleet worker '{url}': {}",
+                            error.message
+                        );
+                        last_error = Some((url, error));
+                    }
+                }
+            }
+            if let Some((url, error)) = last_error
+                && crate::worker_setup::load_initial_worker().is_none()
+            {
+                return Ok(Self::new_setup(
+                    options,
+                    None,
+                    Some(worker_connection_failure_detail(
+                        transport_failure_stage(&url),
+                        &error,
+                        Some(&profile.device_token),
+                    )),
+                    focus_handle,
+                ));
+            }
+        }
         if let Some(initial) = crate::worker_setup::load_initial_worker() {
             // Saved by an older client, which reached the worker through an SSH
             // tunnel. Retrying deploys it again with its own address.
@@ -831,6 +873,12 @@ impl LoomView {
             worker_nodes,
             worker_node_polls_scheduled: BTreeSet::new(),
             workspace_config,
+            fleet_state: None,
+            fleet_local_worker_id: None,
+            fleet_vault_summaries: Vec::new(),
+            fleet_devices: Vec::new(),
+            fleet_join_command: None,
+            fleet_retire_notice: None,
             settings_state: None,
             settings_state_subscription: None,
             settings_synced_section: std::cell::Cell::new(None),
@@ -1278,6 +1326,13 @@ impl LoomView {
             worker_nodes: demo_mode.then(Self::demo_worker_node).into_iter().collect(),
             worker_node_polls_scheduled: BTreeSet::new(),
             workspace_config: WorkspaceConfig::default(),
+            fleet_state: None,
+            fleet_local_worker_id: None,
+            fleet_vault_summaries: Vec::new(),
+            fleet_devices: Vec::new(),
+            fleet_join_command: None,
+            fleet_retire_notice: None,
+            browser_failover_urls: options.failover_urls().to_vec(),
             settings_state: None,
             settings_state_subscription: None,
             settings_synced_section: std::cell::Cell::new(None),
@@ -1553,6 +1608,14 @@ impl LoomView {
             worker_nodes,
             worker_node_polls_scheduled: BTreeSet::new(),
             workspace_config,
+            fleet_state: None,
+            fleet_local_worker_id: None,
+            fleet_vault_summaries: Vec::new(),
+            fleet_devices: Vec::new(),
+            fleet_join_command: None,
+            fleet_retire_notice: None,
+            #[cfg(target_family = "wasm")]
+            browser_failover_urls: Vec::new(),
             settings_state: None,
             settings_state_subscription: None,
             settings_synced_section: std::cell::Cell::new(None),
@@ -1990,6 +2053,13 @@ impl LoomView {
             worker_nodes,
             worker_node_polls_scheduled: BTreeSet::new(),
             workspace_config,
+            fleet_state: None,
+            fleet_local_worker_id: None,
+            fleet_vault_summaries: Vec::new(),
+            fleet_devices: Vec::new(),
+            fleet_join_command: None,
+            fleet_retire_notice: None,
+            browser_failover_urls: Vec::new(),
             settings_state: None,
             settings_state_subscription: None,
             settings_synced_section: std::cell::Cell::new(None),
@@ -2182,16 +2252,54 @@ impl LoomView {
         let submitted_url = url.clone();
         let submitted_token = token.clone();
         let connect_url = url.clone();
+        let sponsor_connection = self.is_connected().then(|| self.connection.clone());
+        let sponsor_fallback_url = self.backend_endpoint.clone();
         cx.notify();
         cx.spawn(async move |view, cx| {
             let result = cx
                 .background_spawn(async move {
-                    // An ssh:// address is deployed to first; everything after
-                    // this uses the worker's own address and token.
-                    let (connect_url, token) =
-                        crate::ssh_worker::resolve(connect_url.clone(), token).map_err(
-                            |error| (WorkerConnectionStage::SshProvision, error, false),
-                        )?;
+                    // An ssh:// address is deployed to first; when this client
+                    // is already connected to a fleet worker, mint a one-time
+                    // worker enrollment so the deployed host joins the fleet
+                    // automatically and inherits all defaults and vault secrets.
+                    let fleet_join = if crate::ssh_worker::is_ssh_url(&connect_url)
+                        && let Some(conn) = sponsor_connection.as_ref()
+                    {
+                        match conn
+                            .request(RequestEnvelope::new(ClientRequest::Fleet(
+                                loom_protocol::FleetRequest::CreateWorkerEnrollment {
+                                    ttl_secs: 900,
+                                    label: None,
+                                },
+                            )))
+                            .result
+                        {
+                            Ok(ServerResponse::Fleet(
+                                loom_protocol::FleetResponse::WorkerEnrollment {
+                                    enroll_code,
+                                    sponsor_urls,
+                                    ..
+                                },
+                            )) => sponsor_urls
+                                .into_iter()
+                                .next()
+                                .or(sponsor_fallback_url)
+                                .filter(|u| !u.trim().is_empty())
+                                .map(|sponsor_url| loom_local::ssh::FleetJoinConfig {
+                                    sponsor_url,
+                                    enroll_code,
+                                }),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    let (connect_url, token) = crate::ssh_worker::resolve_with_fleet_join(
+                        connect_url.clone(),
+                        token,
+                        fleet_join.as_ref(),
+                    )
+                    .map_err(|error| (WorkerConnectionStage::SshProvision, error, false))?;
                     let node_url = connect_url.clone();
                     let unsigned = crate::credential_store::connects_unsigned(&connect_url, &token);
                     // The GitHub sign-in the client kept for this worker, if
@@ -2511,9 +2619,6 @@ impl LoomView {
                         if let Some(identity) = remembered {
                             view.remember_identity(status.node_id.clone(), identity);
                         }
-                        // The token stays on this device, so a reloaded page can
-                        // connect to the worker again; none forgets an old one.
-                        crate::browser::save_peer_token(&connected_url, &token);
                         view.add_worker_node(connection, status, connected_url, None, cx);
                         let url_matches = view.node_input_state.as_ref().is_some_and(|input| {
                             input.read(cx).value().trim() == submitted_url
@@ -2605,8 +2710,10 @@ impl LoomView {
                         if !view.sessions.is_empty() {
                             view.open_browser_landing_session(active_session, cx);
                         }
-                        // The additional workers the config lists are listed as
-                        // offline until they are connected again.
+                        // Refresh the replicated fleet roster so every active
+                        // fleet worker connects automatically using the single
+                        // enrolled device token.
+                        view.refresh_fleet_state(cx);
                         view.reconnect_configured_worker_nodes(cx);
                         let url_matches = view
                             .node_input_state
@@ -2626,6 +2733,16 @@ impl LoomView {
                         }
                     }
                     Err(error) if is_pending => {
+                        // Fail over seamlessly to the next cached fleet worker
+                        // URL if one is available.
+                        if !view.browser_failover_urls.is_empty() {
+                            let next_url = view.browser_failover_urls.remove(0);
+                            view.worker_nodes.retain(|node| node.id != id);
+                            view.node_input_initial = next_url;
+                            view.node_token_initial = token.clone();
+                            view.connect_worker_node(cx);
+                            return;
+                        }
                         // The bootstrap is over, so the startup screen gives way
                         // to the disconnected screen and its worker settings.
                         view.browser_starting = false;
@@ -2817,6 +2934,7 @@ impl LoomView {
                     // out once the reloaded session can take them.
                     initialized.offline_queue = std::mem::take(&mut view.offline_queue);
                     *view = initialized;
+                    view.refresh_fleet_state(cx);
                     if !view.sessions.is_empty() {
                         view.open_browser_landing_session(active_session, cx);
                     }

@@ -1316,6 +1316,74 @@ impl<T: ProjectRepository + ?Sized> ProjectRepository for Arc<T> {
     }
 }
 
+pub trait FleetRepository: Send + Sync {
+    fn load_fleet_state(&self) -> Result<Option<(loom_core::WorkerId, loom_core::FleetState)>>;
+    fn save_fleet_state(
+        &self,
+        local_worker_id: loom_core::WorkerId,
+        state: &loom_core::FleetState,
+    ) -> Result<()>;
+    fn save_fleet_enrollment(&self, record: &loom_core::FleetEnrollmentRecord) -> Result<()>;
+    fn consume_fleet_enrollment(
+        &self,
+        code_sha256: &[u8; 32],
+        now: Timestamp,
+    ) -> Result<Option<loom_core::FleetEnrollmentRecord>>;
+    fn prune_expired_fleet_enrollments(&self, now: Timestamp) -> Result<usize>;
+}
+
+impl FleetRepository for FilePersistence {
+    fn load_fleet_state(&self) -> Result<Option<(loom_core::WorkerId, loom_core::FleetState)>> {
+        FilePersistence::load_fleet_state(self)
+    }
+    fn save_fleet_state(
+        &self,
+        local_worker_id: loom_core::WorkerId,
+        state: &loom_core::FleetState,
+    ) -> Result<()> {
+        FilePersistence::save_fleet_state(self, local_worker_id, state)
+    }
+    fn save_fleet_enrollment(&self, record: &loom_core::FleetEnrollmentRecord) -> Result<()> {
+        FilePersistence::save_fleet_enrollment(self, record)
+    }
+    fn consume_fleet_enrollment(
+        &self,
+        code_sha256: &[u8; 32],
+        now: Timestamp,
+    ) -> Result<Option<loom_core::FleetEnrollmentRecord>> {
+        FilePersistence::consume_fleet_enrollment(self, code_sha256, now)
+    }
+    fn prune_expired_fleet_enrollments(&self, now: Timestamp) -> Result<usize> {
+        FilePersistence::prune_expired_fleet_enrollments(self, now)
+    }
+}
+
+impl<T: FleetRepository + ?Sized> FleetRepository for Arc<T> {
+    fn load_fleet_state(&self) -> Result<Option<(loom_core::WorkerId, loom_core::FleetState)>> {
+        (**self).load_fleet_state()
+    }
+    fn save_fleet_state(
+        &self,
+        local_worker_id: loom_core::WorkerId,
+        state: &loom_core::FleetState,
+    ) -> Result<()> {
+        (**self).save_fleet_state(local_worker_id, state)
+    }
+    fn save_fleet_enrollment(&self, record: &loom_core::FleetEnrollmentRecord) -> Result<()> {
+        (**self).save_fleet_enrollment(record)
+    }
+    fn consume_fleet_enrollment(
+        &self,
+        code_sha256: &[u8; 32],
+        now: Timestamp,
+    ) -> Result<Option<loom_core::FleetEnrollmentRecord>> {
+        (**self).consume_fleet_enrollment(code_sha256, now)
+    }
+    fn prune_expired_fleet_enrollments(&self, now: Timestamp) -> Result<usize> {
+        (**self).prune_expired_fleet_enrollments(now)
+    }
+}
+
 pub trait Persistence:
     CatalogRepository
     + SessionRepository
@@ -1323,6 +1391,7 @@ pub trait Persistence:
     + FilesystemRepository
     + FeedRepository
     + ProjectRepository
+    + FleetRepository
 {
 }
 impl<
@@ -1331,7 +1400,8 @@ impl<
         + RunRepository
         + FilesystemRepository
         + FeedRepository
-        + ProjectRepository,
+        + ProjectRepository
+        + FleetRepository,
 > Persistence for T
 {
 }

@@ -121,6 +121,14 @@ struct ServerOptions {
     /// unusable value is refused with the flag named. `None` falls back to
     /// [`READ_ONLY_COMMANDS_ENV`].
     read_only_commands: Option<String>,
+    /// Sponsor worker WebSocket URL to join an existing fleet (`--join`).
+    join_url: Option<String>,
+    /// Single-use worker enrollment code matching `--join` (`--enroll`).
+    enroll_code: Option<String>,
+    /// Reachable WebSocket URL advertised for this worker in the fleet (`--advertise`).
+    advertise_url: Option<String>,
+    /// Complete fleet join, persist state, and exit without starting the listener (`--join-only`).
+    join_only: bool,
 }
 
 impl Default for ServerOptions {
@@ -148,6 +156,10 @@ impl Default for ServerOptions {
             github_oauth_client_id: None,
             providers: ProviderRegistryChoice::Configured,
             read_only_commands: None,
+            join_url: None,
+            enroll_code: None,
+            advertise_url: None,
+            join_only: false,
         }
     }
 }
@@ -343,6 +355,16 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<ParsedArgs, Loom
                 options.read_only_commands =
                     Some(required_value(&mut args, "--read-only-commands")?);
             }
+            "--join" => {
+                options.join_url = Some(required_value(&mut args, "--join")?);
+            }
+            "--enroll" => {
+                options.enroll_code = Some(required_value(&mut args, "--enroll")?);
+            }
+            "--advertise" => {
+                options.advertise_url = Some(required_value(&mut args, "--advertise")?);
+            }
+            "--join-only" => options.join_only = true,
             "--help" | "-h" => return Ok(ParsedArgs::Help),
             "--version" | "-V" => return Ok(ParsedArgs::Version),
             value if value.starts_with("--bind=") => {
@@ -376,6 +398,15 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<ParsedArgs, Loom
             }
             value if value.starts_with("--max-frame-bytes=") => {
                 options.max_frame_bytes = Some(value["--max-frame-bytes=".len()..].to_owned());
+            }
+            value if value.starts_with("--join=") => {
+                options.join_url = Some(value["--join=".len()..].to_owned());
+            }
+            value if value.starts_with("--enroll=") => {
+                options.enroll_code = Some(value["--enroll=".len()..].to_owned());
+            }
+            value if value.starts_with("--advertise=") => {
+                options.advertise_url = Some(value["--advertise=".len()..].to_owned());
             }
             value if value.starts_with("--tls-cert=") => {
                 options.tls_cert = Some(PathBuf::from(&value["--tls-cert=".len()..]));
@@ -472,7 +503,8 @@ fn help_text() -> String {
          [--allow-insecure-remote] [--no-auto-update] [--diagnostics] \
          [--allow-github-login <login> ...] [--admin-login <login> ...] [--no-github-sign-in] \
          [--github-oauth-client-id <id>] [--providers configured|demo] \
-        [--read-only-commands <bool>]\n\
+        [--read-only-commands <bool>] \
+         [--join <url> --enroll <code> [--advertise <url>] [--join-only]]\n\
          \n\
          A standalone Loom backend that serves the remote WebSocket protocol.\n\
          \n\
@@ -730,6 +762,24 @@ async fn serve_in(
     // start instead of leaving the classification to a guess.
     let node_name = options.node_name()?;
     let read_only_commands = options.read_only_commands()?;
+    match (&options.join_url, &options.enroll_code) {
+        (Some(_), None) => {
+            return Err(LoomError::invalid_request(
+                "--join requires --enroll <code>",
+            ));
+        }
+        (None, Some(_)) => {
+            return Err(LoomError::invalid_request(
+                "--enroll requires --join <sponsor-url>",
+            ));
+        }
+        (None, None) if options.join_only => {
+            return Err(LoomError::invalid_request(
+                "--join-only requires --join <sponsor-url> and --enroll <code>",
+            ));
+        }
+        _ => {}
+    }
     let instance = prepare_instance(&options, state_directory)?;
     let instance_options = options.instance_options()?;
     let settings = diagnostics_settings(
@@ -741,6 +791,62 @@ async fn serve_in(
     log::info!("{}", startup_summary(&ProcessContext::detect(), &settings));
     let backend =
         open_backend_named_with(options.providers, instance.state_db(), node_name.as_deref())?;
+    let mut advertised_endpoints = Vec::new();
+    if let Some(url) = options
+        .advertise_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+    {
+        advertised_endpoints.push(loom_core::WorkerEndpoint {
+            url: url.to_owned(),
+            loopback_host: None,
+        });
+    }
+    if options.bind.ip().is_loopback() {
+        let local_host = std::env::var("HOSTNAME")
+            .ok()
+            .filter(|h| !h.trim().is_empty())
+            .or_else(|| sysinfo::System::host_name().ok());
+        let scheme = if options.tls_cert.is_some() {
+            "wss"
+        } else {
+            "ws"
+        };
+        advertised_endpoints.push(loom_core::WorkerEndpoint {
+            url: format!("{scheme}://{}/ws", options.bind),
+            loopback_host: local_host,
+        });
+    }
+    if let (Some(sponsor_url), Some(enroll_code)) = (&options.join_url, &options.enroll_code) {
+        let (sig_pub, enc_pub) = backend.fleet_worker_pubkeys();
+        let display_name = node_name
+            .clone()
+            .unwrap_or_else(|| backend.node_name().to_owned());
+        let joined = loom_server::join_remote_fleet(
+            sponsor_url,
+            enroll_code,
+            backend.fleet_worker_id(),
+            display_name,
+            advertised_endpoints.clone(),
+            sig_pub,
+            enc_pub,
+            options.allow_insecure_remote,
+        )
+        .await?;
+        log::info!(
+            "Joined fleet {} as worker {}",
+            joined.fleet_id,
+            backend.fleet_worker_id()
+        );
+        backend.adopt_joined_fleet(joined)?;
+        if options.join_only {
+            backend.shutdown()?;
+            return Ok(());
+        }
+    } else if !advertised_endpoints.is_empty() {
+        backend.set_fleet_advertised_endpoints(advertised_endpoints)?;
+    }
     // The opt-in is applied before the listener accepts clients, so the first run
     // already follows it. It is never persisted: a restart that does not ask for
     // it again classifies every command as a command.

@@ -371,44 +371,17 @@ fn worker_node_fixtures_preserve_local_connection_and_hide_url_credentials() {
     let local_connection = super::ClientConnection::InProcess(Box::new(
         crate::local_backend::OwnedBackend::new().connect(),
     ));
-    let config = loom_protocol::WorkspaceConfig {
-        worker_nodes: vec![
-            loom_protocol::WorkerNodeConfig {
-                url: "ws://local-worker/ws".to_owned(),
-            },
-            loom_protocol::WorkerNodeConfig {
-                url: "wss://remote-worker/ws".to_owned(),
-            },
-            // A legacy shared config could carry an ssh:// deploy target; it is
-            // not a worker node and must not be restored as one.
-            loom_protocol::WorkerNodeConfig {
-                url: "ssh://deploy@host".to_owned(),
-            },
-        ],
-        ..loom_protocol::WorkspaceConfig::default()
-    };
+    let config = loom_protocol::WorkspaceConfig::default();
     let nodes = initial_worker_nodes(
         local_status,
         local_connection,
         &config,
         Some("ws://local-worker/ws"),
     );
-    assert_eq!(nodes.len(), 2);
-    assert!(nodes.iter().all(|node| {
-        node.url
-            .as_deref()
-            .is_none_or(|url| !url.starts_with("ssh://"))
-    }));
+    assert_eq!(nodes.len(), 1);
     assert!(nodes[0].is_local);
     assert!(nodes[0].remote_startup);
     assert_eq!(nodes[0].connection_state, WorkerConnectionState::Connected);
-    assert_eq!(nodes[1].id, 1);
-    assert_eq!(nodes[1].url.as_deref(), Some("wss://remote-worker/ws"));
-    assert_eq!(
-        nodes[1].connection_state,
-        WorkerConnectionState::Disconnected
-    );
-    assert!(nodes[1].connection.is_none());
 }
 
 #[cfg(not(target_family = "wasm"))]

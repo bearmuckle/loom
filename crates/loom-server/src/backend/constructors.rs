@@ -367,6 +367,8 @@ impl InProcessBackend {
                 Capability::CreateNestedProjectChild,
             ]);
         }
+        supported_capabilities.extend([Capability::ReadFleet, Capability::ManageFleet]);
+        let fleet = FleetService::initialize(&node_name, persistence.as_ref())?;
         let backend = Arc::new(Self {
             node_id,
             node_name,
@@ -395,6 +397,7 @@ impl InProcessBackend {
             read_only_commands: AtomicBool::new(false),
             idempotency_store: IdempotencyStore::new(),
             admissions: AdmissionService::new(),
+            fleet,
             access: Arc::new(AccessService::new()),
             identity: IdentityService::new(),
             person_tokens: Mutex::new(PersonTokenState::default()),
@@ -447,6 +450,7 @@ impl InProcessBackend {
         // path, so a start that was given an explicit flag can tell that it
         // overrides a stored policy instead of the built-in default.
         backend.restore_archive_retention()?;
+        backend.hydrate_fleet_into_runtime()?;
         if let Some(build_cache) = backend.build_cache_root() {
             let retention = backend.build_cache_retention();
             log::info!(

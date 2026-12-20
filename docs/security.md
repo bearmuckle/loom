@@ -99,6 +99,31 @@ deliberately no accept-any-certificate option. The client likewise refuses
 plaintext `ws://` to a non-loopback worker unless it is given
 `--allow-insecure-remote`.
 
+## Fleet Mesh cryptography and pairing
+
+Multi-worker fleets replicate signed state (`FleetState`) and encrypted secrets
+(`FleetVault`) directly between workers with no central server:
+
+- **Per-worker identity:** each worker generates a persistent `Ed25519` +
+  `X25519` keypair in `<instance-dir>/worker.key` (mode `0600`).
+- **Signed state convergence:** every `FleetState` entry is signed with the
+  fleet `Ed25519` signing key (domain-separated per map) and verified before
+  CRDT merge. Revocation and retirement tombstones dominate active records.
+- **Encrypted `FleetVault`:** shared provider API keys and GitHub repository
+  credentials are encrypted with a random 256-bit DEK (`AES-256-GCM`), wrapped
+  per active worker via ephemeral `X25519` + `HKDF-SHA256` + `AES-256-GCM`.
+  Ciphertexts replicate only between workers (`vault` is stripped before
+  returning `FleetState` to clients). Retiring a worker re-keys every active
+  secret without the retired host and reminds the operator which external
+  credentials to rotate if the host was lost or compromised.
+- **Single-use `#fragment` pairing:** device pairing links encode
+  `#join=<seeds>&enroll=loom_pair_...` exclusively in the URL fragment, never
+  in query parameters (legacy `?token=` links are rejected). The browser strips
+  the fragment from `window.location` before any network call, redeems the
+  single-use code over WebSocket for a per-device `loom_dev_...` token whose
+  SHA-256 digest is replicated to all fleet workers, and can be revoked
+  fleet-wide in one click.
+
 ## Agent permissions
 
 Tool permissions should be typed and policy-driven rather than inferred from

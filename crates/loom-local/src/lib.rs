@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 
 pub mod client_update;
 mod connection;
+pub mod fleet_store;
 pub mod local;
 pub mod ssh;
 mod transport;

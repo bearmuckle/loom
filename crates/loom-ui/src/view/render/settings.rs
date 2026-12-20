@@ -44,6 +44,8 @@ enum SettingsControl {
     ProviderList,
     WorkerScope,
     WorkerList,
+    FleetActions,
+    FleetDevices,
     WorkerConnect,
     WorkerSignIn,
     AboutHeader,
@@ -338,7 +340,17 @@ impl LoomView {
             .group(
                 SettingGroup::new()
                     .title("Connected workers")
-                    .item(element(SettingsControl::WorkerList).keywords(["worker", "node"])),
+                    .item(
+                        element(SettingsControl::WorkerList).keywords(["worker", "node", "fleet"]),
+                    )
+                    .item(
+                        element(SettingsControl::FleetActions)
+                            .keywords(["fleet", "pair", "qr", "join", "enroll", "worker"]),
+                    )
+                    .item(
+                        element(SettingsControl::FleetDevices)
+                            .keywords(["fleet", "device", "revoke", "token"]),
+                    ),
             )
             .group(
                 SettingGroup::new()
@@ -780,6 +792,8 @@ impl LoomView {
             }
             SettingsControl::ProviderList => self.render_providers(cx),
             SettingsControl::WorkerList => self.render_settings_worker_list(cx),
+            SettingsControl::FleetActions => self.render_settings_fleet_actions(cx),
+            SettingsControl::FleetDevices => self.render_settings_fleet_devices(cx),
             SettingsControl::WorkerConnect => self.render_settings_worker_connect(cx),
             SettingsControl::WorkerSignIn => self.render_worker_sign_in_row(cx).into_any_element(),
             SettingsControl::AboutHeader => {
@@ -879,6 +893,20 @@ impl LoomView {
             let status = &node.status;
             let node_id = status.node_id.clone();
             let display_name = worker_node_display_name(node);
+            let fleet_worker_id = self.fleet_state.as_ref().and_then(|fleet| {
+                let active_count = fleet.active_workers().count();
+                if active_count <= 1 {
+                    return None;
+                }
+                if node.is_local {
+                    return self.fleet_local_worker_id;
+                }
+                let node_url = node.url.as_deref()?;
+                fleet
+                    .active_workers()
+                    .find(|w| w.endpoints.iter().any(|ep| ep.url == node_url))
+                    .map(|w| w.worker_id)
+            });
             let online = node.connection_state == WorkerConnectionState::Connected && status.online;
             let connection_label = match node.connection_state {
                 WorkerConnectionState::Disconnected => "not connected",
@@ -985,6 +1013,18 @@ impl LoomView {
                         )
                     },
                 )
+                .when_some(fleet_worker_id, |element, worker_id| {
+                    element.child(
+                        Button::new(format!("retire-fleet-worker-{id}"))
+                            .label("Retire")
+                            .accessibility_label(format!("Retire {display_name} from fleet"))
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.retire_fleet_worker(worker_id, cx)
+                            })),
+                    )
+                })
                 // The worker a browser page started with can be removed too:
                 // otherwise a page whose worker is gone has no way to forget it.
                 .when(
@@ -1006,15 +1046,164 @@ impl LoomView {
         list.into_any_element()
     }
 
+    /// Fleet-wide actions: 1-scan QR device pairing, one-time worker join
+    /// command generation, and any post-retirement secret rotation reminder.
+    fn render_settings_fleet_actions(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let connected = self.is_connected() && !self.demo_workspace;
+        div()
+            .id("fleet-actions-section")
+            .test_support()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("fleet-pair-device-btn")
+                            .label("Pair a device (QR)")
+                            .accessibility_label("Pair a device with a QR code")
+                            .small()
+                            .disabled(!connected)
+                            .on_click(
+                                cx.listener(|view, _, _, cx| view.open_fleet_device_pairing(cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("fleet-generate-join-btn")
+                            .label("Generate worker join command")
+                            .accessibility_label("Generate a one-time worker join command")
+                            .small()
+                            .disabled(!connected)
+                            .on_click(
+                                cx.listener(|view, _, _, cx| view.generate_worker_join_command(cx)),
+                            ),
+                    ),
+            )
+            .when_some(self.fleet_join_command.as_deref(), |element, command| {
+                element.child(
+                    div()
+                        .id("fleet-join-command-box")
+                        .test_support()
+                        .w_full()
+                        .p_2()
+                        .rounded_md()
+                        .bg(rgb(0x171a22))
+                        .border_1()
+                        .border_color(rgb(0x2a3140))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_family(mono_font())
+                                .text_color(rgb(0xd1d5db))
+                                .child(command.to_owned()),
+                        )
+                        .child(
+                            div().flex().justify_end().child(
+                                Button::new("fleet-copy-join-btn")
+                                    .label("Copy command")
+                                    .small()
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.copy_worker_join_command(cx)
+                                    })),
+                            ),
+                        ),
+                )
+            })
+            .when_some(self.fleet_retire_notice.as_deref(), |element, notice| {
+                element.child(
+                    div()
+                        .id("fleet-retire-notice")
+                        .test_support()
+                        .role(Role::Alert)
+                        .aria_label(notice.to_owned())
+                        .p_2()
+                        .rounded_md()
+                        .bg(rgb(0x292217))
+                        .border_1()
+                        .border_color(rgb(0x5c4824))
+                        .text_xs()
+                        .text_color(rgb(0xfcd34d))
+                        .child(notice.to_owned()),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// Enrolled fleet devices with one-click fleet-wide revocation.
+    fn render_settings_fleet_devices(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let active_devices: Vec<&loom_core::DeviceRecord> = self
+            .fleet_devices
+            .iter()
+            .filter(|device| device.revoked_at.is_none())
+            .collect();
+        if active_devices.is_empty() {
+            return div().id("fleet-devices-empty").into_any_element();
+        }
+        div()
+            .id("fleet-devices-list")
+            .test_support()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(0x8f98a6))
+                    .child("Enrolled devices"),
+            )
+            .children(active_devices.into_iter().map(|device| {
+                let device_id = device.device_id;
+                let name = device.name.clone();
+                let role_label = match device.role {
+                    loom_core::DeviceRole::Operator => "operator",
+                    loom_core::DeviceRole::Participant { .. } => "participant",
+                };
+                div()
+                    .id(format!("fleet-device-row-{device_id}"))
+                    .test_support()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .py_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(0xe5e7eb))
+                            .child(format!("{name} ({role_label})")),
+                    )
+                    .child(
+                        Button::new(format!("revoke-fleet-device-{device_id}"))
+                            .label("Revoke")
+                            .accessibility_label(format!("Revoke {name}"))
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.revoke_fleet_device(device_id, cx)
+                            })),
+                    )
+            }))
+            .into_any_element()
+    }
+
     /// The form that reaches another worker by URL, or installs one over SSH.
     fn render_settings_worker_connect(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let connect_hint = if cfg!(target_family = "wasm") {
-            "Enter a ws:// or wss:// worker URL. Leave the access token empty to sign in \
-             with GitHub. URLs are shared; access tokens are not."
+            "Enter a ws:// or wss:// worker URL, or pair this browser via a QR link from \
+             an existing fleet client. Leave the access token empty to sign in with GitHub."
         } else {
-            "Enter a ws:// or wss:// worker URL, or ssh://user@host to install and connect \
-             a worker over SSH. Leave the access token empty to sign in with GitHub. URLs \
-             are shared; access tokens are not."
+            "Enter a ws:// or wss:// worker URL, or ssh://user@host to deploy and join a \
+             new worker into your fleet over SSH. Leave the access token empty to sign in \
+             with GitHub."
         };
         div()
             .w_full()

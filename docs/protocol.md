@@ -24,7 +24,7 @@ behind the format.
 
 ## Wire format
 
-Protocol 12.4. A client offers the WebSocket subprotocol `loom.binary.v1`, next
+Protocol 13.0. A client offers the WebSocket subprotocol `loom.binary.v1`, next
 to its `loom.bearer.<token>` entry when it has one, and the listener selects it.
 A handshake without it is answered with HTTP 426 and `unsupported_protocol`; a
 text message closes the connection. Envelopes and events carry no
@@ -918,6 +918,22 @@ connections may omit it.
   it against live `Collaboration` events.
 
 Sends need the participant role. Text is limited to 16 KiB.
+
+### Fleet Mesh requests (13.0)
+
+Protocol 13.0 introduces the replicated **Fleet Mesh** (`ClientRequest::Fleet(FleetRequest)` → `ServerResponse::Fleet(FleetResponse)`) and removes `WorkspaceConfig.worker_nodes` and legacy `?token=` pairing links (breaking change; see [fleet-mesh-design.md](fleet-mesh-design.md)):
+
+- `GetFleetState { since_clock }` → `FleetState { state, vault_summaries, local_worker_id }`. Requires `ReadFleet`. Returns the signed `FleetState` with the encrypted `vault` omitted for client connections.
+- `CreateWorkerEnrollment { ttl_secs, label }` → `WorkerEnrollment { enroll_code, expires_at, sponsor_urls }`. Requires `ManageFleet` and operator/admin authority. Mints a single-use `loom_join_...` code.
+- `JoinFleet { enroll_code, worker_id, name, endpoints, signing_pubkey, encryption_pubkey }` → `FleetJoined { state }`. Available on a pre-login connection only while an active enrollment exists. Verifies and atomically consumes the single-use join code, signs the joining worker into `FleetState.workers`, wraps all active `FleetVault` DEKs (and the fleet Ed25519 signing key) for the new worker's `X25519` public key, and returns the full signed `FleetState`.
+- `RetireWorker { worker_id }` → `WorkerRetired { state, shared_secret_labels }`. Requires `ManageFleet`. Tombstones the worker, re-keys every active `FleetVault` secret without it, and lists external secret labels the operator should rotate if the retired host was lost or compromised.
+- `CreateDeviceEnrollment { ttl_secs, role }` → `DeviceEnrollment { enroll_code, expires_at, seed_urls }`. Requires `ManageFleet`. Mints a single-use `loom_pair_...` code carried strictly in a `#join=<seeds>&enroll=loom_pair_...` URL fragment.
+- `RedeemDeviceEnrollment { enroll_code, device_name }` → `DeviceEnrolled { fleet_id, device_id, device_token, state }`. Pre-login. Exchanges the single-use code for a per-device `loom_dev_...` token valid across every worker in the fleet.
+- `ListDevices` → `Devices { devices }` (`ReadFleet`) and `RevokeDevice { device_id }` → `DeviceRevoked { device_id }` (`ManageFleet`). Revocations gossip to all workers via `SyncFleetState`.
+- `UpdateFleetDefaults { defaults }` / `SetWorkerOverrides { worker_id, overrides }` → `FleetState`. Updates replicated defaults or per-worker overrides (`ManageFleet`).
+- `SyncFleetState { state }` → `FleetState`. Merges an incoming signed `FleetState` via deterministic CRDT convergence (verifying Ed25519 signatures and tombstone dominance).
+- `RotateFleetKeys` → `FleetKeysRotated { new_fleet_signing_pubkey }` (`ManageFleet`).
+- `WorkspaceEvent::FleetStateUpdated { state_clock }` notifies subscribers when the local worker's replicated fleet state advances.
 
 ### Ordering and conflicts
 

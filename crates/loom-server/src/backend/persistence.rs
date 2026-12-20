@@ -6,26 +6,15 @@ impl InProcessBackend {
         workspace_id: WorkspaceId,
         config: WorkspaceConfig,
     ) -> Result<()> {
-        let unique_urls = config
-            .worker_nodes
-            .iter()
-            .map(|node| node.url.as_str())
-            .collect::<BTreeSet<_>>();
-        if config.worker_nodes.len() > 64
-            || unique_urls.len() != config.worker_nodes.len()
-            || config
-                .worker_nodes
-                .iter()
-                .any(|node| node.url.trim() != node.url || !worker_node_url_is_safe(&node.url))
-            || !(loom_protocol::MIN_PROJECT_AGENT_CONCURRENCY
-                ..=loom_protocol::MAX_PROJECT_AGENT_CONCURRENCY)
-                .contains(&config.project_agent_concurrency)
+        if !(loom_protocol::MIN_PROJECT_AGENT_CONCURRENCY
+            ..=loom_protocol::MAX_PROJECT_AGENT_CONCURRENCY)
+            .contains(&config.project_agent_concurrency)
             || !(loom_protocol::MIN_RUN_ADMISSION_TIMEOUT_SECS
                 ..=loom_protocol::MAX_RUN_ADMISSION_TIMEOUT_SECS)
                 .contains(&config.run_admission_timeout_secs)
         {
             return Err(LoomError::invalid_request(format!(
-                "workspace configuration must contain at most 64 safe worker-node URLs, project agent concurrency between {} and {}, and a run queue timeout between {} and {} seconds",
+                "workspace configuration must contain project agent concurrency between {} and {}, and a run queue timeout between {} and {} seconds",
                 loom_protocol::MIN_PROJECT_AGENT_CONCURRENCY,
                 loom_protocol::MAX_PROJECT_AGENT_CONCURRENCY,
                 loom_protocol::MIN_RUN_ADMISSION_TIMEOUT_SECS,

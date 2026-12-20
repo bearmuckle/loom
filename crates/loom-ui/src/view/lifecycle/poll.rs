@@ -737,10 +737,19 @@ impl LoomView {
                         let credentials = PeerCredentialStore::new();
                         let token = match credentials.get(workspace_id, &candidate_url) {
                             Ok(Some(token)) => token,
-                            // No saved credential means this node was connected
-                            // unsigned; reconnect it the same way so it can
-                            // offer a GitHub sign-in again instead of failing.
-                            Ok(None) => String::new(),
+                            // Fall back to the single enrolled device fleet token
+                            // before connecting unsigned so newly joined fleet
+                            // peers authenticate automatically without per-worker
+                            // credentials.
+                            Ok(None) => {
+                                let fleet_path =
+                                    loom_local::fleet_store::default_fleet_profile_path();
+                                loom_local::fleet_store::load_fleet_profile(&fleet_path)
+                                    .ok()
+                                    .flatten()
+                                    .map(|profile| profile.device_token)
+                                    .unwrap_or_default()
+                            }
                             Err(error) => {
                                 return Err((WorkerConnectionStage::CredentialRead, error, false));
                             }
@@ -931,7 +940,7 @@ impl LoomView {
                 node.connection_detail = None;
             }
             cx.spawn(async move |view, cx| {
-                let token = crate::browser::saved_peer_token(&url).unwrap_or_default();
+                let token = crate::browser::saved_fleet_device_token().unwrap_or_default();
                 let result = async {
                     let unsigned = token.trim().is_empty();
                     let identity_key = crate::identity_store::worker_key(Some(url.as_str()));

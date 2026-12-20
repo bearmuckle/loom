@@ -241,6 +241,20 @@ pub(crate) const NOT_EXPORTED: &[(&str, &str)] = &[
     ("archive_retention_policy", "worker-wide policy"),
     ("participants", "people of the source worker"),
     ("person_tokens", "credentials stay on their worker"),
+    (
+        "fleet_identity",
+        "fleet-wide state replicates via FleetSync",
+    ),
+    ("fleet_workers", "fleet-wide state replicates via FleetSync"),
+    ("fleet_devices", "fleet-wide state replicates via FleetSync"),
+    (
+        "fleet_vault",
+        "fleet-wide encrypted vault replicates via FleetSync",
+    ),
+    (
+        "fleet_enrollments",
+        "single-use enrollment codes stay on the issuing worker",
+    ),
     ("session_grants", "access is granted again on the target"),
     (
         "session_access_requests",

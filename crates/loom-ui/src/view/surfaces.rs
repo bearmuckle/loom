@@ -85,6 +85,9 @@ impl LoomView {
             .is_some_and(|shown| shown != section)
         {
             self.show_surface(CoveringSurface::Settings(section));
+            if section == SettingsSection::Workers && self.is_connected() {
+                self.refresh_fleet_state(cx);
+            }
         }
         cx.notify();
     }

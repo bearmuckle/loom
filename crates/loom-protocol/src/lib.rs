@@ -19,22 +19,31 @@ pub use loom_core::{
 };
 pub use loom_core::{AcpCapabilities, AcpSessionBackend, SessionBackendDescriptor};
 pub use loom_core::{
-    Author, CollaborationEntry, CollaborationEntryKind, MAX_COLLABORATION_TEXT_BYTES, Recipient,
-    RunControlAction, RunRevision,
-};
-pub use loom_core::{
-    CURRENT_PROTOCOL_VERSION, Checkpoint, CheckpointFile, ClonedRepository, ContextAssemblyOptions,
-    ContextBudget, ContextFileKind, ContextFileReference, ContextInspection, ContextItem,
-    ContextItemKind, ContextSummary, DEFAULT_RUN_ADMISSION_TIMEOUT_SECS,
+    ArchiveRetentionPolicy, CURRENT_PROTOCOL_VERSION, Checkpoint, CheckpointFile, ClonedRepository,
+    ContextAssemblyOptions, ContextBudget, ContextFileKind, ContextFileReference,
+    ContextInspection, ContextItem, ContextItemKind, ContextSummary, DEFAULT_ARCHIVE_RETENTION_MS,
+    DEFAULT_RUN_ADMISSION_TIMEOUT_SECS, DEFAULT_SUB_AGENT_RETENTION_MS,
     GITHUB_REPOSITORY_QUERY_MIN_CHARS, GitHubRepository, JevPolicy, JevSettings,
     MAX_PROJECT_AGENT_CONCURRENCY, MAX_RUN_ADMISSION_TIMEOUT_SECS, MIN_PROJECT_AGENT_CONCURRENCY,
     MIN_RUN_ADMISSION_TIMEOUT_SECS, ProjectJevPolicy, RevertResult, SessionDirectory,
     SessionFilesystemChange, SessionFilesystemFile, SessionFilesystemSnapshot, SessionJevPolicy,
     SessionRepository, SessionSource, TaskArtifact, TaskEvent, TaskEventRecord, TaskEvidenceLink,
     TaskKind, TaskSnapshot, TaskSpec, TaskStatus, TerminalEvent, TerminalEventRecord,
-    TerminalSnapshot, TerminalStatus, TerminalStream, UndoResult, WorkerNodeConfig,
-    WorkspaceChangeKind, WorkspaceConfig, WorkspaceControl, WorkspaceEdit, WorkspaceEditResult,
-    WorkspaceEntry, WorkspaceEntryKind, WorkspaceRecord,
+    TerminalSnapshot, TerminalStatus, TerminalStream, UndoResult, WorkspaceChangeKind,
+    WorkspaceConfig, WorkspaceControl, WorkspaceEdit, WorkspaceEditResult, WorkspaceEntry,
+    WorkspaceEntryKind, WorkspaceRecord,
+};
+pub use loom_core::{
+    Author, CollaborationEntry, CollaborationEntryKind, MAX_COLLABORATION_TEXT_BYTES, Recipient,
+    RunControlAction, RunRevision,
+};
+pub use loom_core::{
+    DEVICE_ENROLL_PREFIX, DEVICE_TOKEN_PREFIX, DeviceId, DeviceRecord, DeviceRole,
+    FLEET_STATE_SCHEMA_VERSION, FleetDefaults, FleetEnrollmentKind, FleetEnrollmentRecord, FleetId,
+    FleetPairingLink, FleetState, SIGNING_DOMAIN_DEFAULTS, SIGNING_DOMAIN_DEVICE,
+    SIGNING_DOMAIN_VAULT, SIGNING_DOMAIN_WORKER, SecretId, SharedProviderConfig, SignedEntry,
+    VaultSecretEnvelope, VaultSecretKind, VaultSecretSummary, WORKER_ENROLL_PREFIX,
+    WorkerConfigOverrides, WorkerEndpoint, WorkerId, WorkerRecord, WrappedKey,
 };
 pub use loom_core::{
     GitBranch, GitDiff, GitDiffHunk, GitDiffLine, GitDiffLineKind, GitFileStatus,
@@ -109,32 +118,6 @@ pub struct WorkerNodeStatus {
     pub resources: WorkerNodeResources,
 }
 
-/// Active backend archive-retention policy, exposed read-only to clients.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct ArchiveRetentionPolicy {
-    /// Retention window in milliseconds; `None` or zero means retention is disabled.
-    #[serde(default)]
-    pub retention_ms: Option<u64>,
-    /// Whether an automatic sweep may discard dirty or locked worktrees.
-    #[serde(default)]
-    pub force_discard_worktrees: bool,
-    /// Window in milliseconds after which an archived sub-agent session is
-    /// deleted on its own; `None` or zero disables it. Absent in older payloads,
-    /// which then get the 7 day default.
-    #[serde(default = "default_sub_agent_retention_ms")]
-    pub sub_agent_retention_ms: Option<u64>,
-}
-
-/// Default archive retention: 7 days.
-pub const DEFAULT_ARCHIVE_RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
-
-/// Default archived sub-agent retention: 7 days.
-pub const DEFAULT_SUB_AGENT_RETENTION_MS: u64 = DEFAULT_ARCHIVE_RETENTION_MS;
-
-fn default_sub_agent_retention_ms() -> Option<u64> {
-    Some(DEFAULT_SUB_AGENT_RETENTION_MS)
-}
-
 /// How long a request that transfers a source may wait for its answer.
 ///
 /// Cloning a repository or copying a folder lasts as long as the transfer does,
@@ -169,48 +152,6 @@ pub const DEFAULT_MAX_IN_FLIGHT_REQUESTS: usize = 8;
 /// [`DEFAULT_MAX_IN_FLIGHT_REQUESTS`]; see
 /// [`ClientRequest::is_control_or_interrupt`].
 pub const DEFAULT_MAX_IN_FLIGHT_CONTROL_REQUESTS: usize = 4;
-
-impl Default for ArchiveRetentionPolicy {
-    fn default() -> Self {
-        Self {
-            retention_ms: Some(DEFAULT_ARCHIVE_RETENTION_MS),
-            force_discard_worktrees: false,
-            sub_agent_retention_ms: Some(DEFAULT_SUB_AGENT_RETENTION_MS),
-        }
-    }
-}
-
-impl ArchiveRetentionPolicy {
-    /// Policy used when general retention is turned off. The sub-agent window
-    /// keeps its default.
-    pub const fn disabled() -> Self {
-        Self {
-            retention_ms: None,
-            force_discard_worktrees: false,
-            sub_agent_retention_ms: Some(DEFAULT_SUB_AGENT_RETENTION_MS),
-        }
-    }
-
-    /// Sub-agent retention window, or `None` when it is disabled.
-    pub fn sub_agent_retention(&self) -> Option<std::time::Duration> {
-        self.sub_agent_retention_ms
-            .filter(|ms| *ms > 0)
-            .map(std::time::Duration::from_millis)
-    }
-
-    /// Whether the policy keeps archived sessions alive for a retention window.
-    pub fn is_enabled(&self) -> bool {
-        self.retention_ms
-            .is_some_and(|retention_ms| retention_ms > 0)
-    }
-
-    /// Retention window, or `None` when retention is disabled.
-    pub fn retention(&self) -> Option<std::time::Duration> {
-        self.retention_ms
-            .filter(|retention_ms| *retention_ms > 0)
-            .map(std::time::Duration::from_millis)
-    }
-}
 
 #[cfg(test)]
 mod archive_retention_policy_tests {
@@ -700,6 +641,18 @@ impl ClientRequest {
             }
             Self::Access(AccessRequest::GetGitHubSignInStatus { .. })
             | Self::Access(AccessRequest::SignOutGitHub) => None,
+            Self::Fleet(FleetRequest::GetFleetState { .. })
+            | Self::Fleet(FleetRequest::SyncFleetState { .. })
+            | Self::Fleet(FleetRequest::ListDevices) => Some(Capability::ReadFleet),
+            Self::Fleet(FleetRequest::CreateWorkerEnrollment { .. })
+            | Self::Fleet(FleetRequest::RetireWorker { .. })
+            | Self::Fleet(FleetRequest::UpdateFleetDefaults { .. })
+            | Self::Fleet(FleetRequest::SetWorkerOverrides { .. })
+            | Self::Fleet(FleetRequest::CreateDeviceEnrollment { .. })
+            | Self::Fleet(FleetRequest::RevokeDevice { .. })
+            | Self::Fleet(FleetRequest::RotateFleetKeys) => Some(Capability::ManageFleet),
+            Self::Fleet(FleetRequest::JoinFleet { .. })
+            | Self::Fleet(FleetRequest::RedeemDeviceEnrollment { .. }) => None,
         }
     }
 
@@ -715,6 +668,7 @@ impl ClientRequest {
         use SessionRole::{Observer, Owner, Participant};
         match self {
             Self::Control(_)
+            | Self::Fleet(_)
             | Self::Provider(_)
             | Self::Workspace(_)
             | Self::Repository(RepositoryRequest::SearchGitHubRepositories {
@@ -1077,6 +1031,10 @@ impl ClientRequest {
                 | Self::Access(AccessRequest::ApproveSessionAccessRequest { .. })
                 | Self::Access(AccessRequest::DenySessionAccessRequest { .. })
                 | Self::Access(AccessRequest::WithdrawSessionAccessRequest { .. })
+                | Self::Fleet(FleetRequest::RetireWorker { .. })
+                | Self::Fleet(FleetRequest::UpdateFleetDefaults { .. })
+                | Self::Fleet(FleetRequest::SetWorkerOverrides { .. })
+                | Self::Fleet(FleetRequest::RevokeDevice { .. })
         )
     }
 
@@ -1118,6 +1076,8 @@ impl ClientRequest {
         matches!(
             self,
             Self::Control(_)
+                | Self::Fleet(FleetRequest::GetFleetState { .. })
+                | Self::Fleet(FleetRequest::SyncFleetState { .. })
                 | Self::Run(RunRequest::InterruptAgentRun { .. })
                 | Self::Run(RunRequest::ApproveAgentAction { .. })
                 | Self::Run(RunRequest::RejectAgentAction { .. })
@@ -1146,6 +1106,7 @@ impl ClientRequest {
             Self::Project(request) => ("project", request),
             Self::Access(request) => ("access", request),
             Self::Collaboration(request) => ("collaboration", request),
+            Self::Fleet(request) => ("fleet", request),
         };
         format!("{group}/{}", variant_name(request))
     }
@@ -1793,7 +1754,7 @@ mod run_message_protocol_tests {
 
     #[test]
     fn project_snapshot_request_uses_project_capability_and_round_trips() {
-        assert_eq!(CURRENT_PROTOCOL_VERSION, ProtocolVersion::new(12, 4));
+        assert_eq!(CURRENT_PROTOCOL_VERSION, ProtocolVersion::new(13, 0));
         let project_id = ProjectId::new();
         let request = ClientRequest::Project(ProjectRequest::GetProjectSnapshot { project_id });
         assert_eq!(request.required_capability(), Some(Capability::ReadProject));

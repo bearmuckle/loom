@@ -27,6 +27,9 @@ impl InProcessConnection {
                     | AccessRequest::StartGitHubSignIn
                     | AccessRequest::GetGitHubSignInStatus { .. }
                     | AccessRequest::SignOutGitHub
+            ) | ClientRequest::Fleet(
+                loom_protocol::FleetRequest::JoinFleet { .. }
+                    | loom_protocol::FleetRequest::RedeemDeviceEnrollment { .. }
             )
         )
     }

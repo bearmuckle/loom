@@ -20,11 +20,11 @@ mod connection;
 mod credential_store;
 #[cfg(target_os = "linux")]
 mod desktop_integration;
+#[cfg(any(target_family = "wasm", test))]
+mod fleet_profile;
 mod identity_store;
 #[cfg(all(not(target_family = "wasm"), test))]
 mod local_backend;
-#[cfg(any(target_family = "wasm", test))]
-mod peer_tokens;
 mod preferences;
 #[cfg(any(target_family = "wasm", test))]
 mod request_gate;
@@ -181,6 +181,7 @@ fn main() {
                             .downcast::<LoomView>()
                             .expect("Loom window root should contain LoomView");
                         view.update(cx, |view, cx| {
+                            view.refresh_fleet_state(cx);
                             view.reconnect_configured_worker_nodes(cx);
                             view.watch_for_client_updates(cx);
                             view.watch_transcript_cache(cx);
@@ -231,7 +232,8 @@ fn start_browser_client(cx: &mut App) {
         }
     };
     let focus_handle = cx.focus_handle();
-    let auto_connect = options.is_configured() && !options.demo();
+    let pairing = options.pairing().cloned();
+    let auto_connect = pairing.is_none() && options.is_configured() && !options.demo();
     let view = LoomView::new_browser_disconnected(&options, startup_error, focus_handle);
     let opening = cx.open_window(Default::default(), |window, cx| {
         let view = cx.new(|_| view);
@@ -255,7 +257,9 @@ fn start_browser_client(cx: &mut App) {
                         view.composer_focus_handle.focus(window, cx);
                         let theme = view.theme_choice;
                         view.select_theme(theme, window, cx);
-                        if auto_connect {
+                        if let Some(pairing) = pairing.clone() {
+                            view.redeem_browser_fleet_pairing(pairing, cx);
+                        } else if auto_connect {
                             view.connect_worker_node(cx);
                         }
                     });

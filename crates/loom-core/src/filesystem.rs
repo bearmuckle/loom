@@ -6,11 +6,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct WorkspaceConfig {
     /// Monotonically increasing per-workspace version used to ignore stale
-    /// config updates arriving after newer node-membership changes.
+    /// config updates arriving after newer changes.
     #[serde(default)]
     pub revision: u64,
-    #[serde(default)]
-    pub worker_nodes: Vec<WorkerNodeConfig>,
     /// CPU usage above which session-card node indicators begin pulsing.
     #[serde(default = "default_cpu_pulse_threshold_percent")]
     pub cpu_pulse_threshold_percent: u8,
@@ -78,7 +76,6 @@ impl Default for WorkspaceConfig {
     fn default() -> Self {
         Self {
             revision: 0,
-            worker_nodes: Vec::new(),
             cpu_pulse_threshold_percent: default_cpu_pulse_threshold_percent(),
             project_agent_concurrency: default_project_agent_concurrency(),
             auto_archive_completed_agents: default_auto_archive_completed_agents(),
@@ -89,10 +86,73 @@ impl Default for WorkspaceConfig {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct WorkerNodeConfig {
-    /// WebSocket endpoint only. Access tokens are never part of distributed workspace config.
-    pub url: String,
+/// Active backend archive-retention policy, exposed to clients and replicated
+/// as part of [`crate::FleetDefaults`].
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ArchiveRetentionPolicy {
+    /// Retention window in milliseconds; `None` or zero means retention is disabled.
+    #[serde(default)]
+    pub retention_ms: Option<u64>,
+    /// Whether an automatic sweep may discard dirty or locked worktrees.
+    #[serde(default)]
+    pub force_discard_worktrees: bool,
+    /// Window in milliseconds after which an archived sub-agent session is
+    /// deleted on its own; `None` or zero disables it. Absent in older payloads,
+    /// which then get the 7 day default.
+    #[serde(default = "default_sub_agent_retention_ms")]
+    pub sub_agent_retention_ms: Option<u64>,
+}
+
+/// Default archive retention: 7 days.
+pub const DEFAULT_ARCHIVE_RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+
+/// Default archived sub-agent retention: 7 days.
+pub const DEFAULT_SUB_AGENT_RETENTION_MS: u64 = DEFAULT_ARCHIVE_RETENTION_MS;
+
+fn default_sub_agent_retention_ms() -> Option<u64> {
+    Some(DEFAULT_SUB_AGENT_RETENTION_MS)
+}
+
+impl Default for ArchiveRetentionPolicy {
+    fn default() -> Self {
+        Self {
+            retention_ms: Some(DEFAULT_ARCHIVE_RETENTION_MS),
+            force_discard_worktrees: false,
+            sub_agent_retention_ms: Some(DEFAULT_SUB_AGENT_RETENTION_MS),
+        }
+    }
+}
+
+impl ArchiveRetentionPolicy {
+    /// Policy used when general retention is turned off. The sub-agent window
+    /// keeps its default.
+    pub const fn disabled() -> Self {
+        Self {
+            retention_ms: None,
+            force_discard_worktrees: false,
+            sub_agent_retention_ms: Some(DEFAULT_SUB_AGENT_RETENTION_MS),
+        }
+    }
+
+    /// Sub-agent retention window, or `None` when it is disabled.
+    pub fn sub_agent_retention(&self) -> Option<std::time::Duration> {
+        self.sub_agent_retention_ms
+            .filter(|ms| *ms > 0)
+            .map(std::time::Duration::from_millis)
+    }
+
+    /// Whether the policy keeps archived sessions alive for a retention window.
+    pub fn is_enabled(&self) -> bool {
+        self.retention_ms
+            .is_some_and(|retention_ms| retention_ms > 0)
+    }
+
+    /// Retention window, or `None` when retention is disabled.
+    pub fn retention(&self) -> Option<std::time::Duration> {
+        self.retention_ms
+            .filter(|retention_ms| *retention_ms > 0)
+            .map(std::time::Duration::from_millis)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

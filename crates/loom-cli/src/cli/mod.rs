@@ -573,64 +573,96 @@ pub fn main(arguments: Vec<String>) -> i32 {
     if args::is_local(&invocation.verb) {
         return run_offline(&invocation);
     }
-    // The environment is consulted exactly once, here, and the result is stored
-    // on the invocation so the URL a cursor file is scoped to is the one the
-    // connection uses. Parsing itself stays a pure function of its arguments.
-    let url = args::resolve_connect(
-        invocation.globals.connect.take(),
-        std::env::var("LOOM_URL").ok(),
-    );
-    if args::requires_secure_connection(&invocation.verb)
-        && !loom_local::remote_url_is_secure_for_secrets(&url)
-    {
-        return report_usage_stdio(
-            args::INSECURE_COPILOT_LOGIN_MESSAGE,
-            invocation.globals.json,
-            args::verb_name(&invocation.verb),
-        );
-    }
-    let state_directory = loom_core::state_dir();
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let token_file = match args::resolve_token_file(
-        invocation.globals.token_file.clone(),
-        std::env::var_os("LOOM_TOKEN_FILE").map(std::path::PathBuf::from),
-        home.as_deref(),
-        &state_directory,
-        &url,
-    ) {
-        Ok(token_file) => token_file,
-        Err(message) => {
-            return report_usage_stdio(&message, json, args::named_verb(&arguments));
-        }
+    // If neither URL nor token file was explicitly specified, fall back to the
+    // shared native fleet profile (`<config_dir>/fleet.json`) written by
+    // `loom-cli pair` or the desktop client.
+    let explicit_connect =
+        invocation.globals.connect.is_some() || std::env::var("LOOM_URL").is_ok();
+    let explicit_token =
+        invocation.globals.token_file.is_some() || std::env::var_os("LOOM_TOKEN_FILE").is_some();
+    let paired_fleet = if !explicit_connect && !explicit_token {
+        loom_local::fleet_store::load_fleet_profile(
+            &loom_local::fleet_store::default_fleet_profile_path(),
+        )
+        .ok()
+        .flatten()
+    } else {
+        None
     };
-    invocation.globals.connect = Some(url.clone());
-    invocation.globals.token_file = Some(token_file.path.clone());
+
+    let (url, token) = if let Some(profile) = paired_fleet {
+        let local_host = std::env::var("HOSTNAME").ok();
+        let candidates = profile.candidate_urls(local_host.as_deref());
+        let Some(first_url) = candidates.into_iter().next() else {
+            return report_usage_stdio(
+                "the saved fleet profile lists no reachable worker URLs; pass --connect or pair again",
+                invocation.globals.json,
+                args::verb_name(&invocation.verb),
+            );
+        };
+        invocation.globals.connect = Some(first_url.clone());
+        (first_url, profile.device_token)
+    } else {
+        let url = args::resolve_connect(
+            invocation.globals.connect.take(),
+            std::env::var("LOOM_URL").ok(),
+        );
+        if args::requires_secure_connection(&invocation.verb)
+            && !loom_local::remote_url_is_secure_for_secrets(&url)
+        {
+            return report_usage_stdio(
+                args::INSECURE_COPILOT_LOGIN_MESSAGE,
+                invocation.globals.json,
+                args::verb_name(&invocation.verb),
+            );
+        }
+        let state_directory = loom_core::state_dir();
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let token_file = match args::resolve_token_file(
+            invocation.globals.token_file.clone(),
+            std::env::var_os("LOOM_TOKEN_FILE").map(std::path::PathBuf::from),
+            home.as_deref(),
+            &state_directory,
+            &url,
+        ) {
+            Ok(token_file) => token_file,
+            Err(message) => {
+                return report_usage_stdio(&message, json, args::named_verb(&arguments));
+            }
+        };
+        invocation.globals.connect = Some(url.clone());
+        invocation.globals.token_file = Some(token_file.path.clone());
+        let settings = &invocation.globals;
+        let token = match std::fs::read_to_string(&token_file.path) {
+            Ok(token) => token.trim().to_owned(),
+            Err(error) => {
+                let message = match &token_file.derived_for {
+                    Some(worker) => format!(
+                        "could not read the token file '{}' (default for {worker}): {error}",
+                        token_file.path.display()
+                    ),
+                    None => format!(
+                        "could not read the token file '{}': {error}",
+                        token_file.path.display()
+                    ),
+                };
+                return report_usage_stdio(
+                    &message,
+                    settings.json,
+                    args::verb_name(&invocation.verb),
+                );
+            }
+        };
+        if token.is_empty() {
+            return report_usage_stdio(
+                "the token file is empty",
+                settings.json,
+                args::verb_name(&invocation.verb),
+            );
+        }
+        (url, token)
+    };
     let settings = &invocation.globals;
-    let token = match std::fs::read_to_string(&token_file.path) {
-        Ok(token) => token.trim().to_owned(),
-        Err(error) => {
-            // The message names the path that was tried, and, when the caller
-            // named no file, the URL the default was derived from.
-            let message = match &token_file.derived_for {
-                Some(worker) => format!(
-                    "could not read the token file '{}' (default for {worker}): {error}",
-                    token_file.path.display()
-                ),
-                None => format!(
-                    "could not read the token file '{}': {error}",
-                    token_file.path.display()
-                ),
-            };
-            return report_usage_stdio(&message, settings.json, args::verb_name(&invocation.verb));
-        }
-    };
-    if token.is_empty() {
-        return report_usage_stdio(
-            "the token file is empty",
-            settings.json,
-            args::verb_name(&invocation.verb),
-        );
-    }
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

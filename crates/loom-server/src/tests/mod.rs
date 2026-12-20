@@ -26,8 +26,8 @@ use loom_protocol::{
     FilesystemResponse, ProjectRequest, ProjectResponse, ProviderRequest, ProviderResponse,
     RepositoryRequest, RepositoryResponse, RequestEnvelope, RunRequest, RunResponse, ServerEvent,
     ServerResponse, SessionRequest, SessionResponse, TaskRequest, TaskResponse, TerminalRequest,
-    TerminalResponse, UsageRequest, UsageResponse, WorkerNodeConfig, WorkspaceConfig,
-    WorkspaceRequest, WorkspaceResponse,
+    TerminalResponse, UsageRequest, UsageResponse, WorkspaceConfig, WorkspaceRequest,
+    WorkspaceResponse,
 };
 use loom_providers::CredentialStore;
 use loom_sessionfs::{WorkspaceControl, WorkspaceEdit};
@@ -43,6 +43,7 @@ mod collaboration;
 mod event_pages;
 mod feed;
 mod filesystem;
+mod fleet;
 mod goal;
 mod idempotency;
 mod identity;

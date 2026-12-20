@@ -9,7 +9,7 @@ use loom_model::{AgentRunState, MessageRole, ModelMessage};
 use loom_tools::ToolExecutor;
 
 #[test]
-fn workspace_config_is_persisted_and_excludes_access_tokens() {
+fn workspace_config_is_persisted_and_rejects_stale_or_invalid_values() {
     let path =
         std::env::temp_dir().join(format!("loom-sessionfs-config-{}.db", WorkspaceId::new()));
     let workspace_id;
@@ -21,9 +21,6 @@ fn workspace_config_is_persisted_and_excludes_access_tokens() {
         run_admission_timeout_secs: 900,
         auto_title_projects: true,
         jev: loom_protocol::JevSettings::default(),
-        worker_nodes: vec![WorkerNodeConfig {
-            url: "wss://worker.example/ws".to_owned(),
-        }],
     };
     {
         let backend = InProcessBackend::new_persistent(&path).unwrap();
@@ -77,9 +74,6 @@ fn workspace_config_is_persisted_and_excludes_access_tokens() {
                     run_admission_timeout_secs: 1800,
                     auto_title_projects: true,
                     jev: loom_protocol::JevSettings::default(),
-                    worker_nodes: vec![WorkerNodeConfig {
-                        url: "wss://stale.example/ws".to_owned(),
-                    }],
                 },
             },
         )));
@@ -96,29 +90,6 @@ fn workspace_config_is_persisted_and_excludes_access_tokens() {
             response.result,
             Ok(ServerResponse::Workspace(WorkspaceResponse::WorkspaceConfig(saved))) if saved == config
         ));
-        for url in [
-            "wss://worker.example/ws?%61ccess_token=secret",
-            "wss://user:secret@worker.example/ws",
-        ] {
-            let response = connection.request(RequestEnvelope::new(ClientRequest::Workspace(
-                WorkspaceRequest::SetWorkspaceConfigForWorkspace {
-                    workspace_id,
-                    config: WorkspaceConfig {
-                        revision: 2,
-                        cpu_pulse_threshold_percent: 5,
-                        project_agent_concurrency: 4,
-                        auto_archive_completed_agents: false,
-                        run_admission_timeout_secs: 1800,
-                        auto_title_projects: true,
-                        jev: loom_protocol::JevSettings::default(),
-                        worker_nodes: vec![WorkerNodeConfig {
-                            url: url.to_owned(),
-                        }],
-                    },
-                },
-            )));
-            assert!(response.result.is_err());
-        }
         let invalid_concurrency = connection.request(RequestEnvelope::new(
             ClientRequest::Workspace(WorkspaceRequest::SetWorkspaceConfigForWorkspace {
                 workspace_id,
