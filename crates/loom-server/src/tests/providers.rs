@@ -71,6 +71,7 @@ fn an_operator_adds_keys_and_removes_an_openai_compatible_provider() {
 
     // The configuration and its key survive a restart of the worker.
     drop(connection);
+    backend.shutdown().unwrap();
     drop(backend);
     let reopened = InProcessBackend::new_persistent(&path).unwrap();
     let connection = reopened.connect();
@@ -1317,6 +1318,7 @@ fn reported_usage_limits_survive_a_worker_restart() {
     // A model no provider serves is logged and ignored.
     backend.record_usage_limits(&ModelId::new("nowhere/unknown"), &limits);
     backend.persist_state().unwrap();
+    backend.shutdown().unwrap();
     drop(backend);
 
     let reopened = InProcessBackend::new_persistent(&path).unwrap();

@@ -1069,9 +1069,11 @@ impl LoomView {
             browser_client: true,
             default_backend_node_id: String::new(),
             node_backends: BTreeMap::new(),
-            node_names: demo_mode
-                .then(|| BTreeMap::from([(String::new(), "loom-demo".to_owned())]))
-                .unwrap_or_default(),
+            node_names: if demo_mode {
+                BTreeMap::from([(String::new(), "loom-demo".to_owned())])
+            } else {
+                BTreeMap::new()
+            },
             session_node_ids: BTreeMap::new(),
             workspace_id,
             workspaces: Vec::new(),

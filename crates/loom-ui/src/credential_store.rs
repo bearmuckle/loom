@@ -38,6 +38,7 @@ pub(crate) fn replayable(
 ///
 /// An `ssh://` worker is always reached with the token its host issued, whatever
 /// token was passed, so it is an operator connection and never an unsigned one.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn connects_unsigned(url: &str, token: &str) -> bool {
     token.trim().is_empty() && !url.starts_with("ssh://")
 }

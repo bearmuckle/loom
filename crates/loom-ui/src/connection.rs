@@ -788,7 +788,7 @@ async fn request_with_timeout(
     // Cancel the pending timer so its callback — and the closure that backs it
     // — is released. The timeout fires only for slow requests, so previously
     // every answered request leaked one JS function object.
-    let _ = window.clear_timeout_with_handle(timeout_handle);
+    window.clear_timeout_with_handle(timeout_handle);
     result.ok_or_else(|| {
         LoomError::new(
             ErrorCode::DeadlineExceeded,

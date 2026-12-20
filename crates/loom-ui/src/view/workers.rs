@@ -128,6 +128,7 @@ impl LoomView {
     /// Gives the row that is connecting the address it turned out to have,
     /// which differs from what was typed after a deployment over SSH. A row
     /// that already has that address is the same worker, so the new one goes.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn rename_pending_worker_node(&mut self, id: u64, url: &str) {
         let known = self
             .worker_nodes

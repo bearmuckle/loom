@@ -20,11 +20,11 @@ impl Timestamp {
         #[cfg(target_family = "wasm")]
         {
             let millis = js_sys::Date::now();
-            return Self(if millis.is_finite() && millis > 0. {
+            Self(if millis.is_finite() && millis > 0. {
                 millis as u64
             } else {
                 0
-            });
+            })
         }
         #[cfg(not(target_family = "wasm"))]
         {
