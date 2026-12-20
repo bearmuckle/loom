@@ -876,6 +876,8 @@ pub(crate) struct LoomView {
     /// The confirmation an archived project deletion goes through. A whole tree
     /// is never removed without it.
     pub(crate) project_delete_dialog: Option<ProjectDeleteDialogState>,
+    /// The QR code that connects a phone to a worker, while it is shown.
+    pub(crate) phone_pairing: Option<pairing::PhonePairing>,
     source_dialog: Option<SessionSourceDialog>,
     pub(crate) demo_workspace: bool,
     pub(crate) login_enabled: bool,
@@ -2311,6 +2313,7 @@ impl LoomView {
             client_update: None,
             rename_dialog: None,
             project_delete_dialog: None,
+            phone_pairing: None,
             source_dialog: None,
             demo_workspace: false,
             login_enabled: false,
@@ -2458,6 +2461,7 @@ mod migration;
 mod notifications;
 mod offline;
 pub(crate) mod opening;
+mod pairing;
 mod project;
 mod providers;
 mod render;

@@ -1173,6 +1173,9 @@ impl Render for LoomView {
             // archived-sessions surface it is usually opened from.
             .when(self.project_delete_dialog.is_some(), |element| {
                 element.child(self.render_project_delete_dialog(cx))
+            })
+            .when(self.phone_pairing.is_some(), |element| {
+                element.child(self.render_phone_pairing_dialog(cx))
             });
         content.into_any()
     }

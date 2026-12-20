@@ -970,6 +970,21 @@ impl LoomView {
                             })),
                     )
                 })
+                .when(
+                    self.node_backends.contains_key(&node.status.node_id)
+                        && (!node.is_local || node.remote_startup),
+                    |element| {
+                        element.child(
+                            Button::new(format!("worker-node-phone-{id}"))
+                                .label("Phone")
+                                .accessibility_label(format!("Connect a phone to {display_name}"))
+                                .small()
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.open_phone_pairing(id, cx)
+                                })),
+                        )
+                    },
+                )
                 // The worker a browser page started with can be removed too:
                 // otherwise a page whose worker is gone has no way to forget it.
                 .when(

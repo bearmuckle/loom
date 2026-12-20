@@ -83,6 +83,7 @@ gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-pre"
 open = "5.4.4"
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
 uuid = { version = "1.26.1", features = ["serde", "v4", "v7"] }
+qrcodegen = "1.8"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
 futures-util = "0.3.34"
 sha2 = "0.11.0"

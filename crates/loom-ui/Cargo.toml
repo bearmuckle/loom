@@ -80,6 +80,7 @@ futures-channel.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+qrcodegen.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
