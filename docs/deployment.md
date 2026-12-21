@@ -489,27 +489,34 @@ the earlier messages, because Loom's journal is the record.
 
 ### Antigravity
 
-An `agy` executable on the worker's `PATH` registers the `antigravity`
-provider. `LOOM_ANTIGRAVITY_BINARY` names another binary, and an empty value
-turns the provider off. It works like Claude Code: `agy`
-is an agent that runs its own loop and tools in the session's working directory,
-its text becomes the reply and what it does streams as reasoning, and a tool it
-wants approved ends the turn with a `claude_code_permission` call judged by
-Loom's approval policy. Loom drives `agy acp` over the Agent Client Protocol and
-keeps one process per session between turns, so an approval is answered on the
-running process; after a worker restart the next turn loads the `agy`
-conversation the approval recorded.
+An `agy` (or `antigravity-acp`) executable on the worker's `PATH` registers the
+`antigravity` provider. `LOOM_ANTIGRAVITY_BINARY` names another binary,
+`LOOM_ANTIGRAVITY_ACP_COMMAND` sets an explicit ACP command line, and an empty
+`LOOM_ANTIGRAVITY_BINARY` turns the provider off. It works like Claude Code:
+`agy` is an agent that runs its own loop and tools in the session's working
+directory (with attached directories passed via `--add-dir`), its text becomes
+the reply and its tool calls, plans, and context usage stream into the session.
+Permission requests are evaluated against Loom's approval policy: allowed and
+denied requests are answered in place on the running ACP process (with
+destructive operations still gated), while requests that need confirmation
+pause the turn via `claude_code_permission`. Loom drives `agy acp` over the
+Agent Client Protocol and keeps one process per session between turns (switching
+models in place via `session/set_model`), so an approval is answered on the
+running process; after a worker restart the next turn resumes the recorded
+`agy` conversation.
 
 `antigravity:default` leaves the model to `agy`. Model discovery
-(`loom-cli providers discover --provider antigravity`) asks `agy` for the models
-the signed-in account offers and lists them as `antigravity:<model>`.
+(`loom-cli providers discover --provider antigravity`) queries `agy models`
+(falling back to ACP) and lists models as `antigravity:<model>`. Account quota
+is read from `agy usage` and reported alongside provider usage limits.
 
 `agy` uses the Google account it is signed in to as the account that runs the
 worker, so usage counts against that plan. Sign in once in a terminal on the
-worker with `agy acp --login`; until then a turn fails and says so. A used-up
-plan fails the turn as a rate limit with `agy`'s message. Whether Google's
-terms allow running a plan through a program like this is the operator's to
-check.
+worker with `agy acp --login` (override the ACP auth method with
+`LOOM_ANTIGRAVITY_AUTH_METHOD` if needed); until then provider health checks
+and turns report that sign-in is required. A used-up plan fails the turn as a
+rate limit with `agy`'s message. Whether Google's terms allow running a plan
+through a program like this is the operator's to check.
 
 The Jev decision model is a separate entry, `decider`, offered beside the chat
 providers. It is registered keyless, so provider listings show it for setup and
