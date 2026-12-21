@@ -26,6 +26,7 @@ use std::{
 
 use loom_core::{
     ANTIGRAVITY_AUTH_GEMINI_API_KEY, ANTIGRAVITY_AUTH_OAUTH_PERSONAL, AcpModelCatalogEntry,
+    ActionKind, ApprovalPolicy, PolicyDecision,
 };
 use loom_harness::acp::{
     AcpClient, AcpCommandSpec, AcpEvent, AcpInitializeResult, AcpNext, AcpOptions,
@@ -71,6 +72,9 @@ pub struct AntigravityProvider {
     build_cache: Option<PathBuf>,
     /// Extra host directories attached to the session, passed via `--add-dir`.
     additional_dirs: Vec<PathBuf>,
+    /// Approval policy pinned to the run, so allowed or denied ACP permission
+    /// prompts can be answered in place without terminating the turn.
+    approval_policy: Option<ApprovalPolicy>,
     /// `agy`'s own id for the conversation, so later turns continue it.
     acp_session: Option<String>,
     /// How many messages of the request `agy` has already seen, counting the
@@ -94,6 +98,7 @@ impl AntigravityProvider {
             cwd: None,
             build_cache: None,
             additional_dirs: Vec::new(),
+            approval_policy: None,
             acp_session: None,
             delivered: 0,
         }
@@ -388,6 +393,127 @@ impl AntigravityProvider {
         kept.anchor = super::claude_code::live::Anchor::of(&request.messages, self.delivered);
         live::put(key, kept);
     }
+
+    /// Evaluates an ACP permission request against prior transcript approvals
+    /// and the run's pinned [`ApprovalPolicy`], returning an immediate in-place
+    /// response plus reasoning note when the turn does not need to park for
+    /// user confirmation.
+    fn decide_permission_in_place(
+        &self,
+        asked: &AcpPermissionRequest,
+        approved: &[(String, serde_json::Value)],
+    ) -> Option<(AcpPermissionOutcome, String)> {
+        let tool = tool_name(asked);
+        if approved
+            .iter()
+            .any(|(name, input)| *name == tool && *input == asked.raw_input)
+        {
+            let outcome =
+                asked
+                    .allow_option_id()
+                    .map_or(AcpPermissionOutcome::Cancelled, |option_id| {
+                        AcpPermissionOutcome::Selected {
+                            option_id: option_id.to_owned(),
+                        }
+                    });
+            return Some((outcome, format!("  ✓ {tool} approved\n")));
+        }
+        let policy = self.approval_policy.as_ref()?;
+        match evaluate_acp_permission(policy, asked) {
+            PolicyDecision::Allow => {
+                // Only answer in place when `agy` offers a single-action allow
+                // option (`allow_once`/`allow`), never `allow_always`, so
+                // future policy changes remain enforceable.
+                let option_id = asked.allow_option_id()?;
+                Some((
+                    AcpPermissionOutcome::Selected {
+                        option_id: option_id.to_owned(),
+                    },
+                    format!("  ✓ {tool} auto-approved by policy\n"),
+                ))
+            }
+            PolicyDecision::Deny => {
+                let outcome =
+                    asked
+                        .reject_option_id()
+                        .map_or(AcpPermissionOutcome::Cancelled, |option_id| {
+                            AcpPermissionOutcome::Selected {
+                                option_id: option_id.to_owned(),
+                            }
+                        });
+                Some((outcome, format!("  ✗ {tool} denied by policy\n")))
+            }
+            PolicyDecision::RequireApproval => None,
+        }
+    }
+}
+
+/// Evaluates an ACP permission request against Loom's [`ApprovalPolicy`].
+///
+/// Mirrors `loom_tools::claude_code_action_kind`, and additionally routes
+/// `"delete"` and clearly destructive shell commands through
+/// `ActionKind::Destructive` whenever the operator gated destructive actions.
+pub(crate) fn evaluate_acp_permission(
+    policy: &ApprovalPolicy,
+    asked: &AcpPermissionRequest,
+) -> PolicyDecision {
+    let tool = tool_name(asked);
+    let destructive_gated = policy.destructive != PolicyDecision::Allow;
+    let action = match tool.as_str() {
+        "read" | "search" | "think" => ActionKind::Read,
+        "edit" | "move" => ActionKind::Write,
+        "delete" => {
+            if destructive_gated {
+                ActionKind::Destructive
+            } else {
+                ActionKind::Write
+            }
+        }
+        "fetch" => ActionKind::Network,
+        _ => {
+            if destructive_gated && command_looks_destructive(&asked.raw_input) {
+                ActionKind::Destructive
+            } else {
+                ActionKind::Command
+            }
+        }
+    };
+    policy.decision(action)
+}
+
+/// Conservative detector for hard-to-reverse shell commands inside an ACP
+/// `execute` permission payload when the operator enabled the destructive gate.
+fn command_looks_destructive(raw_input: &serde_json::Value) -> bool {
+    let Some(command) = raw_input
+        .get("command")
+        .or_else(|| raw_input.get("CommandLine"))
+        .and_then(serde_json::Value::as_str)
+    else {
+        return false;
+    };
+    let lower = command.to_ascii_lowercase();
+    let normalized = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+    let needles = [
+        "rm -",
+        "rm ",
+        "rmdir ",
+        "git push",
+        "git reset --hard",
+        "git clean -f",
+        "git branch -d",
+        "git checkout --",
+        "drop table",
+        "drop database",
+        "truncate ",
+        "mkfs",
+        "dd if=",
+    ];
+    needles.iter().any(|needle| {
+        normalized.starts_with(needle)
+            || normalized.contains(&format!("&& {needle}"))
+            || normalized.contains(&format!("; {needle}"))
+            || normalized.contains(&format!("| {needle}"))
+    })
 }
 
 /// The `agy` model id in a Loom model id, or `None` for the default.
@@ -917,6 +1043,10 @@ impl ModelProvider for AntigravityProvider {
         self.additional_dirs = dirs.to_vec();
     }
 
+    fn bind_approval_policy(&mut self, policy: &ApprovalPolicy) {
+        self.approval_policy = Some(policy.clone());
+    }
+
     fn stream(
         &mut self,
         request: &ModelRequest,
@@ -969,26 +1099,14 @@ impl ModelProvider for AntigravityProvider {
                             AcpEvent::PermissionRequest(asked) => Some(asked),
                             _ => None,
                         }) {
-                            let tool = tool_name(&asked);
-                            if approved
-                                .iter()
-                                .any(|(name, input)| *name == tool && *input == asked.raw_input)
+                            if let Some((outcome, note)) =
+                                self.decide_permission_in_place(&asked, &approved)
                             {
-                                let outcome = asked.allow_option_id().map_or(
-                                    AcpPermissionOutcome::Cancelled,
-                                    |option_id| AcpPermissionOutcome::Selected {
-                                        option_id: option_id.to_owned(),
-                                    },
-                                );
                                 kept.client
                                     .respond_permission(&asked.request_id, &outcome)?;
-                                emit(
-                                    sink,
-                                    ModelStreamEvent::ReasoningDelta {
-                                        text: format!("  ✓ {tool} approved\n"),
-                                    },
-                                )?;
+                                emit(sink, ModelStreamEvent::ReasoningDelta { text: note })?;
                             } else {
+                                let tool = tool_name(&asked);
                                 log::info!(
                                     "[antigravity] agy asked to run {tool} between turns; asking \
                                      for approval before sending the new messages"
@@ -1224,22 +1342,15 @@ impl ModelProvider for AntigravityProvider {
                     }
                 }
                 AcpEvent::PermissionRequest(asked) => {
-                    let tool = tool_name(&asked);
-                    if approved
-                        .iter()
-                        .any(|(name, input)| *name == tool && *input == asked.raw_input)
+                    if let Some((outcome, note)) =
+                        self.decide_permission_in_place(&asked, &approved)
                     {
-                        let outcome = asked.allow_option_id().map_or(
-                            AcpPermissionOutcome::Cancelled,
-                            |option_id| AcpPermissionOutcome::Selected {
-                                option_id: option_id.to_owned(),
-                            },
-                        );
                         kept.client
                             .respond_permission(&asked.request_id, &outcome)?;
-                        emit(sink, reasoning(format!("  ✓ {tool} approved\n")))?;
+                        emit(sink, reasoning(note))?;
                         continue;
                     }
+                    let tool = tool_name(&asked);
                     emit(sink, reasoning(format!("  ? {tool} waits for approval\n")))?;
                     self.ask_for_approval(request, sink, &asked, &session_id)?;
                     kept.queued = queued;

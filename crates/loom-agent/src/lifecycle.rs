@@ -14,10 +14,15 @@ pub(crate) fn carries_claude_code_permissions(provider: &dyn ModelProvider) -> b
 /// A provider built for a run, a model switch or a fresh credential is new and
 /// has been told neither, while a harness that runs its own tools in the
 /// checkout needs both.
-pub(crate) fn bind_provider(provider: &mut dyn ModelProvider, tools: &ToolExecutor) {
+pub(crate) fn bind_provider(
+    provider: &mut dyn ModelProvider,
+    tools: &ToolExecutor,
+    approval_policy: &ApprovalPolicy,
+) {
     provider.bind_workspace(tools.root());
     provider.bind_build_cache(tools.build_cache_root());
     provider.bind_additional_directories(&tools.attached_directories());
+    provider.bind_approval_policy(approval_policy);
 }
 
 impl AgentRuntime {
@@ -88,7 +93,7 @@ impl AgentRuntime {
         let mut tools = tools;
         tools.set_claude_code_permissions(carries_claude_code_permissions(provider.as_ref()));
         let mut provider = provider;
-        bind_provider(provider.as_mut(), &tools);
+        bind_provider(provider.as_mut(), &tools, &approval_policy);
         Self {
             session_id,
             task,

@@ -1102,3 +1102,153 @@ fn resolve_command_spec_handles_acp_command_override_and_antigravity_acp() {
     assert_eq!(acp_spec.args, ["--stdio"]);
     assert!(!acp_spec.supports_agy_profile_flags);
 }
+
+#[test]
+fn evaluate_acp_permission_respects_policy_and_destructive_gate() {
+    let make_asked = |kind: &str, cmd: Option<&str>| AcpPermissionRequest {
+        request_id: serde_json::json!("p1"),
+        session_id: Some("s-1".to_owned()),
+        tool_call_id: Some("t1".to_owned()),
+        title: kind.to_owned(),
+        kind: Some(kind.to_owned()),
+        raw_input: cmd
+            .map(|c| serde_json::json!({ "command": c }))
+            .unwrap_or(serde_json::Value::Null),
+        options: Vec::new(),
+    };
+
+    let auto = ApprovalPolicy::auto_approve();
+    assert_eq!(
+        evaluate_acp_permission(&auto, &make_asked("read", None)),
+        PolicyDecision::Allow
+    );
+    assert_eq!(
+        evaluate_acp_permission(&auto, &make_asked("edit", None)),
+        PolicyDecision::Allow
+    );
+    assert_eq!(
+        evaluate_acp_permission(&auto, &make_asked("execute", Some("cargo test"))),
+        PolicyDecision::Allow
+    );
+    assert_eq!(
+        evaluate_acp_permission(&auto, &make_asked("execute", Some("rm -rf tmp"))),
+        PolicyDecision::Allow
+    );
+
+    // Auto-approve non-destructive, but gate destructive actions.
+    let guarded = ApprovalPolicy {
+        destructive: PolicyDecision::RequireApproval,
+        ..ApprovalPolicy::auto_approve()
+    };
+    assert_eq!(
+        evaluate_acp_permission(&guarded, &make_asked("execute", Some("cargo test"))),
+        PolicyDecision::Allow
+    );
+    assert_eq!(
+        evaluate_acp_permission(&guarded, &make_asked("execute", Some("rm -rf tmp"))),
+        PolicyDecision::RequireApproval
+    );
+    assert_eq!(
+        evaluate_acp_permission(
+            &guarded,
+            &make_asked("execute", Some("git push origin main"))
+        ),
+        PolicyDecision::RequireApproval
+    );
+    assert_eq!(
+        evaluate_acp_permission(&guarded, &make_asked("delete", None)),
+        PolicyDecision::RequireApproval
+    );
+
+    let default_policy = ApprovalPolicy::default();
+    assert_eq!(
+        evaluate_acp_permission(&default_policy, &make_asked("read", None)),
+        PolicyDecision::Allow
+    );
+    assert_eq!(
+        evaluate_acp_permission(&default_policy, &make_asked("edit", None)),
+        PolicyDecision::RequireApproval
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn auto_approve_and_deny_policies_answer_acp_permissions_in_place() {
+    // Auto-approve answers `approve-me` (`rm x`) in place in a single turn
+    // without parking a synthetic CLAUDE_CODE_PERMISSION_TOOL call.
+    let dir = temp_dir("policy-allow");
+    let script = fake_agy(&dir, "basic");
+    let mut provider = AntigravityProvider::new(descriptor("default"), &script);
+    provider.bind_workspace(&dir);
+    provider.bind_approval_policy(&ApprovalPolicy::auto_approve());
+    let mut sink = loom_model::CollectingSink::default();
+    provider
+        .stream(
+            &request(vec![message(MessageRole::User, "approve-me")]),
+            &CancellationToken::default(),
+            &mut sink,
+        )
+        .unwrap();
+    assert_eq!(text_of(&sink), "chose allow");
+    assert!(
+        !sink
+            .events
+            .iter()
+            .any(|e| matches!(e, ModelStreamEvent::ToolCallDelta { .. })),
+        "auto-approved permission must not park a synthetic tool call"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // With destructive gated, `rm x` parks for explicit user approval even when
+    // non-destructive commands are auto-approved.
+    let dir = temp_dir("policy-destructive-gate");
+    let script = fake_agy(&dir, "basic");
+    let mut provider = AntigravityProvider::new(descriptor("default"), &script);
+    provider.bind_workspace(&dir);
+    provider.bind_approval_policy(&ApprovalPolicy {
+        destructive: PolicyDecision::RequireApproval,
+        ..ApprovalPolicy::auto_approve()
+    });
+    let mut sink = loom_model::CollectingSink::default();
+    provider
+        .stream(
+            &request(vec![message(MessageRole::User, "approve-me")]),
+            &CancellationToken::default(),
+            &mut sink,
+        )
+        .unwrap();
+    assert!(
+        sink.events.iter().any(|e| matches!(
+            e,
+            ModelStreamEvent::ToolCallDelta { call } if call.name == CLAUDE_CODE_PERMISSION_TOOL
+        )),
+        "destructive command must still park for approval"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // PolicyDecision::Deny rejects in place without parking.
+    let dir = temp_dir("policy-deny");
+    let script = fake_agy(&dir, "basic");
+    let mut provider = AntigravityProvider::new(descriptor("default"), &script);
+    provider.bind_workspace(&dir);
+    provider.bind_approval_policy(&ApprovalPolicy {
+        command: PolicyDecision::Deny,
+        ..ApprovalPolicy::default()
+    });
+    let mut sink = loom_model::CollectingSink::default();
+    provider
+        .stream(
+            &request(vec![message(MessageRole::User, "approve-me")]),
+            &CancellationToken::default(),
+            &mut sink,
+        )
+        .unwrap();
+    assert_eq!(text_of(&sink), "chose reject");
+    assert!(
+        !sink
+            .events
+            .iter()
+            .any(|e| matches!(e, ModelStreamEvent::ToolCallDelta { .. }))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

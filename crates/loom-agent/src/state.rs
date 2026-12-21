@@ -285,7 +285,7 @@ impl AgentRuntime {
             provider.as_ref(),
         ));
         let mut provider = provider;
-        super::lifecycle::bind_provider(provider.as_mut(), &tools);
+        super::lifecycle::bind_provider(provider.as_mut(), &tools, &state.approval_policy);
         Ok(Self {
             session_id: state.session_id,
             task: state.task,

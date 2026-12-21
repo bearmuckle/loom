@@ -139,6 +139,11 @@ pub trait ModelProvider: Send {
     /// Tells an agent harness about extra host directories attached to the
     /// session (for example mounted folders passed via `--add-dir`).
     fn bind_additional_directories(&mut self, _dirs: &[std::path::PathBuf]) {}
+
+    /// Tells an agent harness the approval policy pinned to this run so it can
+    /// answer allowed or denied permission prompts in place without ending the
+    /// turn.
+    fn bind_approval_policy(&mut self, _policy: &loom_core::ApprovalPolicy) {}
 }
 
 impl dyn ModelProvider + '_ {

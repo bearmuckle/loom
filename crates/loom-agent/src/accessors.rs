@@ -99,7 +99,7 @@ impl AgentRuntime {
         // build cache yet, and a harness that runs in the session's checkout
         // needs both before its next turn.
         let mut provider = provider;
-        super::lifecycle::bind_provider(provider.as_mut(), &self.tools);
+        super::lifecycle::bind_provider(provider.as_mut(), &self.tools, &self.approval_policy);
         self.task.model = model.clone();
         self.run.model = model;
         self.run.updated_at = Timestamp::now();
@@ -137,7 +137,7 @@ impl AgentRuntime {
         // The replacement is a newly built provider, so it is told where the run
         // works as the one it replaces was.
         let mut provider = provider;
-        super::lifecycle::bind_provider(provider.as_mut(), &self.tools);
+        super::lifecycle::bind_provider(provider.as_mut(), &self.tools, &self.approval_policy);
         self.provider = Some(provider);
         Ok(())
     }
