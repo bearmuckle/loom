@@ -51,7 +51,7 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long `agy models` gets to print the available model catalog.
 const MODELS_CLI_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long `agy usage` gets to report account quota windows.
-const USAGE_CLI_TIMEOUT: Duration = Duration::from_secs(5);
+const USAGE_CLI_TIMEOUT: Duration = Duration::from_secs(10);
 /// Minimum interval between routine `agy usage` polls per binary (bypassed on
 /// rate-limit errors).
 const USAGE_POLL_COOLDOWN: Duration = Duration::from_secs(60);
@@ -722,16 +722,25 @@ pub(crate) fn parse_rfc3339_utc_secs(raw: &str) -> Option<u64> {
 }
 
 /// Parses `agy usage` TSV output (`<group>\t<metric>\t<pct>%\t<reset_iso>`)
-/// into Loom's [`UsageLimits`]. Selects the quota pool governing
-/// `selected_model` (Claude/GPT vs Gemini) when present.
+/// into Loom's [`UsageLimits`]. Keeps every reported quota pool (e.g. Gemini
+/// Models and Claude & GPT models) with pool-qualified window names so the user
+/// sees all Antigravity pools at once, with the pool governing `selected_model`
+/// ordered first and driving the overall warning/rejected status when specified.
 pub(crate) fn parse_usage_cli_output(
     stdout: &str,
     selected_model: Option<&str>,
     now_secs: u64,
 ) -> Option<UsageLimits> {
+    #[derive(Clone, Copy, Eq, PartialEq)]
+    enum Pool {
+        Gemini,
+        ClaudeGpt,
+        Other,
+    }
     struct Row {
-        group: String,
+        pool: Pool,
         window_name: String,
+        window_order: u8,
         used_percent: u32,
         resets_at: Option<u64>,
     }
@@ -750,23 +759,38 @@ pub(crate) fn parse_usage_cli_output(
         if group.is_empty() || pct > 100 {
             continue;
         }
+        let group_lower = group.to_ascii_lowercase();
+        let pool = if group_lower.contains("claude") || group_lower.contains("gpt") {
+            Pool::ClaudeGpt
+        } else if group_lower.contains("gemini") {
+            Pool::Gemini
+        } else {
+            Pool::Other
+        };
         let metric_lower = metric.to_ascii_lowercase();
         let used_percent = if metric_lower.contains("remaining") {
             100u32.saturating_sub(pct)
         } else {
             pct
         };
-        let window_name = if metric_lower.contains("five hour") || metric_lower.contains("5 hour") {
-            "five_hour".to_owned()
-        } else if metric_lower.contains("weekly") || metric_lower.contains("seven day") {
-            "seven_day".to_owned()
-        } else {
-            metric_lower.replace(' ', "_")
+        let (base_window, window_order) =
+            if metric_lower.contains("five hour") || metric_lower.contains("5 hour") {
+                ("five_hour".to_owned(), 0u8)
+            } else if metric_lower.contains("weekly") || metric_lower.contains("seven day") {
+                ("seven_day".to_owned(), 1u8)
+            } else {
+                (metric_lower.replace(' ', "_"), 2u8)
+            };
+        let window_name = match pool {
+            Pool::Gemini => format!("gemini_{base_window}"),
+            Pool::ClaudeGpt => format!("claude_gpt_{base_window}"),
+            Pool::Other => base_window,
         };
         let resets_at = cols.get(3).and_then(|ts| parse_rfc3339_utc_secs(ts));
         rows.push(Row {
-            group: group.to_owned(),
+            pool,
             window_name,
+            window_order,
             used_percent,
             resets_at,
         });
@@ -774,53 +798,49 @@ pub(crate) fn parse_usage_cli_output(
     if rows.is_empty() {
         return None;
     }
-    let wants_claude_gpt = selected_model.is_some_and(|model| {
+    let preferred_pool = selected_model.map(|model| {
         let lower = model.to_ascii_lowercase();
-        lower.starts_with("claude") || lower.starts_with("gpt")
+        if lower.starts_with("claude") || lower.starts_with("gpt") {
+            Pool::ClaudeGpt
+        } else {
+            Pool::Gemini
+        }
     });
-    let matching: Vec<&Row> = rows
-        .iter()
-        .filter(|row| {
-            let lower = row.group.to_ascii_lowercase();
-            if wants_claude_gpt {
-                lower.contains("claude") || lower.contains("gpt")
-            } else {
-                lower.contains("gemini")
-            }
-        })
-        .collect();
-    let chosen: Vec<&Row> = if matching.is_empty() {
-        rows.iter().collect()
-    } else {
-        matching
-    };
+    rows.sort_by_key(|row| {
+        let pool_order = match (preferred_pool, row.pool) {
+            (Some(pref), pool) if pref == pool => 0u8,
+            (_, Pool::Gemini) => 1u8,
+            (_, Pool::ClaudeGpt) => 2u8,
+            (_, Pool::Other) => 3u8,
+        };
+        (pool_order, row.window_order)
+    });
+    let has_preferred_rows = preferred_pool.is_some_and(|pref| rows.iter().any(|r| r.pool == pref));
     let mut overall = "allowed";
-    let mut windows = Vec::with_capacity(chosen.len());
-    for row in chosen {
+    let mut windows = Vec::with_capacity(rows.len());
+    for row in rows {
         let win_status = if row.used_percent >= 100 {
-            overall = "rejected";
             "rejected"
         } else if row.used_percent >= 85 {
-            if overall == "allowed" {
-                overall = "allowed_warning";
-            }
             "allowed_warning"
         } else {
             "allowed"
         };
+        let counts_for_overall = !has_preferred_rows || preferred_pool == Some(row.pool);
+        if counts_for_overall {
+            if win_status == "rejected" {
+                overall = "rejected";
+            } else if win_status == "allowed_warning" && overall == "allowed" {
+                overall = "allowed_warning";
+            }
+        }
         windows.push(UsageLimitWindow {
-            name: row.window_name.clone(),
+            name: row.window_name,
             used_percent: Some(row.used_percent),
             resets_at: row.resets_at,
             status: Some(win_status.to_owned()),
         });
     }
-    // Present 5-hour before Weekly to match Loom's inspector ordering.
-    windows.sort_by_key(|w| match w.name.as_str() {
-        "five_hour" => 0,
-        "seven_day" => 1,
-        _ => 2,
-    });
     Some(UsageLimits {
         status: overall.to_owned(),
         windows,
@@ -871,6 +891,18 @@ fn run_cli_subcommand(
     }
 }
 
+fn usage_output_cache() -> &'static Mutex<std::collections::HashMap<PathBuf, (Instant, String)>> {
+    static CACHE: OnceLock<Mutex<std::collections::HashMap<PathBuf, (Instant, String)>>> =
+        OnceLock::new();
+    CACHE.get_or_init(Mutex::default)
+}
+
+/// Queries `agy usage` for the account's current quota limits, using a short
+/// per-binary cache unless `force` is set.
+pub(crate) fn query_usage(binary: &Path, force: bool) -> Option<UsageLimits> {
+    query_usage_limits(binary, None, force)
+}
+
 fn query_usage_limits(
     binary: &Path,
     selected_model: Option<&str>,
@@ -880,9 +912,7 @@ fn query_usage_limits(
     if !spec.supports_agy_profile_flags {
         return None;
     }
-    static CACHE: OnceLock<Mutex<std::collections::HashMap<PathBuf, (Instant, String)>>> =
-        OnceLock::new();
-    let cache = CACHE.get_or_init(Mutex::default);
+    let cache = usage_output_cache();
     let now_instant = Instant::now();
     let raw_output = if !force
         && let Ok(guard) = cache.lock()
@@ -1477,19 +1507,25 @@ impl ModelProvider for AntigravityProvider {
             ));
         }
         if spec.supports_agy_profile_flags
-            && let Some((false, stdout, stderr)) =
+            && let Some((ok, stdout, stderr)) =
                 run_cli_subcommand(&spec.program, "usage", USAGE_CLI_TIMEOUT)
         {
-            let combined = format!("{stdout}\n{stderr}").to_ascii_lowercase();
-            if combined.contains("not signed in")
-                || combined.contains("not logged in")
-                || combined.contains("authentication required")
-                || combined.contains("please run `agy login`")
-            {
-                let detail = loom_harness::acp::redact_acp_text(
-                    stderr.trim().lines().next().unwrap_or(stdout.trim()),
-                );
-                return Err(not_signed_in(&detail));
+            if ok {
+                if let Ok(mut guard) = usage_output_cache().lock() {
+                    guard.insert(spec.program.clone(), (Instant::now(), stdout));
+                }
+            } else {
+                let combined = format!("{stdout}\n{stderr}").to_ascii_lowercase();
+                if combined.contains("not signed in")
+                    || combined.contains("not logged in")
+                    || combined.contains("authentication required")
+                    || combined.contains("please run `agy login`")
+                {
+                    let detail = loom_harness::acp::redact_acp_text(
+                        stderr.trim().lines().next().unwrap_or(stdout.trim()),
+                    );
+                    return Err(not_signed_in(&detail));
+                }
             }
         }
         Ok(())

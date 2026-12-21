@@ -11,18 +11,56 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::component::tag::{Tag, TagVariant};
 use loom_model::{ProviderUsageSummary, UsageLimitWindow, UsageLimits};
 
+use crate::state::ProviderLimitsEntry;
+
 impl LoomView {
     pub(crate) fn render_inspector_run(
         &self,
         _window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let active_node_id = self
+            .session_node_ids
+            .get(&self.active_session.id)
+            .map(String::as_str)
+            .unwrap_or(&self.default_backend_node_id);
+        let presentation = self.session_run_presentation();
+        let active_model = presentation.run_model.as_ref().unwrap_or(&self.model);
+        let active_provider_names = self.node_model_provider_names.get(active_node_id);
+        let active_provider_id = active_model
+            .provider_model()
+            .map(|(provider, _)| provider.as_str().to_owned())
+            .or_else(|| {
+                if active_model.as_str().starts_with("antigravity:") {
+                    Some("antigravity".to_owned())
+                } else if active_model.as_str().starts_with("claude-code:") {
+                    Some("claude-code".to_owned())
+                } else {
+                    None
+                }
+            });
+        let active_provider_name = active_provider_id.as_deref().map(|id| {
+            active_provider_names
+                .and_then(|names| names.get(active_model))
+                .cloned()
+                .unwrap_or_else(|| crate::connection::provider_name_for_id(id))
+        });
+        let limit_entries = self
+            .review
+            .usage
+            .limits_for_node(active_node_id, active_provider_id.as_deref());
+        let show_limits = !limit_entries.is_empty() || self.review.usage.limits_refreshing;
         inspector_scroll()
             .child(self.render_run_card())
             .child(self.render_plan_card(cx))
             .child(self.render_usage_card())
-            .when_some(self.review.usage.limits.as_ref(), |column, limits| {
-                column.child(render_limits_card(limits))
+            .when(show_limits, |column| {
+                column.child(self.render_limits_card(
+                    &limit_entries,
+                    active_provider_id.as_deref(),
+                    active_provider_name.as_deref(),
+                    cx,
+                ))
             })
             .child(self.render_context_card(cx))
     }
@@ -357,46 +395,163 @@ fn usage_cost(provider: Option<&ProviderUsageSummary>, cost_micros: u64) -> Stri
         .unwrap_or_else(|| "-".to_owned())
 }
 
-/// The account plan limits the provider last reported, one bar per window.
-fn render_limits_card(limits: &UsageLimits) -> impl IntoElement {
-    let now_secs = Timestamp::now().as_unix_millis() / 1_000;
-    let mut body = div()
-        .id("plan-limits")
-        .test_support()
-        .flex()
-        .flex_col()
-        .gap_2();
-    for (index, window) in limits.windows.iter().enumerate() {
-        let label = window.label();
-        let mut row = div()
+/// The account plan limits each provider last reported, grouped by provider so
+/// it is always clear which provider (and model pool) a limit belongs to.
+impl LoomView {
+    fn render_limits_card(
+        &self,
+        entries: &[ProviderLimitsEntry],
+        active_provider_id: Option<&str>,
+        active_provider_name: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let now_secs = Timestamp::now().as_unix_millis() / 1_000;
+        let refreshing = self.review.usage.limits_refreshing;
+        let refresh = Button::new("refresh-plan-limits")
+            .icon(Icon::new(IconName::RefreshCw))
+            .ghost()
+            .xsmall()
+            .tooltip("Refresh plan limits")
+            .accessibility_label("Refresh plan limits")
+            .disabled(refreshing)
+            .on_click(cx.listener(|this, _, _, cx| this.refresh_plan_limits(cx)));
+        let mut body = div()
+            .id("plan-limits")
+            .test_support()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(metric_caption(format!(
-                "{label} · {}",
-                limit_window_caption(window, now_secs)
+            .gap_3();
+        let active_has_limits = active_provider_id
+            .is_some_and(|active_id| entries.iter().any(|entry| entry.provider_id == active_id));
+        if !entries.is_empty()
+            && !active_has_limits
+            && let Some(active_name) = active_provider_name
+        {
+            body = body.child(metric_caption(format!(
+                "Active model uses {active_name} (no plan limits reported)"
             )));
-        // A window that reset since the report no longer has this usage, so
-        // only its caption remains.
-        let reset = window.resets_at.is_some_and(|at| at <= now_secs);
-        if let Some(percent) = window.used_percent.filter(|_| !reset) {
-            row = row.child(
-                Progress::new(("plan-limit", index))
-                    .value(percent.min(100) as f32)
-                    .xsmall()
-                    .w_full()
-                    .accessibility_label(format!("{label} limit {percent}% used")),
-            );
         }
-        body = body.child(row);
+        if entries.is_empty() && refreshing {
+            body = body.child(empty_note("Refreshing plan limits…"));
+        }
+        let mut bar_index = 0usize;
+        for (provider_index, entry) in entries.iter().enumerate() {
+            let is_active = active_provider_id.is_some_and(|id| id == entry.provider_id);
+            let status_badge = match entry.limits.status.as_str() {
+                "rejected" => Some((TagVariant::Danger, "Limit reached")),
+                "allowed_warning" => Some((TagVariant::Warning, "Near limit")),
+                _ if is_active => Some((TagVariant::Secondary, "Active")),
+                _ => None,
+            };
+            let mut section = div()
+                .id(("plan-limits-provider", provider_index))
+                .test_support()
+                .aria_label(entry.provider_name.clone())
+                .flex()
+                .flex_col()
+                .gap_2()
+                .when(provider_index > 0, |section| {
+                    section.pt_2().border_t_1().border_color(rgb(0x293244))
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(0xe5e7eb))
+                                .child(entry.provider_name.clone()),
+                        )
+                        .when_some(status_badge, |row, (variant, label)| {
+                            row.child(
+                                Tag::new()
+                                    .with_variant(variant)
+                                    .outline()
+                                    .xsmall()
+                                    .child(label),
+                            )
+                        }),
+                );
+            for window in &entry.limits.windows {
+                let label = window.label();
+                let mut row = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(metric_caption(format!(
+                        "{label} · {}",
+                        limit_window_caption(window, now_secs)
+                    )));
+                // A window that reset since the report no longer has this usage,
+                // so only its caption remains.
+                let reset = window.resets_at.is_some_and(|at| at <= now_secs);
+                if let Some(percent) = window.used_percent.filter(|_| !reset) {
+                    let bar_color = limit_window_bar_color(window, percent);
+                    row = row.child(
+                        Progress::new(("plan-limit", bar_index))
+                            .value(percent.min(100) as f32)
+                            .xsmall()
+                            .w_full()
+                            .color(bar_color)
+                            .accessibility_label(format!(
+                                "{} {label} limit {percent}% used",
+                                entry.provider_name
+                            )),
+                    );
+                    bar_index += 1;
+                }
+                section = section.child(row);
+            }
+            if let Some(note) = limits_note(&entry.limits) {
+                section = section.child(div().text_xs().text_color(rgb(0xfca5a5)).child(note));
+            }
+            if let Some(age) = limits_age_caption(&entry.limits, now_secs) {
+                section = section.child(metric_caption(age));
+            }
+            body = body.child(section);
+        }
+        card_with_action("Plan limits", refresh, body)
     }
-    if let Some(note) = limits_note(limits) {
-        body = body.child(div().text_xs().text_color(rgb(0xfca5a5)).child(note));
+}
+
+/// Progress bar color for one plan-limit window.
+fn limit_window_bar_color(window: &UsageLimitWindow, percent: u32) -> gpui_kit::Rgba {
+    if window.status.as_deref() == Some("rejected") || percent >= 100 {
+        rgb(0xfca5a5)
+    } else if window.status.as_deref() == Some("allowed_warning") || percent >= 85 {
+        rgb(0xfbbf24)
+    } else {
+        rgb(0x60a5fa)
     }
-    if let Some(age) = limits_age_caption(limits, now_secs) {
-        body = body.child(metric_caption(age));
+}
+
+/// Compact one-line summary of a provider's plan limits for Settings -> Providers.
+pub(crate) fn compact_provider_limits_summary(
+    limits: &UsageLimits,
+    now_secs: u64,
+) -> Option<String> {
+    if limits.windows.is_empty() {
+        return None;
     }
-    card("Plan limits", body)
+    let parts: Vec<String> = limits
+        .windows
+        .iter()
+        .map(|window| {
+            let label = window.label();
+            let reset = window.resets_at.is_some_and(|at| at <= now_secs);
+            match window.used_percent {
+                Some(pct) if !reset => format!("{label} {pct}% used"),
+                Some(_) => format!("{label} resetting"),
+                None => format!("{label} unknown"),
+            }
+        })
+        .collect();
+    Some(format!("Plan limits: {}", parts.join(" · ")))
 }
 
 /// How old stored limits are, once they are older than a minute. Live limits
@@ -622,5 +777,93 @@ mod limit_tests {
             limits_note(&limits("rejected", true)).as_deref(),
             Some("Plan limit reached.")
         );
+    }
+
+    #[test]
+    fn provider_limits_keep_provider_identity_order_active_first_and_format_agy_windows() {
+        let make_window = |name: &str, used_percent| UsageLimitWindow {
+            name: name.to_owned(),
+            used_percent: Some(used_percent),
+            resets_at: None,
+            status: Some("allowed".to_owned()),
+        };
+        assert_eq!(
+            make_window("gemini_five_hour", 7).label(),
+            "Gemini · 5-hour"
+        );
+        assert_eq!(
+            make_window("gemini_seven_day", 35).label(),
+            "Gemini · Weekly"
+        );
+        assert_eq!(
+            make_window("claude_gpt_five_hour", 0).label(),
+            "Claude & GPT · 5-hour"
+        );
+        assert_eq!(
+            make_window("claude_gpt_seven_day", 0).label(),
+            "Claude & GPT · Weekly"
+        );
+
+        let agy_limits = UsageLimits {
+            status: "allowed".to_owned(),
+            windows: vec![
+                make_window("gemini_five_hour", 7),
+                make_window("gemini_seven_day", 35),
+            ],
+            using_overage: false,
+            reported_at: Some(100),
+        };
+        let claude_limits = UsageLimits {
+            status: "allowed".to_owned(),
+            windows: vec![make_window("five_hour", 12)],
+            using_overage: false,
+            reported_at: Some(200),
+        };
+        assert_eq!(
+            compact_provider_limits_summary(&agy_limits, 100).as_deref(),
+            Some("Plan limits: Gemini · 5-hour 7% used · Gemini · Weekly 35% used")
+        );
+
+        let provider = |id: &str, name: &str, kind, usage_limits| loom_model::ProviderSummary {
+            id: loom_model::ProviderId::new(id),
+            kind,
+            display_name: name.to_owned(),
+            models: Vec::new(),
+            credential_id: None,
+            api_key_configurable: false,
+            health: loom_model::ProviderHealth::default(),
+            usage_limits,
+        };
+        let mut usage = crate::state::UsageState::default();
+        usage.adopt_stored_limits_for_node(
+            "worker-a",
+            &[
+                provider(
+                    "antigravity",
+                    "Antigravity",
+                    loom_model::ProviderKind::Antigravity,
+                    Some(agy_limits.clone()),
+                ),
+                provider(
+                    "claude-code",
+                    "Claude Code",
+                    loom_model::ProviderKind::ClaudeCode,
+                    Some(claude_limits.clone()),
+                ),
+            ],
+            true,
+        );
+        // Active provider comes first even when another provider reported later.
+        let ordered = usage.limits_for_node("worker-a", Some("antigravity"));
+        assert_eq!(ordered.len(), 2);
+        assert_eq!(ordered[0].provider_id, "antigravity");
+        assert_eq!(ordered[0].provider_name, "Antigravity");
+        assert_eq!(ordered[1].provider_id, "claude-code");
+        assert_eq!(ordered[1].provider_name, "Claude Code");
+
+        // Without an active match, newest report comes first.
+        let by_recency = usage.limits_for_node("worker-a", Some("openai"));
+        assert_eq!(by_recency[0].provider_id, "claude-code");
+        assert_eq!(by_recency[1].provider_id, "antigravity");
     }
 }

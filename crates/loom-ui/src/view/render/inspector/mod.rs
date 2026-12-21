@@ -21,7 +21,7 @@ pub(crate) fn card_value_font() -> gpui_kit::Rems {
 
 mod changes;
 mod people;
-mod run;
+pub(super) mod run;
 
 impl LoomView {
     pub(crate) fn render_inspector(

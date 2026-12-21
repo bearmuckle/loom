@@ -219,11 +219,7 @@ impl LoomView {
         self.review.changes = view.changes;
         self.review.vcs = view.vcs;
         self.review.repositories_loaded = view.repositories_loaded;
-        let limits = self.review.usage.limits.take();
-        self.review.usage = UsageState {
-            limits,
-            ..view.usage
-        };
+        self.review.usage = self.review.usage.carry_account_limits_into(view.usage);
         self.collaboration.restore_session(view.collaboration);
         true
     }

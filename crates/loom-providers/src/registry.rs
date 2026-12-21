@@ -912,6 +912,9 @@ impl ProviderRegistry {
                 .get_mut(provider_id)
                 .ok_or_else(|| LoomError::not_found("provider", provider_id.as_str()))?
                 .models = models.clone();
+            if let Some(limits) = crate::antigravity::query_usage(&binary, false) {
+                let _ = self.record_usage_limits(provider_id.clone(), limits);
+            }
             return Ok(models);
         }
         if config.is_decider() {
@@ -1494,29 +1497,40 @@ impl ProviderRegistry {
         let result = self
             .create_provider(&ModelId::for_provider(provider_id, &model.id))
             .and_then(|mut provider| provider.health_check());
-        let mut health = self
-            .health
-            .lock()
-            .map_err(|_| internal_lock_error("provider health"))?;
-        let current = health.entry(provider_id.clone()).or_default();
-        current.checked_at = Some(Timestamp::now());
-        match result {
-            Ok(()) => {
-                current.state = ProviderHealthState::Healthy;
-                current.consecutive_failures = 0;
-                current.last_error = None;
+        let ok = result.is_ok();
+        let summary = {
+            let mut health = self
+                .health
+                .lock()
+                .map_err(|_| internal_lock_error("provider health"))?;
+            let current = health.entry(provider_id.clone()).or_default();
+            current.checked_at = Some(Timestamp::now());
+            match result {
+                Ok(()) => {
+                    current.state = ProviderHealthState::Healthy;
+                    current.consecutive_failures = 0;
+                    current.last_error = None;
+                }
+                Err(error) => {
+                    current.consecutive_failures = current.consecutive_failures.saturating_add(1);
+                    current.state = if error.retryable {
+                        ProviderHealthState::Degraded
+                    } else {
+                        ProviderHealthState::Unavailable
+                    };
+                    current.last_error = Some(error);
+                }
             }
-            Err(error) => {
-                current.consecutive_failures = current.consecutive_failures.saturating_add(1);
-                current.state = if error.retryable {
-                    ProviderHealthState::Degraded
-                } else {
-                    ProviderHealthState::Unavailable
-                };
-                current.last_error = Some(error);
+            current.clone()
+        };
+        if ok && config.kind == ProviderKind::Antigravity {
+            let binary = PathBuf::from(config.endpoint.as_deref().unwrap_or("agy"));
+            // `health_check()` already refreshed the usage cache from `agy usage`.
+            if let Some(limits) = crate::antigravity::query_usage(&binary, false) {
+                let _ = self.record_usage_limits(provider_id.clone(), limits);
             }
         }
-        Ok(current.clone())
+        Ok(summary)
     }
 
     pub fn health_check(&self, provider_id: &ProviderId) -> Result<ProviderHealth> {

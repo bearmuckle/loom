@@ -51,6 +51,15 @@ impl InspectorTab {
     }
 }
 
+/// One provider's account plan limits, kept with the provider identity so the
+/// inspector always says which provider a limit belongs to.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ProviderLimitsEntry {
+    pub(crate) provider_id: String,
+    pub(crate) provider_name: String,
+    pub(crate) limits: UsageLimits,
+}
+
 /// Token and cost accounting surfaced by the Run tab. Session and run figures
 /// are kept separately because only one may be current.
 #[derive(Clone, Debug, Default)]
@@ -59,9 +68,19 @@ pub(crate) struct UsageState {
     pub(crate) run: Option<UsageSnapshot>,
     pub(crate) session_provider: Option<ProviderUsageSummary>,
     pub(crate) run_provider: Option<ProviderUsageSummary>,
-    /// The account plan limits a provider last reported. They belong to the
-    /// account, not the session, so switching sessions keeps them.
+    /// The newest account plan limits a provider last reported (kept for
+    /// callers/tests that read a single snapshot without a provider scope).
     pub(crate) limits: Option<UsageLimits>,
+    /// Per-provider account plan limits for the active worker (or when no
+    /// worker id is known), keyed by provider id.
+    pub(crate) provider_limits: std::collections::BTreeMap<String, ProviderLimitsEntry>,
+    /// Per-worker cache of provider plan limits, keyed by `node_id` then
+    /// `provider_id`, so switching sessions across workers shows each worker's
+    /// own provider quotas.
+    pub(crate) node_provider_limits:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, ProviderLimitsEntry>>,
+    /// Whether an on-demand plan-limits refresh is currently in flight.
+    pub(crate) limits_refreshing: bool,
     pub(crate) loading: bool,
     pub(crate) error: Option<String>,
 }
@@ -78,24 +97,133 @@ impl UsageState {
             .or(self.session_provider.as_ref())
     }
 
-    /// Shows the newest limits a backend kept for its providers, so the card
-    /// has figures before the next run. Limits reported live since then are
-    /// newer and stay.
-    pub(crate) fn adopt_stored_limits(&mut self, providers: &[ProviderSummary]) {
-        let Some(stored) = providers
-            .iter()
-            .filter_map(|provider| provider.usage_limits.as_ref())
-            .max_by_key(|limits| limits.reported_at)
-        else {
-            return;
+    /// Moves the account-level plan limits from `self` onto `next` so session
+    /// switches clear per-session token counts while keeping provider quotas.
+    pub(crate) fn carry_account_limits_into(&mut self, mut next: Self) -> Self {
+        next.limits = self.limits.take();
+        next.provider_limits = std::mem::take(&mut self.provider_limits);
+        next.node_provider_limits = std::mem::take(&mut self.node_provider_limits);
+        next.limits_refreshing = self.limits_refreshing;
+        next
+    }
+
+    /// Records live limits emitted by a running provider on `node_id`.
+    pub(crate) fn record_live_limits(
+        &mut self,
+        node_id: &str,
+        provider_id: String,
+        provider_name: String,
+        limits: UsageLimits,
+    ) {
+        let entry = ProviderLimitsEntry {
+            provider_id: provider_id.clone(),
+            provider_name,
+            limits: limits.clone(),
         };
-        if self
-            .limits
-            .as_ref()
-            .is_none_or(|current| current.reported_at < stored.reported_at)
+        if !node_id.is_empty() {
+            self.node_provider_limits
+                .entry(node_id.to_owned())
+                .or_default()
+                .insert(provider_id.clone(), entry.clone());
+        }
+        self.provider_limits.insert(provider_id, entry);
+        self.limits = Some(limits);
+    }
+
+    /// Merges stored per-provider limits from `ListProviders` for `node_id`,
+    /// keeping whichever copy has a newer `reported_at` per provider.
+    pub(crate) fn adopt_stored_limits_for_node(
+        &mut self,
+        node_id: &str,
+        providers: &[ProviderSummary],
+        is_active_node: bool,
+    ) {
+        let mut newest_stored: Option<&UsageLimits> = None;
+        for provider in providers {
+            let Some(stored) = provider.usage_limits.as_ref() else {
+                continue;
+            };
+            if newest_stored.is_none_or(|best| best.reported_at < stored.reported_at) {
+                newest_stored = Some(stored);
+            }
+            let pid = provider.id.as_str().to_owned();
+            let entry = ProviderLimitsEntry {
+                provider_id: pid.clone(),
+                provider_name: provider.display_name.clone(),
+                limits: stored.clone(),
+            };
+            if !node_id.is_empty() {
+                let node_map = self
+                    .node_provider_limits
+                    .entry(node_id.to_owned())
+                    .or_default();
+                let replace = node_map
+                    .get(&pid)
+                    .is_none_or(|cur| cur.limits.reported_at < stored.reported_at);
+                if replace {
+                    node_map.insert(pid.clone(), entry.clone());
+                }
+            }
+            if is_active_node {
+                let replace = self
+                    .provider_limits
+                    .get(&pid)
+                    .is_none_or(|cur| cur.limits.reported_at < stored.reported_at);
+                if replace {
+                    self.provider_limits.insert(pid, entry);
+                }
+            }
+        }
+        if is_active_node
+            && let Some(stored) = newest_stored
+            && self
+                .limits
+                .as_ref()
+                .is_none_or(|current| current.reported_at < stored.reported_at)
         {
             self.limits = Some(stored.clone());
         }
+    }
+
+    /// Shows the newest limits a backend kept for its providers, so the card
+    /// has figures before the next run. Limits reported live since then are
+    /// newer and stay.
+    #[cfg(test)]
+    pub(crate) fn adopt_stored_limits(&mut self, providers: &[ProviderSummary]) {
+        self.adopt_stored_limits_for_node("", providers, true);
+    }
+
+    /// Returns the provider plan-limit entries to display for `node_id`,
+    /// ordered with `active_provider_id` first, then newest report first.
+    pub(crate) fn limits_for_node(
+        &self,
+        node_id: &str,
+        active_provider_id: Option<&str>,
+    ) -> Vec<ProviderLimitsEntry> {
+        let mut entries: Vec<ProviderLimitsEntry> = self
+            .node_provider_limits
+            .get(node_id)
+            .filter(|map| !map.is_empty())
+            .map(|map| map.values().cloned().collect())
+            .unwrap_or_else(|| self.provider_limits.values().cloned().collect());
+        if entries.is_empty()
+            && let Some(limits) = &self.limits
+        {
+            entries.push(ProviderLimitsEntry {
+                provider_id: String::new(),
+                provider_name: "Provider".to_owned(),
+                limits: limits.clone(),
+            });
+        }
+        entries.sort_by(|a, b| {
+            let a_active = active_provider_id == Some(a.provider_id.as_str());
+            let b_active = active_provider_id == Some(b.provider_id.as_str());
+            b_active
+                .cmp(&a_active)
+                .then_with(|| b.limits.reported_at.cmp(&a.limits.reported_at))
+                .then_with(|| a.provider_name.cmp(&b.provider_name))
+        });
+        entries
     }
 }
 

@@ -299,6 +299,7 @@ impl LoomView {
                 .map_or(node_id.as_str(), String::as_str)
         ));
         self.refresh_identity_after_provider_login(&node_id, cx);
+        let limits_node_id = node_id.clone();
         self.dispatch_to_node(
             cx,
             node_id.clone(),
@@ -317,7 +318,17 @@ impl LoomView {
                     view.github_connected = providers
                         .iter()
                         .any(|provider| provider.kind == ProviderKind::GitHubCopilot);
-                    view.review.usage.adopt_stored_limits(&providers);
+                    let is_active_node = view
+                        .session_node_ids
+                        .get(&view.active_session.id)
+                        .map(String::as_str)
+                        .unwrap_or(&view.default_backend_node_id)
+                        == limits_node_id.as_str();
+                    view.review.usage.adopt_stored_limits_for_node(
+                        &limits_node_id,
+                        &providers,
+                        is_active_node,
+                    );
                     view.providers = providers;
                 }
                 Err(error) => view.record_backend_error("list providers", error),
@@ -775,16 +786,27 @@ impl LoomView {
         self.load_node_workspace_config(node_id.clone(), cx);
         self.providers.clear();
         self.github_connected = false;
+        let limits_node_id = node_id.clone();
         self.dispatch_to_node(
             cx,
             node_id,
             ClientRequest::Provider(ProviderRequest::ListProviders),
-            |view, response, _| match response.result {
+            move |view, response, _| match response.result {
                 Ok(ServerResponse::Provider(ProviderResponse::Providers { providers })) => {
                     view.github_connected = providers
                         .iter()
                         .any(|provider| provider.kind == ProviderKind::GitHubCopilot);
-                    view.review.usage.adopt_stored_limits(&providers);
+                    let is_active_node = view
+                        .session_node_ids
+                        .get(&view.active_session.id)
+                        .map(String::as_str)
+                        .unwrap_or(&view.default_backend_node_id)
+                        == limits_node_id.as_str();
+                    view.review.usage.adopt_stored_limits_for_node(
+                        &limits_node_id,
+                        &providers,
+                        is_active_node,
+                    );
                     view.providers = providers;
                 }
                 Err(error) => view.record_backend_error("list providers", error),
@@ -794,6 +816,91 @@ impl LoomView {
                 ),
             },
         );
+    }
+
+    /// Refreshes provider plan limits on the active session's worker.
+    ///
+    /// For providers that expose a sideband quota check (such as Antigravity
+    /// via `agy usage`), this runs a health check so the worker fetches fresh
+    /// quota before returning the updated provider list.
+    pub(crate) fn refresh_plan_limits(&mut self, cx: &mut Context<Self>) {
+        if self.review.usage.limits_refreshing {
+            return;
+        }
+        let node_id = self
+            .session_node_ids
+            .get(&self.active_session.id)
+            .cloned()
+            .unwrap_or_else(|| self.default_backend_node_id.clone());
+        let Some(backend) = self.node_backends.get(&node_id).cloned() else {
+            return;
+        };
+        self.review.usage.limits_refreshing = true;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let initial = backend
+                .submit(RequestEnvelope::new(ClientRequest::Provider(
+                    ProviderRequest::ListProviders,
+                )))
+                .wait()
+                .await;
+            let mut providers = match initial.result {
+                Ok(ServerResponse::Provider(ProviderResponse::Providers { providers })) => {
+                    providers
+                }
+                _ => Vec::new(),
+            };
+            let refreshable_ids: Vec<loom_model::ProviderId> = providers
+                .iter()
+                .filter(|provider| provider.kind == ProviderKind::Antigravity)
+                .map(|provider| provider.id.clone())
+                .collect();
+            for provider_id in &refreshable_ids {
+                let _ = backend
+                    .submit(RequestEnvelope::new(ClientRequest::Provider(
+                        ProviderRequest::GetProviderHealth {
+                            provider_id: provider_id.clone(),
+                        },
+                    )))
+                    .wait()
+                    .await;
+            }
+            if !refreshable_ids.is_empty()
+                && let Ok(ServerResponse::Provider(ProviderResponse::Providers {
+                    providers: refreshed,
+                })) = backend
+                    .submit(RequestEnvelope::new(ClientRequest::Provider(
+                        ProviderRequest::ListProviders,
+                    )))
+                    .wait()
+                    .await
+                    .result
+            {
+                providers = refreshed;
+            }
+            view.update(cx, |view, cx| {
+                view.review.usage.limits_refreshing = false;
+                if !providers.is_empty() {
+                    let is_active_node = view
+                        .session_node_ids
+                        .get(&view.active_session.id)
+                        .map(String::as_str)
+                        .unwrap_or(&view.default_backend_node_id)
+                        == node_id.as_str();
+                    view.review.usage.adopt_stored_limits_for_node(
+                        &node_id,
+                        &providers,
+                        is_active_node,
+                    );
+                    if view.providers_node_id.as_deref() == Some(node_id.as_str()) {
+                        view.providers = providers;
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Persists the workspace config to the home workspace and writes it to

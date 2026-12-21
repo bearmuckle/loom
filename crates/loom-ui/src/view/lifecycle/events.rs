@@ -1027,8 +1027,45 @@ impl LoomView {
             AgentEvent::RunLimitReached { status, .. } => {
                 self.record_status(format!("Limit reached: {:?}", status.exceeded));
             }
-            AgentEvent::UsageLimitsReported { limits, .. } => {
-                self.review.usage.limits = Some(limits.clone());
+            AgentEvent::UsageLimitsReported { run_id, limits } => {
+                let node_id = self
+                    .session_node_ids
+                    .get(&self.active_session.id)
+                    .cloned()
+                    .unwrap_or_else(|| self.default_backend_node_id.clone());
+                let model = self
+                    .active_run
+                    .as_ref()
+                    .filter(|run| run.id == *run_id)
+                    .map(|run| &run.model)
+                    .unwrap_or(&self.model);
+                let provider_names = self.node_model_provider_names.get(&node_id);
+                let (provider_id, provider_name) =
+                    if let Some((provider, _)) = model.provider_model() {
+                        let name = provider_names
+                            .and_then(|names| names.get(model))
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                crate::connection::provider_name_for_id(provider.as_str())
+                            });
+                        (provider.as_str().to_owned(), name)
+                    } else if model.as_str().starts_with("antigravity:") {
+                        ("antigravity".to_owned(), "Antigravity".to_owned())
+                    } else if model.as_str().starts_with("claude-code:") {
+                        ("claude-code".to_owned(), "Claude Code".to_owned())
+                    } else {
+                        let name = provider_names
+                            .and_then(|names| names.get(model))
+                            .cloned()
+                            .unwrap_or_else(|| "Provider".to_owned());
+                        (String::new(), name)
+                    };
+                self.review.usage.record_live_limits(
+                    &node_id,
+                    provider_id,
+                    provider_name,
+                    limits.clone(),
+                );
             }
             AgentEvent::RecoveryRequired { reason, .. } => {
                 self.record_status(format!("Recovery required: {reason}"));

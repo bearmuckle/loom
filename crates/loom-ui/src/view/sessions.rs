@@ -54,10 +54,10 @@ impl LoomView {
         self.review.changes.clear();
         self.review.vcs = None;
         self.review.repositories_loaded = false;
-        self.review.usage = UsageState {
-            limits: self.review.usage.limits.take(),
-            ..UsageState::default()
-        };
+        self.review.usage = self
+            .review
+            .usage
+            .carry_account_limits_into(UsageState::default());
         self.collaboration.reset_session();
         if let Some((loaded, identity, support)) = identity {
             self.collaboration.identity_loaded = loaded;

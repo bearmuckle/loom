@@ -94,18 +94,33 @@ impl LoomView {
                 .await;
             view.update(cx, |view, cx| {
                 view.model_refreshes_in_flight.remove(&node_id);
-                if view.providers_node_id.as_deref() == Some(node_id.as_str()) {
-                    match provider_response.result {
-                        Ok(ServerResponse::Provider(ProviderResponse::Providers { providers })) => {
-                            view.review.usage.adopt_stored_limits(&providers);
+                let is_active_node = view
+                    .session_node_ids
+                    .get(&view.active_session.id)
+                    .map(String::as_str)
+                    .unwrap_or(&view.default_backend_node_id)
+                    == node_id.as_str();
+                match provider_response.result {
+                    Ok(ServerResponse::Provider(ProviderResponse::Providers { providers })) => {
+                        view.review.usage.adopt_stored_limits_for_node(
+                            &node_id,
+                            &providers,
+                            is_active_node,
+                        );
+                        if view.providers_node_id.as_deref() == Some(node_id.as_str()) {
                             view.providers = providers;
                         }
-                        Err(error) => view.record_backend_error("list providers", error),
-                        Ok(response) => view.record_backend_error(
+                    }
+                    Err(error) if view.providers_node_id.as_deref() == Some(node_id.as_str()) => {
+                        view.record_backend_error("list providers", error);
+                    }
+                    Ok(response) if view.providers_node_id.as_deref() == Some(node_id.as_str()) => {
+                        view.record_backend_error(
                             "list providers",
                             unexpected_response("provider list", response),
-                        ),
+                        );
                     }
+                    _ => {}
                 }
                 match result {
                     Ok(catalog) => {

@@ -1363,6 +1363,10 @@ impl LoomView {
                 } else {
                     format!("{models} · no API key needed")
                 };
+                let limits_line = provider.usage_limits.as_ref().and_then(|limits| {
+                    let now_secs = Timestamp::now().as_unix_millis() / 1_000;
+                    super::inspector::run::compact_provider_limits_summary(limits, now_secs)
+                });
                 let mut card = settings_card().child(
                     div()
                         .w_full()
@@ -1381,7 +1385,16 @@ impl LoomView {
                                         .text_color(rgb(0xf3f4f6))
                                         .child(provider.display_name.clone()),
                                 )
-                                .child(div().text_xs().text_color(rgb(0x8f98a6)).child(detail)),
+                                .child(div().text_xs().text_color(rgb(0x8f98a6)).child(detail))
+                                .when_some(limits_line, |col, line| {
+                                    col.child(
+                                        div()
+                                            .mt_1()
+                                            .text_xs()
+                                            .text_color(rgb(0x93c5fd))
+                                            .child(line),
+                                    )
+                                }),
                         )
                         .child(settings_status_pill(status, positive)),
                 );

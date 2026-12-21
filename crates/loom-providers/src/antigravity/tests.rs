@@ -1007,18 +1007,30 @@ Claude and GPT models\tFive Hour Limit Remaining\t0%\t2026-12-21T13:00:00Z\n";
 
     let gemini = parse_usage_cli_output(output, Some("gemini-4-neon-high"), 1_000).unwrap();
     assert_eq!(gemini.status, "allowed_warning");
-    assert_eq!(gemini.windows.len(), 2);
-    assert_eq!(gemini.windows[0].name, "five_hour");
+    assert_eq!(gemini.windows.len(), 4);
+    assert_eq!(gemini.windows[0].name, "gemini_five_hour");
     assert_eq!(gemini.windows[0].used_percent, Some(90));
-    assert_eq!(gemini.windows[1].name, "seven_day");
+    assert_eq!(gemini.windows[1].name, "gemini_seven_day");
     assert_eq!(gemini.windows[1].used_percent, Some(24));
     assert_eq!(gemini.windows[1].resets_at, Some(1_798_405_136));
+    assert_eq!(gemini.windows[2].name, "claude_gpt_five_hour");
+    assert_eq!(gemini.windows[2].used_percent, Some(100));
+    assert_eq!(gemini.windows[3].name, "claude_gpt_seven_day");
+    assert_eq!(gemini.windows[3].used_percent, Some(0));
 
     let claude = parse_usage_cli_output(output, Some("claude-opus-5-5-medium"), 1_000).unwrap();
     assert_eq!(claude.status, "rejected");
-    assert_eq!(claude.windows[0].name, "five_hour");
+    assert_eq!(claude.windows.len(), 4);
+    assert_eq!(claude.windows[0].name, "claude_gpt_five_hour");
     assert_eq!(claude.windows[0].used_percent, Some(100));
+    assert_eq!(claude.windows[1].name, "claude_gpt_seven_day");
     assert_eq!(claude.windows[1].used_percent, Some(0));
+    assert_eq!(claude.windows[2].name, "gemini_five_hour");
+
+    let all = parse_usage_cli_output(output, None, 1_000).unwrap();
+    assert_eq!(all.status, "rejected");
+    assert_eq!(all.windows.len(), 4);
+    assert_eq!(all.windows[0].name, "gemini_five_hour");
 }
 
 #[cfg(unix)]

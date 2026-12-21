@@ -273,6 +273,10 @@ impl UsageLimitWindow {
             "seven_day" => "Weekly".to_owned(),
             "seven_day_opus" => "Weekly (Opus)".to_owned(),
             "seven_day_sonnet" => "Weekly (Sonnet)".to_owned(),
+            "gemini_five_hour" => "Gemini · 5-hour".to_owned(),
+            "gemini_seven_day" => "Gemini · Weekly".to_owned(),
+            "claude_gpt_five_hour" => "Claude & GPT · 5-hour".to_owned(),
+            "claude_gpt_seven_day" => "Claude & GPT · Weekly".to_owned(),
             other => other.replace('_', " "),
         }
     }

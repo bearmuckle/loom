@@ -163,8 +163,12 @@ impl InProcessConnection {
                 }))
             }
             ClientRequest::Provider(ProviderRequest::GetProviderHealth { provider_id }) => {
+                let health = self.backend.providers.check_health(&provider_id)?;
+                // `check_health` may also refresh provider usage limits (e.g.
+                // `agy usage`); persist them best-effort so restarts keep them.
+                let _ = self.backend.persist_state();
                 Ok(ServerResponse::Provider(ProviderResponse::ProviderHealth(
-                    self.backend.providers.check_health(&provider_id)?,
+                    health,
                 )))
             }
             _ => unreachable!("request was routed to the wrong dispatch domain"),
