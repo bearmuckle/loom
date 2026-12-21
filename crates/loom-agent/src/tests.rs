@@ -3316,6 +3316,55 @@ fn a_harness_provider_with_a_goal_does_not_loop_asking_for_claim_goal_reached() 
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn harness_plan_context_and_cost_events_update_runtime_state() {
+    let root = workspace();
+    let mut runtime = context_runtime(&root);
+    let mut descriptor = loom_providers::deterministic_descriptor();
+    descriptor.capabilities.tool_calling = false;
+    runtime.provider = Some(Box::new(loom_providers::DeterministicProvider {
+        descriptor,
+        steps: vec![vec![
+            ModelStreamEvent::Plan {
+                plan: loom_model::AgentPlan {
+                    steps: vec![loom_model::AgentPlanStep {
+                        id: "step-1".to_owned(),
+                        description: "Run checks".to_owned(),
+                    }],
+                    title: None,
+                },
+            },
+            ModelStreamEvent::ContextUsage {
+                used_tokens: 4_000,
+                total_tokens: 128_000,
+            },
+            ModelStreamEvent::ProviderCost { cost_micros: 2_500 },
+            ModelStreamEvent::TextDelta {
+                text: "All done.".to_owned(),
+            },
+            ModelStreamEvent::Completed {
+                reason: loom_model::FinishReason::Stop,
+            },
+        ]],
+        cursor: 0,
+    }));
+
+    let events = runtime.start().unwrap();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::PlanProposed { plan, .. } if plan.steps.len() == 1
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ContextInspected { inspection, .. }
+            if inspection.included_tokens == 4_000
+                && inspection.budget.context_window == Some(128_000)
+    )));
+    assert_eq!(runtime.plan().steps.len(), 1);
+    assert_eq!(runtime.usage().cost_micros, 2_500);
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// Changing the goal reopens it: a claim made for the previous goal no longer
 /// counts, and setting the same goal again is a no-op.
 #[test]
@@ -4102,7 +4151,7 @@ fn read_only_tool_calls_overlap_and_keep_model_order() {
                     text: "done".to_owned(),
                 },
                 ModelStreamEvent::Completed {
-                    reason: FinishReason::Stop,
+                    reason: loom_model::FinishReason::Stop,
                 },
             ],
         ],
@@ -4200,7 +4249,7 @@ fn read_only_tool_calls_respect_the_bounded_pool_limit() {
                     text: "done".to_owned(),
                 },
                 ModelStreamEvent::Completed {
-                    reason: FinishReason::Stop,
+                    reason: loom_model::FinishReason::Stop,
                 },
             ],
         ],
@@ -4288,7 +4337,7 @@ fn provider_reasoning_is_stored_and_replayed_on_assistant_tool_calls() {
                     text: "all done".to_owned(),
                 })?;
                 sink.emit(ModelStreamEvent::Completed {
-                    reason: FinishReason::Stop,
+                    reason: loom_model::FinishReason::Stop,
                 })?;
             }
             self.cursor = self.cursor.saturating_add(1);
@@ -4456,7 +4505,7 @@ fn a_running_tool_is_published_as_executing_before_it_completes() {
                     text: "done".to_owned(),
                 },
                 ModelStreamEvent::Completed {
-                    reason: FinishReason::Stop,
+                    reason: loom_model::FinishReason::Stop,
                 },
             ],
         ],

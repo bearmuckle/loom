@@ -170,8 +170,19 @@ def out(m):
     sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
 def rec(m):
     with open(REC, "a") as f: f.write(json.dumps(m) + "\n")
+if sys.argv[1:] == ["--version"]:
+    sys.stdout.write("1.6.1\n")
+    sys.exit(0)
 if sys.argv[1:] == ["probe"]:
     sys.exit(0)
+if sys.argv[1:] == ["usage"]:
+    if SCEN == "unsigned-health":
+        sys.stderr.write("Not logged in. Please run `agy login`.\n")
+        sys.exit(1)
+    if SCEN == "rich":
+        sys.stdout.write("Gemini Models\tWeekly Limit Remaining\t76%\t2026-12-27T20:58:56Z\nGemini Models\tFive Hour Limit Remaining\t81%\t2026-12-21T12:34:25Z\n")
+        sys.exit(0)
+    sys.exit(1)
 if sys.argv[1:] == ["models"]:
     if SCEN == "models-cli":
         sys.stdout.write("Fetching available models...\ngemini-cli-pro\tGemini CLI Pro\ngemini-cli-flash\tGemini CLI Flash\n")
@@ -224,6 +235,14 @@ for line in sys.stdin:
             chosen = answer["result"]["outcome"].get("optionId", "cancelled")
             upd({{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "chose " + chosen}}}})
             out({{"jsonrpc": "2.0", "id": i, "result": {{"stopReason": "end_turn"}}}})
+            continue
+        if SCEN == "rich":
+            upd({{"sessionUpdate": "plan", "entries": [{{"content": "Inspect code", "status": "completed"}}, {{"content": "Write tests", "status": "in_progress"}}]}})
+            upd({{"sessionUpdate": "tool_call", "toolCallId": "t-loc", "title": "Edit file", "kind": "edit", "rawInput": {{}}, "locations": [{{"path": "src/main.rs"}}, {{"path": "src/lib.rs"}}]}})
+            upd({{"sessionUpdate": "tool_call_update", "toolCallId": "t-loc", "status": "completed", "rawOutput": "updated 2 lines"}})
+            upd({{"sessionUpdate": "usage_update", "used": 12000, "size": 200000, "cost": {{"amount": 0.015}}}})
+            upd({{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "rich done"}}}})
+            out({{"jsonrpc": "2.0", "id": i, "result": {{"stopReason": "end_turn", "usage": {{"inputTokens": 100, "outputTokens": 50}}}}}})
             continue
         upd({{"sessionUpdate": "agent_thought_chunk", "content": {{"type": "text", "text": "hm"}}}})
         upd({{"sessionUpdate": "tool_call", "toolCallId": "t0", "title": "Read README", "kind": "read", "rawInput": {{}}}})
@@ -970,4 +989,116 @@ fn attached_directories_are_passed_via_add_dir_flags() {
         &serde_json::json!(["acp", "--add-dir", extra.to_string_lossy()])
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parse_rfc3339_and_agy_usage_output_map_windows_and_statuses() {
+    assert_eq!(
+        parse_rfc3339_utc_secs("2026-12-27T20:58:56Z"),
+        Some(1_798_405_136)
+    );
+    assert_eq!(parse_rfc3339_utc_secs("not-a-date"), None);
+
+    let output = "\
+Gemini Models\tWeekly Limit Remaining\t76%\t2026-12-27T20:58:56Z\n\
+Gemini Models\tFive Hour Limit Remaining\t10%\t2026-12-21T12:34:25Z\n\
+Claude and GPT models\tWeekly Limit Remaining\t100%\t\n\
+Claude and GPT models\tFive Hour Limit Remaining\t0%\t2026-12-21T13:00:00Z\n";
+
+    let gemini = parse_usage_cli_output(output, Some("gemini-4-neon-high"), 1_000).unwrap();
+    assert_eq!(gemini.status, "allowed_warning");
+    assert_eq!(gemini.windows.len(), 2);
+    assert_eq!(gemini.windows[0].name, "five_hour");
+    assert_eq!(gemini.windows[0].used_percent, Some(90));
+    assert_eq!(gemini.windows[1].name, "seven_day");
+    assert_eq!(gemini.windows[1].used_percent, Some(24));
+    assert_eq!(gemini.windows[1].resets_at, Some(1_798_405_136));
+
+    let claude = parse_usage_cli_output(output, Some("claude-opus-5-5-medium"), 1_000).unwrap();
+    assert_eq!(claude.status, "rejected");
+    assert_eq!(claude.windows[0].name, "five_hour");
+    assert_eq!(claude.windows[0].used_percent, Some(100));
+    assert_eq!(claude.windows[1].used_percent, Some(0));
+}
+
+#[cfg(unix)]
+#[test]
+fn stream_emits_plan_context_usage_cost_tool_locations_and_limits() {
+    let dir = temp_dir("rich");
+    let script = fake_agy(&dir, "rich");
+    let mut provider = AntigravityProvider::new(descriptor("gemini-pro"), &script);
+    provider.bind_workspace(&dir);
+    let mut sink = loom_model::CollectingSink::default();
+    provider
+        .stream(
+            &request(vec![message(MessageRole::User, "go")]),
+            &CancellationToken::default(),
+            &mut sink,
+        )
+        .unwrap();
+
+    assert_eq!(text_of(&sink), "rich done");
+    assert!(sink.events.iter().any(|e| matches!(
+        e,
+        ModelStreamEvent::Plan { plan } if plan.steps.len() == 2
+            && plan.steps[0].description.contains("Inspect code")
+            && plan.steps[1].description.contains("Write tests")
+    )));
+    assert!(sink.events.iter().any(|e| matches!(
+        e,
+        ModelStreamEvent::ContextUsage {
+            used_tokens: 12_000,
+            total_tokens: 200_000
+        }
+    )));
+    assert!(sink.events.iter().any(|e| matches!(
+        e,
+        ModelStreamEvent::ProviderCost {
+            cost_micros: 15_000
+        }
+    )));
+    assert!(sink.events.iter().any(|e| matches!(
+        e,
+        ModelStreamEvent::Limits { limits }
+            if limits.status == "allowed" && limits.windows.len() == 2
+    )));
+    let reasoning: String = sink
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            ModelStreamEvent::ReasoningDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        reasoning.contains("Edit file (src/main.rs +1 more)"),
+        "{reasoning}"
+    );
+    assert!(reasoning.contains("✓ updated 2 lines"), "{reasoning}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn health_check_reports_unsigned_in_agy_as_authentication_error() {
+    let dir = temp_dir("unsigned-health");
+    let script = fake_agy(&dir, "unsigned-health");
+    let mut provider = AntigravityProvider::new(descriptor("default"), &script);
+    let err = provider.health_check().unwrap_err();
+    assert_eq!(err.code, ErrorCode::ProviderAuthentication);
+    assert!(err.message.contains("agy acp --login"), "{err:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resolve_command_spec_handles_acp_command_override_and_antigravity_acp() {
+    let override_spec = resolve_command_spec(Path::new("/usr/local/bin/agy acp --sandbox"));
+    assert_eq!(override_spec.program, PathBuf::from("/usr/local/bin/agy"));
+    assert_eq!(override_spec.args, ["acp", "--sandbox"]);
+    assert!(override_spec.supports_agy_profile_flags);
+
+    let acp_spec = resolve_command_spec(Path::new("/opt/bin/antigravity-acp"));
+    assert_eq!(acp_spec.program, PathBuf::from("/opt/bin/antigravity-acp"));
+    assert_eq!(acp_spec.args, ["--stdio"]);
+    assert!(!acp_spec.supports_agy_profile_flags);
 }

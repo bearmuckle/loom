@@ -325,6 +325,22 @@ pub enum ModelStreamEvent {
     Limits {
         limits: UsageLimits,
     },
+    /// Provider-reported context window utilization (used vs total tokens),
+    /// emitted by harnesses such as Antigravity that manage their own context.
+    ContextUsage {
+        used_tokens: u64,
+        total_tokens: u64,
+    },
+    /// Provider-reported turn cost in microdollars ($1e-6), emitted when a
+    /// harness reports direct billing cost instead of per-token pricing.
+    ProviderCost {
+        cost_micros: u64,
+    },
+    /// Provider-reported structured plan (for example ACP `plan` updates from
+    /// Antigravity) surfaced in Loom's plan bar without requiring a tool call.
+    Plan {
+        plan: AgentPlan,
+    },
     /// The conversation an agent harness kept for this turn; see
     /// [`ModelMessage::provider_session`]. Providers that keep no conversation
     /// of their own never emit this variant.

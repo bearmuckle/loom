@@ -19,14 +19,23 @@
 
 mod live;
 
-use std::process::{Command, Stdio};
+use std::{
+    process::{Command, Stdio},
+    sync::{Mutex, OnceLock},
+};
 
-use loom_core::AcpModelCatalogEntry;
+use loom_core::{
+    ANTIGRAVITY_AUTH_GEMINI_API_KEY, ANTIGRAVITY_AUTH_OAUTH_PERSONAL, AcpModelCatalogEntry,
+};
 use loom_harness::acp::{
     AcpClient, AcpCommandSpec, AcpEvent, AcpInitializeResult, AcpNext, AcpOptions,
-    AcpPermissionOutcome, AcpPermissionRequest, AcpSessionInfo, AcpUsageUpdate,
+    AcpPermissionOutcome, AcpPermissionRequest, AcpPlanEntry, AcpSessionInfo, AcpUsageUpdate,
+    discover_antigravity_command,
 };
-use loom_model::{ANTIGRAVITY_DEFAULT_MODEL, CLAUDE_CODE_PERMISSION_TOOL, antigravity_descriptor};
+use loom_model::{
+    ANTIGRAVITY_DEFAULT_MODEL, AgentPlan, AgentPlanStep, CLAUDE_CODE_PERMISSION_TOOL,
+    UsageLimitWindow, UsageLimits, antigravity_descriptor,
+};
 
 use super::claude_code::{
     INTERRUPT_GRACE, POLL, ReplyText, approved_inputs, call_label, decided_at, emit, pending,
@@ -40,9 +49,14 @@ const MODEL_PREFIX: &str = "antigravity:";
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long `agy models` gets to print the available model catalog.
 const MODELS_CLI_TIMEOUT: Duration = Duration::from_secs(15);
-/// The sign-in `agy` is asked for when it is not signed in yet: the Google
-/// account of the person who runs the worker.
-const AUTH_METHOD: &str = "oauth-personal";
+/// How long `agy usage` gets to report account quota windows.
+const USAGE_CLI_TIMEOUT: Duration = Duration::from_secs(5);
+/// Minimum interval between routine `agy usage` polls per binary (bypassed on
+/// rate-limit errors).
+const USAGE_POLL_COOLDOWN: Duration = Duration::from_secs(60);
+/// Environment variable selecting an explicit ACP auth method (`oauth-personal`
+/// or `gemini-api-key`).
+const AUTH_METHOD_ENV: &str = "LOOM_ANTIGRAVITY_AUTH_METHOD";
 /// The permission call argument that keeps `agy`'s conversation id.
 const ACP_SESSION_ARGUMENT: &str = "acp_session";
 /// What an `agy` conversation id is prefixed with in
@@ -217,17 +231,14 @@ impl AntigravityProvider {
     }
 
     fn command(&self) -> AcpCommandSpec {
-        let mut args = vec!["acp".to_owned()];
-        for dir in &self.additional_dirs {
-            args.push("--add-dir".to_owned());
-            args.push(dir.to_string_lossy().into_owned());
+        let mut spec = resolve_command_spec(&self.binary);
+        if spec.supports_agy_profile_flags {
+            for dir in &self.additional_dirs {
+                spec.args.push("--add-dir".to_owned());
+                spec.args.push(dir.to_string_lossy().into_owned());
+            }
         }
-        AcpCommandSpec {
-            program: self.binary.clone(),
-            args,
-            display: format!("{} acp", self.binary.display()),
-            supports_agy_profile_flags: false,
-        }
+        spec
     }
 
     /// Starts `agy acp` and opens its conversation: loading or resuming the
@@ -392,6 +403,57 @@ fn tool_name(asked: &AcpPermissionRequest) -> String {
     asked.kind.clone().unwrap_or_else(|| asked.title.clone())
 }
 
+/// Builds the [`AcpCommandSpec`] for `binary`, supporting plain `agy` paths,
+/// `antigravity-acp` binaries, and multi-token `LOOM_ANTIGRAVITY_ACP_COMMAND`
+/// overrides while preserving `["acp"]` for plain `agy`.
+fn resolve_command_spec(binary: &Path) -> AcpCommandSpec {
+    let raw = binary.to_string_lossy();
+    let trimmed = raw.trim();
+    let is_multi_token = !binary.exists() && trimmed.contains(char::is_whitespace);
+    if is_multi_token && let Ok(spec) = discover_antigravity_command(Some(trimmed), None, None) {
+        return spec;
+    }
+    let stem = binary
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or_default();
+    if stem == "antigravity-acp" {
+        return AcpCommandSpec {
+            program: binary.to_path_buf(),
+            args: vec!["--stdio".to_owned()],
+            display: "antigravity-acp".to_owned(),
+            supports_agy_profile_flags: false,
+        };
+    }
+    AcpCommandSpec {
+        program: binary.to_path_buf(),
+        args: vec!["acp".to_owned()],
+        display: format!("{} acp", binary.display()),
+        supports_agy_profile_flags: true,
+    }
+}
+
+/// Chooses the ACP `authenticate` method: explicit `LOOM_ANTIGRAVITY_AUTH_METHOD`
+/// first, then `oauth-personal` when advertised, else `gemini-api-key` when
+/// advertised and `GEMINI_API_KEY` is present in the worker environment.
+fn choose_auth_method(init: &AcpInitializeResult) -> String {
+    if let Ok(explicit) = std::env::var(AUTH_METHOD_ENV) {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
+    let advertises = |id: &str| init.auth_methods.iter().any(|method| method.id == id);
+    if advertises(ANTIGRAVITY_AUTH_OAUTH_PERSONAL) {
+        return ANTIGRAVITY_AUTH_OAUTH_PERSONAL.to_owned();
+    }
+    let has_gemini_key = std::env::var_os("GEMINI_API_KEY").is_some_and(|v| !v.is_empty());
+    if has_gemini_key && advertises(ANTIGRAVITY_AUTH_GEMINI_API_KEY) {
+        return ANTIGRAVITY_AUTH_GEMINI_API_KEY.to_owned();
+    }
+    ANTIGRAVITY_AUTH_OAUTH_PERSONAL.to_owned()
+}
+
 /// Runs `open`, signing `agy` in first when it says it needs it.
 fn signed_in<T>(
     client: &mut AcpClient,
@@ -400,9 +462,10 @@ fn signed_in<T>(
 ) -> Result<T> {
     match open(client) {
         Err(error) if error.message.contains("Authentication required") => {
+            let method = choose_auth_method(init);
             client
                 .authenticate(
-                    Some(AUTH_METHOD),
+                    Some(&method),
                     &init.auth_methods,
                     SETUP_TIMEOUT,
                     None,
@@ -456,6 +519,15 @@ fn turn_error(message: &str) -> LoomError {
     )
 }
 
+/// Running usage totals accumulated across one Antigravity turn.
+#[derive(Default)]
+struct TurnUsage {
+    tokens: TokenUsage,
+    context_used: Option<u64>,
+    context_size: Option<u64>,
+    cost_micros: Option<u64>,
+}
+
 /// Adds what one usage report says to the turn's usage. ACP reports running
 /// totals, so the larger value wins.
 fn add_usage(usage: &mut TokenUsage, update: &AcpUsageUpdate) {
@@ -467,6 +539,285 @@ fn add_usage(usage: &mut TokenUsage, update: &AcpUsageUpdate) {
     }
     if let Some(cached) = update.cached_input_tokens {
         usage.cached_input_tokens = usage.cached_input_tokens.max(cached);
+    }
+}
+
+fn record_usage_update(turn: &mut TurnUsage, update: &AcpUsageUpdate) {
+    add_usage(&mut turn.tokens, update);
+    if let Some(used) = update.context_used {
+        turn.context_used = Some(turn.context_used.map_or(used, |prev| prev.max(used)));
+    }
+    if let Some(size) = update.context_size
+        && size > 0
+    {
+        turn.context_size = Some(size);
+    }
+    if let Some(cost_usd) = update.cost_usd
+        && cost_usd.is_finite()
+        && cost_usd > 0.0
+    {
+        let micros = (cost_usd * 1_000_000.0).round() as u64;
+        turn.cost_micros = Some(turn.cost_micros.map_or(micros, |prev| prev.max(micros)));
+    }
+}
+
+/// Parses an RFC3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ` or fractional
+/// seconds) into Unix epoch seconds.
+pub(crate) fn parse_rfc3339_utc_secs(raw: &str) -> Option<u64> {
+    let s = raw.trim().strip_suffix('Z')?;
+    let (date, time) = s.split_once('T')?;
+    let mut d = date.split('-');
+    let year: i64 = d.next()?.parse().ok()?;
+    let month: u32 = d.next()?.parse().ok()?;
+    let day: u32 = d.next()?.parse().ok()?;
+    if d.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let time_whole = time.split('.').next()?;
+    let mut t = time_whole.split(':');
+    let hour: u64 = t.next()?.parse().ok()?;
+    let minute: u64 = t.next()?.parse().ok()?;
+    let second: u64 = t.next()?.parse().ok()?;
+    if t.next().is_some() || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    // Howard Hinnant's civil-from-days algorithm (proleptic Gregorian calendar).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400) as u64;
+    let m = u64::from(month);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + u64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    if days < 0 {
+        return None;
+    }
+    Some((days as u64) * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
+/// Parses `agy usage` TSV output (`<group>\t<metric>\t<pct>%\t<reset_iso>`)
+/// into Loom's [`UsageLimits`]. Selects the quota pool governing
+/// `selected_model` (Claude/GPT vs Gemini) when present.
+pub(crate) fn parse_usage_cli_output(
+    stdout: &str,
+    selected_model: Option<&str>,
+    now_secs: u64,
+) -> Option<UsageLimits> {
+    struct Row {
+        group: String,
+        window_name: String,
+        used_percent: u32,
+        resets_at: Option<u64>,
+    }
+    let mut rows = Vec::new();
+    for line in stdout.lines() {
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 3 {
+            continue;
+        }
+        let group = cols[0].trim();
+        let metric = cols[1].trim();
+        let pct_str = cols[2].trim().trim_end_matches('%');
+        let Ok(pct) = pct_str.parse::<u32>() else {
+            continue;
+        };
+        if group.is_empty() || pct > 100 {
+            continue;
+        }
+        let metric_lower = metric.to_ascii_lowercase();
+        let used_percent = if metric_lower.contains("remaining") {
+            100u32.saturating_sub(pct)
+        } else {
+            pct
+        };
+        let window_name = if metric_lower.contains("five hour") || metric_lower.contains("5 hour") {
+            "five_hour".to_owned()
+        } else if metric_lower.contains("weekly") || metric_lower.contains("seven day") {
+            "seven_day".to_owned()
+        } else {
+            metric_lower.replace(' ', "_")
+        };
+        let resets_at = cols.get(3).and_then(|ts| parse_rfc3339_utc_secs(ts));
+        rows.push(Row {
+            group: group.to_owned(),
+            window_name,
+            used_percent,
+            resets_at,
+        });
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    let wants_claude_gpt = selected_model.is_some_and(|model| {
+        let lower = model.to_ascii_lowercase();
+        lower.starts_with("claude") || lower.starts_with("gpt")
+    });
+    let matching: Vec<&Row> = rows
+        .iter()
+        .filter(|row| {
+            let lower = row.group.to_ascii_lowercase();
+            if wants_claude_gpt {
+                lower.contains("claude") || lower.contains("gpt")
+            } else {
+                lower.contains("gemini")
+            }
+        })
+        .collect();
+    let chosen: Vec<&Row> = if matching.is_empty() {
+        rows.iter().collect()
+    } else {
+        matching
+    };
+    let mut overall = "allowed";
+    let mut windows = Vec::with_capacity(chosen.len());
+    for row in chosen {
+        let win_status = if row.used_percent >= 100 {
+            overall = "rejected";
+            "rejected"
+        } else if row.used_percent >= 85 {
+            if overall == "allowed" {
+                overall = "allowed_warning";
+            }
+            "allowed_warning"
+        } else {
+            "allowed"
+        };
+        windows.push(UsageLimitWindow {
+            name: row.window_name.clone(),
+            used_percent: Some(row.used_percent),
+            resets_at: row.resets_at,
+            status: Some(win_status.to_owned()),
+        });
+    }
+    // Present 5-hour before Weekly to match Loom's inspector ordering.
+    windows.sort_by_key(|w| match w.name.as_str() {
+        "five_hour" => 0,
+        "seven_day" => 1,
+        _ => 2,
+    });
+    Some(UsageLimits {
+        status: overall.to_owned(),
+        windows,
+        using_overage: false,
+        reported_at: Some(now_secs),
+    })
+}
+
+/// Runs a short-lived CLI subcommand (`agy models`, `agy usage`) with a hard
+/// timeout, returning `(success, stdout, stderr)`.
+fn run_cli_subcommand(
+    program: &Path,
+    arg: &str,
+    timeout: Duration,
+) -> Option<(bool, String, String)> {
+    let mut child = Command::new(program)
+        .arg(arg)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let output = child.wait_with_output().ok()?;
+                return Some((
+                    status.success(),
+                    String::from_utf8_lossy(&output.stdout).into_owned(),
+                    String::from_utf8_lossy(&output.stderr).into_owned(),
+                ));
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+fn query_usage_limits(
+    binary: &Path,
+    selected_model: Option<&str>,
+    force: bool,
+) -> Option<UsageLimits> {
+    let spec = resolve_command_spec(binary);
+    if !spec.supports_agy_profile_flags {
+        return None;
+    }
+    static CACHE: OnceLock<Mutex<std::collections::HashMap<PathBuf, (Instant, String)>>> =
+        OnceLock::new();
+    let cache = CACHE.get_or_init(Mutex::default);
+    let now_instant = Instant::now();
+    let raw_output = if !force
+        && let Ok(guard) = cache.lock()
+        && let Some((fetched_at, cached)) = guard.get(&spec.program)
+        && now_instant.duration_since(*fetched_at) < USAGE_POLL_COOLDOWN
+    {
+        cached.clone()
+    } else {
+        let (ok, stdout, _) = run_cli_subcommand(&spec.program, "usage", USAGE_CLI_TIMEOUT)?;
+        if !ok {
+            return None;
+        }
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(spec.program.clone(), (now_instant, stdout.clone()));
+        }
+        stdout
+    };
+    let now_secs = loom_core::Timestamp::now().as_unix_millis() / 1_000;
+    parse_usage_cli_output(&raw_output, selected_model, now_secs)
+}
+
+fn acp_plan_to_loom_plan(entries: &[AcpPlanEntry]) -> Option<AgentPlan> {
+    let steps: Vec<AgentPlanStep> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            let content = entry.content.trim();
+            if content.is_empty() {
+                return None;
+            }
+            let prefix = match entry.status.as_deref() {
+                Some("completed") => "[done] ",
+                Some("in_progress") => "[active] ",
+                _ => "",
+            };
+            Some(AgentPlanStep {
+                id: format!("step-{}", index + 1),
+                description: format!("{prefix}{content}"),
+            })
+        })
+        .collect();
+    (!steps.is_empty()).then_some(AgentPlan { steps, title: None })
+}
+
+fn format_tool_call_line(call: &loom_harness::acp::AcpToolCall) -> String {
+    let base = if call.title.is_empty() {
+        call_label(call.kind.as_deref().unwrap_or("tool"), &call.raw_input)
+    } else {
+        shorten(&call.title)
+    };
+    let Some(first_loc) = call.locations.first() else {
+        return format!("→ {base}\n");
+    };
+    if base.contains(first_loc.as_str()) {
+        return format!("→ {base}\n");
+    }
+    let extra = call.locations.len().saturating_sub(1);
+    if extra > 0 {
+        format!("→ {base} ({} +{extra} more)\n", shorten(first_loc))
+    } else {
+        format!("→ {base} ({})\n", shorten(first_loc))
     }
 }
 
@@ -510,40 +861,16 @@ pub(crate) fn parse_models_cli_output(stdout: &str) -> Vec<AcpModelCatalogEntry>
 /// Runs `agy models` with a bounded timeout so discovery reads the model
 /// catalog directly without spawning a throwaway `agy acp` session in `/tmp`.
 fn discover_via_cli(binary: &Path) -> Option<Vec<AcpModelCatalogEntry>> {
-    let mut child = Command::new(binary)
-        .arg("models")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let deadline = Instant::now() + MODELS_CLI_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    return None;
-                }
-                let output = child.wait_with_output().ok()?;
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let entries = parse_models_cli_output(&stdout);
-                return (!entries.is_empty()).then_some(entries);
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
+    let spec = resolve_command_spec(binary);
+    if !spec.supports_agy_profile_flags {
+        return None;
     }
+    let (ok, stdout, _) = run_cli_subcommand(&spec.program, "models", MODELS_CLI_TIMEOUT)?;
+    if !ok {
+        return None;
+    }
+    let entries = parse_models_cli_output(&stdout);
+    (!entries.is_empty()).then_some(entries)
 }
 
 /// Asks the `agy` at `binary` which models it offers.
@@ -799,7 +1126,7 @@ impl ModelProvider for AntigravityProvider {
         let mut stopping = false;
         let mut stop_deadline = None;
         let mut reply = ReplyText::default();
-        let mut usage = TokenUsage::default();
+        let mut turn_usage = TurnUsage::default();
         loop {
             if !stopping && cancel.is_cancelled() {
                 stopping = true;
@@ -861,20 +1188,41 @@ impl ModelProvider for AntigravityProvider {
                 }
                 AcpEvent::ToolCall(call) => {
                     reply.tool_call();
-                    let label = if call.title.is_empty() {
-                        call_label(call.kind.as_deref().unwrap_or("tool"), &call.raw_input)
-                    } else {
-                        shorten(&call.title)
-                    };
-                    emit(sink, reasoning(format!("→ {label}\n")))?;
+                    emit(sink, reasoning(format_tool_call_line(&call)))?;
                 }
                 AcpEvent::ToolCallUpdate(update) => {
                     if update.status.as_deref() == Some("failed") {
                         let detail = update.raw_output.as_deref().unwrap_or("failed");
                         emit(sink, reasoning(format!("  ✗ {}\n", shorten(detail))))?;
+                    } else if update.status.as_deref() == Some("completed")
+                        && let Some(output) = update
+                            .raw_output
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|text| !text.is_empty())
+                    {
+                        emit(sink, reasoning(format!("  ✓ {}\n", shorten(output))))?;
                     }
                 }
-                AcpEvent::UsageUpdate(update) => add_usage(&mut usage, &update),
+                AcpEvent::UsageUpdate(update) => {
+                    record_usage_update(&mut turn_usage, &update);
+                    if let (Some(used_tokens), Some(total_tokens)) =
+                        (turn_usage.context_used, turn_usage.context_size)
+                    {
+                        emit(
+                            sink,
+                            ModelStreamEvent::ContextUsage {
+                                used_tokens,
+                                total_tokens,
+                            },
+                        )?;
+                    }
+                }
+                AcpEvent::Plan(entries) => {
+                    if let Some(plan) = acp_plan_to_loom_plan(&entries) {
+                        emit(sink, ModelStreamEvent::Plan { plan })?;
+                    }
+                }
                 AcpEvent::PermissionRequest(asked) => {
                     let tool = tool_name(&asked);
                     if approved
@@ -907,7 +1255,7 @@ impl ModelProvider for AntigravityProvider {
                 }
                 AcpEvent::PromptFinished(result) => {
                     if let Some(update) = &result.usage {
-                        add_usage(&mut usage, update);
+                        record_usage_update(&mut turn_usage, update);
                     }
                     if !queued.is_empty() {
                         let next = std::mem::take(&mut queued).join("\n\n");
@@ -926,7 +1274,32 @@ impl ModelProvider for AntigravityProvider {
                             false,
                         ));
                     }
-                    emit(sink, ModelStreamEvent::Usage { usage })?;
+                    if let (Some(used_tokens), Some(total_tokens)) =
+                        (turn_usage.context_used, turn_usage.context_size)
+                    {
+                        emit(
+                            sink,
+                            ModelStreamEvent::ContextUsage {
+                                used_tokens,
+                                total_tokens,
+                            },
+                        )?;
+                    }
+                    if let Some(cost_micros) = turn_usage.cost_micros {
+                        emit(sink, ModelStreamEvent::ProviderCost { cost_micros })?;
+                    }
+                    emit(
+                        sink,
+                        ModelStreamEvent::Usage {
+                            usage: turn_usage.tokens,
+                        },
+                    )?;
+                    let selected_model = kept.current_model.clone().or_else(|| self.model());
+                    if let Some(limits) =
+                        query_usage_limits(&self.binary, selected_model.as_deref(), false)
+                    {
+                        emit(sink, ModelStreamEvent::Limits { limits })?;
+                    }
                     emit(
                         sink,
                         ModelStreamEvent::Completed {
@@ -938,8 +1311,17 @@ impl ModelProvider for AntigravityProvider {
                     return Ok(());
                 }
                 AcpEvent::PromptFailed { message, .. } => {
+                    let error = turn_error(&loom_harness::acp::redact_acp_text(&message));
+                    if error.code == ErrorCode::ProviderRateLimited {
+                        let selected_model = kept.current_model.clone().or_else(|| self.model());
+                        if let Some(limits) =
+                            query_usage_limits(&self.binary, selected_model.as_deref(), true)
+                        {
+                            let _ = emit(sink, ModelStreamEvent::Limits { limits });
+                        }
+                    }
                     self.keep(key, kept, request);
-                    return Err(turn_error(&loom_harness::acp::redact_acp_text(&message)));
+                    return Err(error);
                 }
                 AcpEvent::StderrLine(line) => {
                     log::debug!(
@@ -959,31 +1341,47 @@ impl ModelProvider for AntigravityProvider {
                         kept.model_config_option_id = Some(opt);
                     }
                 }
-                AcpEvent::Plan(_) | AcpEvent::Other { .. } => {}
+                AcpEvent::Other { .. } => {}
             }
         }
     }
 
     fn health_check(&mut self) -> Result<()> {
-        let output = Command::new(&self.binary)
+        let spec = resolve_command_spec(&self.binary);
+        let output = Command::new(&spec.program)
             .arg("--version")
             .output()
             .map_err(|error| {
                 LoomError::new(
                     ErrorCode::ProviderUnavailable,
-                    format!("could not run '{}': {error}", self.binary.display()),
+                    format!("could not run '{}': {error}", spec.program.display()),
                     false,
                 )
             })?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(LoomError::new(
+        if !output.status.success() {
+            return Err(LoomError::new(
                 ErrorCode::ProviderUnavailable,
-                format!("'{} --version' failed", self.binary.display()),
+                format!("'{} --version' failed", spec.program.display()),
                 false,
-            ))
+            ));
         }
+        if spec.supports_agy_profile_flags
+            && let Some((false, stdout, stderr)) =
+                run_cli_subcommand(&spec.program, "usage", USAGE_CLI_TIMEOUT)
+        {
+            let combined = format!("{stdout}\n{stderr}").to_ascii_lowercase();
+            if combined.contains("not signed in")
+                || combined.contains("not logged in")
+                || combined.contains("authentication required")
+                || combined.contains("please run `agy login`")
+            {
+                let detail = loom_harness::acp::redact_acp_text(
+                    stderr.trim().lines().next().unwrap_or(stdout.trim()),
+                );
+                return Err(not_signed_in(&detail));
+            }
+        }
+        Ok(())
     }
 
     fn reset(&mut self) {

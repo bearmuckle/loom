@@ -184,7 +184,7 @@ impl ProviderRegistry {
         if let Some(binary) = harness_binary(&lookup, CLAUDE_CODE_BINARY_ENV, "claude") {
             registry.register(ProviderConfig::claude_code(binary))?;
         }
-        if let Some(binary) = harness_binary(&lookup, ANTIGRAVITY_BINARY_ENV, "agy") {
+        if let Some(binary) = antigravity_command(&lookup) {
             registry.register(ProviderConfig::antigravity(binary))?;
         }
         registry.register_configured_gateway(&lookup)?;
@@ -1773,6 +1773,22 @@ fn harness_binary(
         found.display()
     );
     Some(found.to_string_lossy().into_owned())
+}
+
+/// Resolves the Antigravity harness command from `LOOM_ANTIGRAVITY_BINARY`,
+/// `LOOM_ANTIGRAVITY_ACP_COMMAND`, or `agy` / `antigravity-acp` on `PATH`.
+/// An explicitly blank env variable disables the provider.
+fn antigravity_command(lookup: &impl Fn(&str) -> Option<String>) -> Option<String> {
+    if let Some(binary) = lookup(ANTIGRAVITY_BINARY_ENV) {
+        let binary = binary.trim();
+        return (!binary.is_empty()).then(|| binary.to_owned());
+    }
+    if let Some(command) = lookup(loom_harness::acp::ANTIGRAVITY_COMMAND_ENV) {
+        let command = command.trim();
+        return (!command.is_empty()).then(|| command.to_owned());
+    }
+    harness_binary(lookup, ANTIGRAVITY_BINARY_ENV, "agy")
+        .or_else(|| harness_binary(lookup, ANTIGRAVITY_BINARY_ENV, "antigravity-acp"))
 }
 
 fn is_executable(path: &Path) -> bool {

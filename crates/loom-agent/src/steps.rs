@@ -1032,6 +1032,51 @@ impl AgentRuntime {
                     limits,
                 });
             }
+            ModelStreamEvent::ContextUsage {
+                used_tokens,
+                total_tokens,
+            } => {
+                if total_tokens > 0 {
+                    let inspection = loom_core::ContextInspection {
+                        items: Vec::new(),
+                        total_tokens: used_tokens,
+                        included_tokens: used_tokens,
+                        omitted_tokens: 0,
+                        budget: loom_core::ContextBudget {
+                            context_window: Some(total_tokens),
+                            requested_input_tokens: None,
+                            reserved_output_tokens: 0,
+                            effective_input_tokens: Some(total_tokens),
+                        },
+                        compacted: false,
+                        summary: self.context_checkpoint.clone(),
+                    };
+                    self.context_inspection = Some(inspection.clone());
+                    self.reported_context = Some(inspection.clone());
+                    ctx.events.push(AgentEvent::ContextInspected {
+                        run_id: self.run.id,
+                        inspection,
+                    });
+                }
+            }
+            ModelStreamEvent::ProviderCost { cost_micros } => {
+                if cost_micros > 0 {
+                    self.usage.add_cost_micros(cost_micros);
+                    ctx.events.push(AgentEvent::RunUsageUpdated {
+                        run_id: self.run.id,
+                        usage: self.usage.clone(),
+                    });
+                }
+            }
+            ModelStreamEvent::Plan { plan } => {
+                if !plan.steps.is_empty() {
+                    self.plan = plan.clone();
+                    ctx.events.push(AgentEvent::PlanProposed {
+                        run_id: self.run.id,
+                        plan,
+                    });
+                }
+            }
             ModelStreamEvent::Usage { usage } => {
                 self.usage.add_tokens(
                     usage.input_tokens,
