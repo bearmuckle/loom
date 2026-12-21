@@ -178,7 +178,7 @@ impl InProcessBackend {
         u64,
     )> {
         let provider_id = self.providers.provider_id_for_model(model)?;
-        let (pin, provider) = match self.provider_credentials.run_pin(run_id) {
+        let (pin, mut provider) = match self.provider_credentials.run_pin(run_id) {
             Some(pin) if pin.provider == provider_id.as_str() => {
                 let provider = match pin.credential_id {
                     Some(_) => self.pinned_provider(session_id, &pin, model, 0)?,
@@ -194,6 +194,11 @@ impl InProcessBackend {
             }
             _ => self.provider_for_new_run(session_id, model)?,
         };
+        if provider.supports_mcp_project_tools()
+            && let Some(server) = self.acp_mcp.server_config_for_session(session_id)
+        {
+            provider.bind_mcp_servers(&[server]);
+        }
         let (input_cost_micros_per_1k, output_cost_micros_per_1k) =
             self.providers.pricing(model)?;
         Ok((

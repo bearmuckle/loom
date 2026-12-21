@@ -111,6 +111,9 @@ pub fn run_stub_stdio() {
                                     "audio": false,
                                     "embeddedContext": false
                                 },
+                                "mcpCapabilities": {
+                                    "http": true
+                                },
                                 "sessionCapabilities": {}
                             },
                             "authMethods": methods

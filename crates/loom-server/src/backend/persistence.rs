@@ -799,6 +799,7 @@ impl InProcessBackend {
         } else {
             self.persist_state()
         };
+        self.acp_mcp.shutdown();
         if let Some(persistence) = self.persistence.as_ref()
             && let Err(error) = persistence.release_exclusive_writer()
         {

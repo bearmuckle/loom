@@ -296,6 +296,7 @@ impl InProcessBackend {
         // exists, so reclaim it with the checkouts.
         for id in &deleted_ids {
             self.remove_build_cache(*id);
+            self.acp_mcp.unregister_session(*id);
         }
         // Drop every in-memory trace before the durable rows, so neither the
         // state save that follows this request nor a later request can observe

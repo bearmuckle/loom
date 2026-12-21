@@ -692,8 +692,10 @@ impl InProcessBackend {
                 .with_github_write_access(self.providers.github_write_access())
                 .with_github_repository_access(self.providers.github_repository_token().is_ok());
             let tools = self.with_read_only_command_policy(tools);
-            let tools = self.with_project_agent_tools(
+            let mut provider = provider;
+            let tools = self.with_project_agent_tools_for_provider(
                 tools,
+                provider.as_mut(),
                 runtime_state.session_id,
                 runtime_state.task.model.clone(),
                 ProjectAgentToolGrants {

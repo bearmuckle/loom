@@ -76,6 +76,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sysinfo::System;
 
+mod acp_mcp;
 mod activity_detail;
 mod auth;
 mod backend;
@@ -488,6 +489,9 @@ pub struct InProcessBackend {
     archive_gate: Mutex<()>,
     /// Project moves in flight on this worker.
     project_transfers: backend::ProjectTransfers,
+    /// Loopback HTTP MCP bridge exposing session-scoped project tools to ACP
+    /// harnesses (such as `agy acp`).
+    acp_mcp: acp_mcp::AcpMcpBridge,
     #[cfg(test)]
     fail_next_state_save: AtomicBool,
     #[cfg(test)]

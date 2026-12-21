@@ -231,6 +231,7 @@ impl InProcessBackend {
                 // build output is reclaimed with the archive, exactly as the
                 // archive request does it.
                 self.remove_build_cache(session_id);
+                self.acp_mcp.unregister_session(session_id);
                 Ok(true)
             }
             Err(error) => {
@@ -504,19 +505,31 @@ impl InProcessBackend {
         })))
     }
 
-    pub(crate) fn with_project_agent_tools(
+    /// Attaches Loom's session-scoped project tools to `tools`, and when
+    /// `provider` drives an external ACP harness (`supports_mcp_project_tools`)
+    /// also exposes the exact same `ToolExtension` over the worker's loopback
+    /// HTTP MCP bridge so the harness can delegate, message, review, and
+    /// integrate Loom sub-agents.
+    pub(crate) fn with_project_agent_tools_for_provider(
         &self,
         tools: ToolExecutor,
+        provider: &mut dyn ModelProvider,
         session_id: AgentSessionId,
         model_id: ModelId,
         grants: ProjectAgentToolGrants,
     ) -> Result<ToolExecutor> {
-        Ok(
-            match self.project_agent_tools(session_id, model_id, grants)? {
-                Some(extension) => tools.with_extension(extension),
-                None => tools,
-            },
-        )
+        match self.project_agent_tools(session_id, model_id, grants)? {
+            Some(extension) => {
+                if provider.supports_mcp_project_tools() {
+                    let server = self
+                        .acp_mcp
+                        .register_session(session_id, Arc::clone(&extension))?;
+                    provider.bind_mcp_servers(&[server]);
+                }
+                Ok(tools.with_extension(extension))
+            }
+            None => Ok(tools),
+        }
     }
 
     pub(crate) fn accept_project_agent_message(

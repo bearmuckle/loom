@@ -195,6 +195,8 @@ for line in sys.stdin:
     if meth == "initialize":
         if SCEN == "resume-only":
             caps = {{"loadSession": False, "sessionCapabilities": {{"resume": {{}}}}}}
+        elif SCEN == "mcp-http":
+            caps = {{"loadSession": True, "mcpCapabilities": {{"http": True}}}}
         else:
             caps = {{"loadSession": True}}
         out({{"jsonrpc": "2.0", "id": i, "result": {{"protocolVersion": 1, "agentCapabilities": caps, "authMethods": [{{"id": "oauth-personal", "name": "Google"}}]}}}})
@@ -1263,4 +1265,107 @@ fn auto_approve_and_deny_policies_answer_acp_permissions_in_place() {
             .any(|e| matches!(e, ModelStreamEvent::ToolCallDelta { .. }))
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_servers_are_sent_when_acp_advertises_mcp_http_and_omitted_otherwise() {
+    let server_cfg = loom_core::McpHttpServerConfig {
+        name: "loom-project".to_owned(),
+        url: "http://127.0.0.1:41234/mcp/session-1".to_owned(),
+        bearer_token: "secret-token-123".to_owned(),
+    };
+
+    // When `mcpCapabilities.http` is advertised, `session/new` carries the HTTP MCP server.
+    let dir = temp_dir("mcp-http-on");
+    let script = fake_agy(&dir, "mcp-http");
+    let mut provider = AntigravityProvider::new(descriptor("default"), &script);
+    assert!(provider.supports_mcp_project_tools());
+    provider.bind_workspace(&dir);
+    provider.bind_mcp_servers(std::slice::from_ref(&server_cfg));
+    let mut sink = loom_model::CollectingSink::default();
+    provider
+        .stream(
+            &request(vec![message(MessageRole::User, "hello")]),
+            &CancellationToken::default(),
+            &mut sink,
+        )
+        .unwrap();
+    let new_req = recorded(&dir)
+        .into_iter()
+        .find(|entry| entry.get("method").and_then(|v| v.as_str()) == Some("session/new"))
+        .expect("session/new recorded");
+    let servers = new_req["params"]["mcpServers"].as_array().unwrap();
+    assert_eq!(servers.len(), 1, "{new_req}");
+    assert_eq!(servers[0]["type"], "http");
+    assert_eq!(servers[0]["name"], "loom-project");
+    assert_eq!(servers[0]["url"], "http://127.0.0.1:41234/mcp/session-1");
+    assert_eq!(servers[0]["headers"][0]["name"], "Authorization");
+    assert_eq!(servers[0]["headers"][0]["value"], "Bearer secret-token-123");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // When `mcpCapabilities.http` is NOT advertised, `mcpServers` stays empty.
+    let dir = temp_dir("mcp-http-off");
+    let script = fake_agy(&dir, "basic");
+    let mut provider = AntigravityProvider::new(descriptor("default"), &script);
+    provider.bind_workspace(&dir);
+    provider.bind_mcp_servers(std::slice::from_ref(&server_cfg));
+    let mut sink = loom_model::CollectingSink::default();
+    provider
+        .stream(
+            &request(vec![message(MessageRole::User, "hello")]),
+            &CancellationToken::default(),
+            &mut sink,
+        )
+        .unwrap();
+    let new_req = recorded(&dir)
+        .into_iter()
+        .find(|entry| entry.get("method").and_then(|v| v.as_str()) == Some("session/new"))
+        .expect("session/new recorded");
+    assert_eq!(new_req["params"]["mcpServers"], serde_json::json!([]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn project_mcp_tools_classify_read_and_write_for_approval_policy() {
+    let read_only_policy = ApprovalPolicy {
+        read: PolicyDecision::Allow,
+        write: PolicyDecision::RequireApproval,
+        command: PolicyDecision::Deny,
+        ..ApprovalPolicy::default()
+    };
+    let ask = |title: &str| AcpPermissionRequest {
+        request_id: serde_json::json!(1),
+        session_id: Some("s-1".to_owned()),
+        tool_call_id: Some("tc-1".to_owned()),
+        title: title.to_owned(),
+        kind: Some("other".to_owned()),
+        raw_input: serde_json::json!({}),
+        options: Vec::new(),
+    };
+    assert_eq!(
+        evaluate_acp_permission(
+            &read_only_policy,
+            &ask("loom-project/list_project_children")
+        ),
+        PolicyDecision::Allow
+    );
+    assert_eq!(
+        evaluate_acp_permission(&read_only_policy, &ask("loom-project/review_project_child")),
+        PolicyDecision::Allow
+    );
+    assert_eq!(
+        evaluate_acp_permission(
+            &read_only_policy,
+            &ask("loom-project/delegate_project_task")
+        ),
+        PolicyDecision::RequireApproval
+    );
+    assert_eq!(
+        evaluate_acp_permission(
+            &read_only_policy,
+            &ask("loom-project/integrate_project_child")
+        ),
+        PolicyDecision::RequireApproval
+    );
 }

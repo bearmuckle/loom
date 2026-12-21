@@ -144,6 +144,17 @@ pub trait ModelProvider: Send {
     /// answer allowed or denied permission prompts in place without ending the
     /// turn.
     fn bind_approval_policy(&mut self, _policy: &loom_core::ApprovalPolicy) {}
+
+    /// Whether this provider can invoke Loom's session-scoped project tools
+    /// (sub-agent delegation, messaging, review, integration) through an
+    /// attached HTTP MCP server rather than native model tool calling.
+    fn supports_mcp_project_tools(&self) -> bool {
+        false
+    }
+
+    /// Tells an agent harness about loopback HTTP MCP servers hosted by the
+    /// worker for this session (such as Loom's project sub-agent tools).
+    fn bind_mcp_servers(&mut self, _servers: &[loom_core::McpHttpServerConfig]) {}
 }
 
 impl dyn ModelProvider + '_ {

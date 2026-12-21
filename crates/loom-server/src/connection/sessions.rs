@@ -245,6 +245,7 @@ impl InProcessConnection {
             self.backend.journal()?.append_session(record);
             // An archived session no longer runs, so its build output can go.
             self.backend.remove_build_cache(*child_id);
+            self.backend.acp_mcp.unregister_session(*child_id);
         }
 
         let (snapshot, record) =
@@ -259,6 +260,7 @@ impl InProcessConnection {
                 })?;
         self.backend.journal()?.append_session(record);
         self.backend.remove_build_cache(session_id);
+        self.backend.acp_mcp.unregister_session(session_id);
         // Record the archived subtree so a root restore can tell a swept
         // descendant from one that was never archived with it.
         if let Some(project) = &project

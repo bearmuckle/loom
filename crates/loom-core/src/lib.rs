@@ -109,8 +109,8 @@ pub use project::{
 pub use session::{
     ANTIGRAVITY_AUTH_GEMINI_API_KEY, ANTIGRAVITY_AUTH_OAUTH_PERSONAL, ANTIGRAVITY_HARNESS_ID,
     AcpCapabilities, AcpModelCatalogEntry, AcpSessionBackend, AgentSessionSnapshot,
-    AgentSessionState, MAX_AGENT_SESSION_GOAL_BYTES, SessionBackendDescriptor, SessionEvent,
-    SessionEventRecord, SessionManagerState, normalize_session_goal,
+    AgentSessionState, MAX_AGENT_SESSION_GOAL_BYTES, McpHttpServerConfig, SessionBackendDescriptor,
+    SessionEvent, SessionEventRecord, SessionManagerState, normalize_session_goal,
 };
 pub use time::Timestamp;
 pub use title::{

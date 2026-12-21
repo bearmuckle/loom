@@ -26,7 +26,7 @@ use std::{
 
 use loom_core::{
     ANTIGRAVITY_AUTH_GEMINI_API_KEY, ANTIGRAVITY_AUTH_OAUTH_PERSONAL, AcpModelCatalogEntry,
-    ActionKind, ApprovalPolicy, PolicyDecision,
+    ActionKind, ApprovalPolicy, McpHttpServerConfig, PolicyDecision,
 };
 use loom_harness::acp::{
     AcpClient, AcpCommandSpec, AcpEvent, AcpInitializeResult, AcpNext, AcpOptions,
@@ -75,6 +75,9 @@ pub struct AntigravityProvider {
     /// Approval policy pinned to the run, so allowed or denied ACP permission
     /// prompts can be answered in place without terminating the turn.
     approval_policy: Option<ApprovalPolicy>,
+    /// Worker-hosted loopback HTTP MCP servers attached to this session (for
+    /// example Loom's session-scoped project sub-agent tools).
+    mcp_servers: Vec<McpHttpServerConfig>,
     /// `agy`'s own id for the conversation, so later turns continue it.
     acp_session: Option<String>,
     /// How many messages of the request `agy` has already seen, counting the
@@ -99,6 +102,7 @@ impl AntigravityProvider {
             build_cache: None,
             additional_dirs: Vec::new(),
             approval_policy: None,
+            mcp_servers: Vec::new(),
             acp_session: None,
             delivered: 0,
         }
@@ -209,13 +213,20 @@ impl AntigravityProvider {
 
     /// What a process is started with; a kept process started differently is
     /// not reused. The selected model is deliberately excluded so model
-    /// switches happen in place via `session/set_model`.
+    /// switches happen in place via `session/set_model`. MCP server URLs (never
+    /// tokens) are included so adding/removing project tools respawns cleanly.
     fn launch(&self, cwd: &Path) -> String {
+        let mcp_urls: Vec<&str> = self
+            .mcp_servers
+            .iter()
+            .map(|server| server.url.as_str())
+            .collect();
         format!(
-            "{}|{}|{:?}|{:?}",
+            "{}|{}|{:?}|{:?}|{:?}",
             self.binary.display(),
             cwd.display(),
             self.additional_dirs,
+            mcp_urls,
             self.build_env()
         )
     }
@@ -257,11 +268,22 @@ impl AntigravityProvider {
             env: self.build_env(),
         })?;
         let init = client.initialize(SETUP_TIMEOUT)?;
+        let mcp_servers: &[McpHttpServerConfig] = if init.capabilities.mcp_http {
+            &self.mcp_servers
+        } else {
+            if !self.mcp_servers.is_empty() {
+                log::warn!(
+                    "[antigravity] ACP agent did not advertise mcpCapabilities.http; skipping {} MCP server(s)",
+                    self.mcp_servers.len()
+                );
+            }
+            &[]
+        };
         let loaded = if let Some(id) = self.acp_session.clone() {
             let mut resumed = None;
             if init.capabilities.load_session {
                 match signed_in(&mut client, &init, |client| {
-                    client.session_load(&id, cwd, SETUP_TIMEOUT)
+                    client.session_load_with_mcp(&id, cwd, mcp_servers, SETUP_TIMEOUT)
                 }) {
                     Ok(info) => resumed = Some(info),
                     Err(error) if error.code == ErrorCode::ProviderAuthentication => {
@@ -277,7 +299,7 @@ impl AntigravityProvider {
             }
             if resumed.is_none() && init.capabilities.resume_session {
                 match signed_in(&mut client, &init, |client| {
-                    client.session_resume(&id, cwd, SETUP_TIMEOUT)
+                    client.session_resume_with_mcp(&id, cwd, mcp_servers, SETUP_TIMEOUT)
                 }) {
                     Ok(info) => resumed = Some(info),
                     Err(error) if error.code == ErrorCode::ProviderAuthentication => {
@@ -305,7 +327,7 @@ impl AntigravityProvider {
             None => {
                 self.acp_session = None;
                 signed_in(&mut client, &init, |client| {
-                    client.session_new(cwd, SETUP_TIMEOUT)
+                    client.session_new_with_mcp(cwd, mcp_servers, SETUP_TIMEOUT)
                 })?
             }
         };
@@ -459,26 +481,61 @@ pub(crate) fn evaluate_acp_permission(
 ) -> PolicyDecision {
     let tool = tool_name(asked);
     let destructive_gated = policy.destructive != PolicyDecision::Allow;
-    let action = match tool.as_str() {
-        "read" | "search" | "think" => ActionKind::Read,
-        "edit" | "move" => ActionKind::Write,
-        "delete" => {
-            if destructive_gated {
-                ActionKind::Destructive
-            } else {
-                ActionKind::Write
+    let action = if let Some(project_action) = loom_project_mcp_action_kind(&asked.title, &tool) {
+        project_action
+    } else {
+        match tool.as_str() {
+            "read" | "search" | "think" => ActionKind::Read,
+            "edit" | "move" => ActionKind::Write,
+            "delete" => {
+                if destructive_gated {
+                    ActionKind::Destructive
+                } else {
+                    ActionKind::Write
+                }
             }
-        }
-        "fetch" => ActionKind::Network,
-        _ => {
-            if destructive_gated && command_looks_destructive(&asked.raw_input) {
-                ActionKind::Destructive
-            } else {
-                ActionKind::Command
+            "fetch" => ActionKind::Network,
+            _ => {
+                if destructive_gated && command_looks_destructive(&asked.raw_input) {
+                    ActionKind::Destructive
+                } else {
+                    ActionKind::Command
+                }
             }
         }
     };
     policy.decision(action)
+}
+
+/// Classifies Loom's own project MCP tools (exposed through the worker's
+/// `loom-project` HTTP MCP bridge) with the exact same [`ActionKind`] tiers
+/// that `ProjectAgentTools::action_kind` enforces in native tool-calling runs.
+fn loom_project_mcp_action_kind(title: &str, tool: &str) -> Option<ActionKind> {
+    let haystacks = [title, tool];
+    let has_any = |needles: &[&str]| {
+        haystacks
+            .iter()
+            .any(|text| needles.iter().any(|needle| text.contains(needle)))
+    };
+    if has_any(&[
+        "list_project_children",
+        "list_project_message_recipients",
+        "wait_for_project_children",
+        "review_project_child",
+        "read_child_file",
+        "send_project_agent_message",
+    ]) {
+        return Some(ActionKind::Read);
+    }
+    if has_any(&[
+        "delegate_project_task",
+        "delegate_project_code_task",
+        "control_project_child",
+        "integrate_project_child",
+    ]) {
+        return Some(ActionKind::Write);
+    }
+    None
 }
 
 /// Conservative detector for hard-to-reverse shell commands inside an ACP
@@ -1075,6 +1132,14 @@ impl ModelProvider for AntigravityProvider {
 
     fn bind_approval_policy(&mut self, policy: &ApprovalPolicy) {
         self.approval_policy = Some(policy.clone());
+    }
+
+    fn supports_mcp_project_tools(&self) -> bool {
+        true
+    }
+
+    fn bind_mcp_servers(&mut self, servers: &[McpHttpServerConfig]) {
+        self.mcp_servers = servers.to_vec();
     }
 
     fn stream(

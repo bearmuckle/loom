@@ -272,11 +272,22 @@ impl AcpClient {
 
     /// Starts a new ACP session rooted at `cwd` with empty `mcpServers`.
     pub fn session_new(&mut self, cwd: &Path, timeout: Duration) -> Result<AcpSessionInfo> {
+        self.session_new_with_mcp(cwd, &[], timeout)
+    }
+
+    /// Starts a new ACP session rooted at `cwd` with the supplied HTTP MCP
+    /// servers.
+    pub fn session_new_with_mcp(
+        &mut self,
+        cwd: &Path,
+        mcp_servers: &[loom_core::McpHttpServerConfig],
+        timeout: Duration,
+    ) -> Result<AcpSessionInfo> {
         let id = self.send_request(
             "session/new",
             json!({
                 "cwd": cwd.to_string_lossy(),
-                "mcpServers": [],
+                "mcpServers": encode_mcp_servers(mcp_servers),
             }),
         )?;
         let value = self.wait_for_response(id, timeout, None, &mut |_| {})?;
@@ -291,12 +302,23 @@ impl AcpClient {
         cwd: &Path,
         timeout: Duration,
     ) -> Result<AcpSessionInfo> {
+        self.session_load_with_mcp(session_id, cwd, &[], timeout)
+    }
+
+    /// Resumes an existing ACP session via `session/load` with HTTP MCP servers.
+    pub fn session_load_with_mcp(
+        &mut self,
+        session_id: &str,
+        cwd: &Path,
+        mcp_servers: &[loom_core::McpHttpServerConfig],
+        timeout: Duration,
+    ) -> Result<AcpSessionInfo> {
         let id = self.send_request(
             "session/load",
             json!({
                 "sessionId": session_id,
                 "cwd": cwd.to_string_lossy(),
-                "mcpServers": [],
+                "mcpServers": encode_mcp_servers(mcp_servers),
             }),
         )?;
         let value = self.wait_for_response(id, timeout, None, &mut |_| {})?;
@@ -311,12 +333,24 @@ impl AcpClient {
         cwd: &Path,
         timeout: Duration,
     ) -> Result<AcpSessionInfo> {
+        self.session_resume_with_mcp(session_id, cwd, &[], timeout)
+    }
+
+    /// Resumes an existing ACP session via `session/resume` with HTTP MCP
+    /// servers.
+    pub fn session_resume_with_mcp(
+        &mut self,
+        session_id: &str,
+        cwd: &Path,
+        mcp_servers: &[loom_core::McpHttpServerConfig],
+        timeout: Duration,
+    ) -> Result<AcpSessionInfo> {
         let id = self.send_request(
             "session/resume",
             json!({
                 "sessionId": session_id,
                 "cwd": cwd.to_string_lossy(),
-                "mcpServers": [],
+                "mcpServers": encode_mcp_servers(mcp_servers),
             }),
         )?;
         let value = self.wait_for_response(id, timeout, None, &mut |_| {})?;
@@ -882,6 +916,14 @@ pub(crate) fn parse_initialize_result(value: &Value) -> Result<AcpInitializeResu
         .get("embeddedContext")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let mcp_caps = caps
+        .get("mcpCapabilities")
+        .or_else(|| caps.get("mcp_capabilities"))
+        .unwrap_or(&Value::Null);
+    let mcp_http = mcp_caps
+        .get("http")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     let auth_methods = value
         .get("authMethods")
@@ -910,6 +952,7 @@ pub(crate) fn parse_initialize_result(value: &Value) -> Result<AcpInitializeResu
         prompt_image,
         prompt_audio,
         prompt_embedded_context,
+        mcp_http,
         auth_methods: auth_methods.iter().map(|m| m.id.clone()).collect(),
     };
 
@@ -920,6 +963,27 @@ pub(crate) fn parse_initialize_result(value: &Value) -> Result<AcpInitializeResu
         capabilities,
         auth_methods,
     })
+}
+
+fn encode_mcp_servers(servers: &[loom_core::McpHttpServerConfig]) -> Vec<Value> {
+    servers
+        .iter()
+        .map(|server| {
+            let mut headers = Vec::new();
+            if !server.bearer_token.is_empty() {
+                headers.push(json!({
+                    "name": "Authorization",
+                    "value": format!("Bearer {}", server.bearer_token),
+                }));
+            }
+            json!({
+                "type": "http",
+                "name": server.name,
+                "url": server.url,
+                "headers": headers,
+            })
+        })
+        .collect()
 }
 
 fn capability_present(value: Option<&Value>) -> bool {

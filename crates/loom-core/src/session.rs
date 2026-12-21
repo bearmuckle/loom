@@ -75,7 +75,30 @@ pub struct AcpCapabilities {
     #[serde(default)]
     pub prompt_embedded_context: bool,
     #[serde(default)]
+    pub mcp_http: bool,
+    #[serde(default)]
     pub auth_methods: Vec<String>,
+}
+
+/// A loopback Streamable-HTTP MCP server exposed by the worker to an external
+/// agent harness (for example ACP `session/new` `mcpServers`).
+///
+/// `Debug` redacts `bearer_token` so per-session secrets are never logged.
+#[derive(Clone, Eq, PartialEq)]
+pub struct McpHttpServerConfig {
+    pub name: String,
+    pub url: String,
+    pub bearer_token: String,
+}
+
+impl std::fmt::Debug for McpHttpServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpHttpServerConfig")
+            .field("name", &self.name)
+            .field("url", &self.url)
+            .field("bearer_token", &"<redacted>")
+            .finish()
+    }
 }
 
 impl AcpCapabilities {

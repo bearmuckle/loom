@@ -1613,6 +1613,22 @@ impl ModelProvider for SelectedModelProvider {
     fn bind_build_cache(&mut self, dir: Option<&Path>) {
         self.inner.bind_build_cache(dir);
     }
+
+    fn bind_additional_directories(&mut self, dirs: &[PathBuf]) {
+        self.inner.bind_additional_directories(dirs);
+    }
+
+    fn bind_approval_policy(&mut self, policy: &loom_core::ApprovalPolicy) {
+        self.inner.bind_approval_policy(policy);
+    }
+
+    fn supports_mcp_project_tools(&self) -> bool {
+        self.inner.supports_mcp_project_tools()
+    }
+
+    fn bind_mcp_servers(&mut self, servers: &[loom_core::McpHttpServerConfig]) {
+        self.inner.bind_mcp_servers(servers);
+    }
 }
 
 pub struct AccountingProvider {
@@ -1694,6 +1710,22 @@ impl ModelProvider for AccountingProvider {
 
     fn bind_build_cache(&mut self, dir: Option<&Path>) {
         self.inner.bind_build_cache(dir);
+    }
+
+    fn bind_additional_directories(&mut self, dirs: &[PathBuf]) {
+        self.inner.bind_additional_directories(dirs);
+    }
+
+    fn bind_approval_policy(&mut self, policy: &loom_core::ApprovalPolicy) {
+        self.inner.bind_approval_policy(policy);
+    }
+
+    fn supports_mcp_project_tools(&self) -> bool {
+        self.inner.supports_mcp_project_tools()
+    }
+
+    fn bind_mcp_servers(&mut self, servers: &[loom_core::McpHttpServerConfig]) {
+        self.inner.bind_mcp_servers(servers);
     }
 }
 

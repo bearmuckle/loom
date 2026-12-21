@@ -503,7 +503,14 @@ pause the turn via `claude_code_permission`. Loom drives `agy acp` over the
 Agent Client Protocol and keeps one process per session between turns (switching
 models in place via `session/set_model`), so an approval is answered on the
 running process; after a worker restart the next turn resumes the recorded
-`agy` conversation.
+`agy` conversation. When the ACP harness advertises HTTP MCP support
+(`mcpCapabilities.http`), the worker also exposes Loom's session-scoped project
+tools (`delegate_project_task`, `delegate_project_code_task`,
+`list_project_children`, `wait_for_project_children`, `review_project_child`,
+`integrate_project_child`, `send_project_agent_message`, and
+`control_project_child`) over a loopback HTTP MCP server authenticated with a
+per-session bearer token, so ACP sessions can drive Loom's full sub-agent and
+worktree flow.
 
 `antigravity:default` leaves the model to `agy`. Model discovery
 (`loom-cli providers discover --provider antigravity`) queries `agy models`

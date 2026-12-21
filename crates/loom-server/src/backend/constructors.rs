@@ -408,6 +408,7 @@ impl InProcessBackend {
             state_persist_gate: RwLock::new(()),
             archive_gate: Mutex::new(()),
             project_transfers: Default::default(),
+            acp_mcp: Default::default(),
             #[cfg(test)]
             fail_next_state_save: AtomicBool::new(false),
             #[cfg(test)]
