@@ -376,7 +376,77 @@ use futures_channel::oneshot;
 #[cfg(target_family = "wasm")]
 use wasm_bindgen::{JsCast, closure::Closure};
 
-type ModelSelectState = SelectState<SearchableVec<String>>;
+/// One entry in a model picker [`Select`].
+///
+/// The dropdown renders the short model name on the left and the provider name
+/// muted on the right so models stay scannable while selecting. When
+/// `compact_trigger` is set (the prompt composer), the closed trigger displays
+/// only `short_name` so long provider prefixes never push the model name out of
+/// view; `title()` stays the full `"Provider · model"` label for search and
+/// assistive technology.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ModelSelectItem {
+    pub(crate) full_label: String,
+    pub(crate) short_name: String,
+    pub(crate) provider_name: String,
+    pub(crate) compact_trigger: bool,
+}
+
+impl gpui_kit::component::select::SelectItem for ModelSelectItem {
+    type Value = String;
+
+    fn title(&self) -> gpui_kit::SharedString {
+        self.full_label.clone().into()
+    }
+
+    fn display_title(&self) -> Option<gpui_kit::AnyElement> {
+        if !self.compact_trigger {
+            return None;
+        }
+        Some(
+            div()
+                .min_w(px(0.))
+                .truncate()
+                .child(self.short_name.clone())
+                .into_any_element(),
+        )
+    }
+
+    fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let muted = gpui_kit::component::ActiveTheme::theme(cx).muted_foreground;
+        div()
+            .w_full()
+            .min_w(px(0.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .child(self.short_name.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(self.provider_name.clone()),
+            )
+    }
+
+    fn render_highlighted(&self, _: &str, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.render(window, cx)
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.full_label
+    }
+}
+
+type ModelSelectState = SelectState<SearchableVec<ModelSelectItem>>;
 
 const ACTIVE_BACKEND_NODE_ENTRY_ID: u64 = 0;
 

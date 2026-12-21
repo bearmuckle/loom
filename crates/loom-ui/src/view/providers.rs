@@ -428,6 +428,24 @@ impl LoomView {
             model_choice_labels(&self.default_models, default_provider_names);
         let items = model_choices.keys().cloned().collect::<Vec<_>>();
         let default_items = default_model_choices.keys().cloned().collect::<Vec<_>>();
+        let select_items = model_choices
+            .iter()
+            .map(|(full_label, model)| ModelSelectItem {
+                full_label: full_label.clone(),
+                short_name: model_short_label(model, active_provider_names),
+                provider_name: model_provider_label(model, active_provider_names),
+                compact_trigger: true,
+            })
+            .collect::<Vec<_>>();
+        let default_select_items = default_model_choices
+            .iter()
+            .map(|(full_label, model)| ModelSelectItem {
+                full_label: full_label.clone(),
+                short_name: model_short_label(model, default_provider_names),
+                provider_name: model_provider_label(model, default_provider_names),
+                compact_trigger: false,
+            })
+            .collect::<Vec<_>>();
         let model_value = model_choice_label(&self.model, active_provider_names);
         let default_model_value = model_choice_label(&self.default_model, default_provider_names);
         self.model_select_choices = model_choices;
@@ -440,7 +458,7 @@ impl LoomView {
         if let Some(state) = &self.model_select {
             if model_needs_sync {
                 state.update(cx, |state, cx| {
-                    state.set_items(SearchableVec::new(items.clone()), window, cx);
+                    state.set_items(SearchableVec::new(select_items.clone()), window, cx);
                     state.set_selected_value(&model_value, window, cx);
                 });
             }
@@ -451,7 +469,7 @@ impl LoomView {
                 .map(|row| IndexPath::default().row(row));
             let state = cx.new(|cx| {
                 SelectState::new(
-                    SearchableVec::new(items.clone()),
+                    SearchableVec::new(select_items.clone()),
                     selected_index,
                     window,
                     cx,
@@ -460,7 +478,7 @@ impl LoomView {
             });
             self.model_select_subscription = Some(cx.subscribe(
                 &state,
-                |view, _, event: &SelectEvent<SearchableVec<String>>, cx| {
+                |view, _, event: &SelectEvent<SearchableVec<ModelSelectItem>>, cx| {
                     if let SelectEvent::Confirm(Some(model)) = event
                         && let Some(model) = view.model_select_choices.get(model).cloned()
                     {
@@ -478,7 +496,7 @@ impl LoomView {
         if let Some(state) = &self.default_model_select {
             if default_model_needs_sync {
                 state.update(cx, |state, cx| {
-                    state.set_items(SearchableVec::new(default_items.clone()), window, cx);
+                    state.set_items(SearchableVec::new(default_select_items.clone()), window, cx);
                     state.set_selected_value(&default_model_value, window, cx);
                 });
             }
@@ -489,7 +507,7 @@ impl LoomView {
                 .map(|row| IndexPath::default().row(row));
             let state = cx.new(|cx| {
                 SelectState::new(
-                    SearchableVec::new(default_items.clone()),
+                    SearchableVec::new(default_select_items.clone()),
                     selected_index,
                     window,
                     cx,
@@ -498,7 +516,7 @@ impl LoomView {
             });
             self.default_model_select_subscription = Some(cx.subscribe(
                 &state,
-                |view, _, event: &SelectEvent<SearchableVec<String>>, cx| {
+                |view, _, event: &SelectEvent<SearchableVec<ModelSelectItem>>, cx| {
                     if let SelectEvent::Confirm(Some(model)) = event
                         && let Some(model) = view.default_model_select_choices.get(model).cloned()
                     {

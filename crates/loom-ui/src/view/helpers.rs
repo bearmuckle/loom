@@ -1235,24 +1235,77 @@ pub(crate) fn validate_model_for_node(
     }
 }
 
+/// The human-readable provider label for `model`.
+pub(crate) fn model_provider_label(
+    model: &ModelId,
+    provider_names: Option<&BTreeMap<ModelId, String>>,
+) -> String {
+    let provider = provider_names.and_then(|names| names.get(model));
+    if let Some((provider_id, _)) = model.provider_model() {
+        provider
+            .cloned()
+            .unwrap_or_else(|| crate::connection::provider_name_for_id(provider_id.as_str()))
+    } else {
+        provider.cloned().unwrap_or_else(|| "Provider".to_owned())
+    }
+}
+
+/// The short model name shown in compact surfaces like the prompt composer,
+/// stripping redundant provider/harness prefixes (e.g. `antigravity:`,
+/// `claude-code:`, `github-copilot/`, `openai/`) that are only needed while
+/// choosing a provider in the dropdown.
+pub(crate) fn model_short_label(
+    model: &ModelId,
+    provider_names: Option<&BTreeMap<ModelId, String>>,
+) -> String {
+    let provider_model = model.provider_model();
+    let provider_id = provider_model
+        .as_ref()
+        .map(|(provider, _)| provider.as_str().to_owned());
+    let raw_owned = provider_model
+        .map(|(_, raw)| raw.as_str().to_owned())
+        .unwrap_or_else(|| model.as_str().to_owned());
+    let mut raw = raw_owned.trim();
+    if let Some(pid) = provider_id.as_deref() {
+        let colon_prefix = format!("{pid}:");
+        if let Some(rest) = raw.strip_prefix(&colon_prefix) {
+            raw = rest.trim();
+        }
+    }
+    if let Some(rest) = raw.strip_prefix("antigravity:") {
+        if rest.trim() == "default" || rest.trim().is_empty() {
+            return "Antigravity (default)".to_owned();
+        }
+        return rest.trim().to_owned();
+    }
+    if let Some(rest) = raw.strip_prefix("claude-code:") {
+        if rest.trim() == "default" || rest.trim().is_empty() {
+            return "Claude Code (default)".to_owned();
+        }
+        return rest.trim().to_owned();
+    }
+    if let Some((_, rest)) = raw.rsplit_once('/')
+        && !rest.trim().is_empty()
+    {
+        raw = rest.trim();
+    }
+    if raw == "default" || raw.is_empty() {
+        return format!("{} (default)", model_provider_label(model, provider_names));
+    }
+    raw.to_owned()
+}
+
 /// Keep the provider visible in both Select options and the selected value.
 /// Model IDs remain untouched because they carry provider-specific routing.
 pub(crate) fn model_choice_label(
     model: &ModelId,
     provider_names: Option<&BTreeMap<ModelId, String>>,
 ) -> String {
-    let provider = provider_names.and_then(|names| names.get(model));
-    if let Some((provider_id, raw_model)) = model.provider_model() {
-        let provider = provider
-            .cloned()
-            .unwrap_or_else(|| crate::connection::provider_name_for_id(provider_id.as_str()));
+    let provider = model_provider_label(model, provider_names);
+    if let Some((_, raw_model)) = model.provider_model() {
         format!("{provider} · {}", raw_model.as_str())
     } else {
-        format!(
-            "{} · {}",
-            provider.map(String::as_str).unwrap_or("Provider"),
-            model.as_str()
-        )
+        format!("{provider} · {}", model.as_str())
     }
 }
 

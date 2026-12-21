@@ -336,14 +336,10 @@ impl LoomView {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_1()
                                     .items_center()
                                     .gap_1()
                                     .min_w(px(0.))
-                                    // On phone the pickers share the remaining
-                                    // width so the send action stays on the same
-                                    // row instead of dropping onto a mostly empty
-                                    // second row.
-                                    .when(layout.phone, |element| element.flex_1())
                                     .when(permissions.can_act, |element| {
                                         element.when_some(addressing.hint(), |element, hint| {
                                             element.child(self.render_recipient_hint(hint))

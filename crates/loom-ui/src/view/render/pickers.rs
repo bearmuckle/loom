@@ -52,14 +52,32 @@ impl LoomView {
         }
         if let Some(state) = &self.model_select {
             let placeholder = self.model_picker_placeholder();
+            let tooltip_text = self
+                .model_select_value
+                .clone()
+                .filter(|value| !value.is_empty())
+                .or_else(|| {
+                    (!matches!(
+                        placeholder.as_str(),
+                        "Select a model" | "No model is configured"
+                    ))
+                    .then(|| placeholder.clone())
+                });
             picker = picker.child(
                 div()
+                    .id("session-model-picker-trigger")
                     .flex()
                     .items_center()
                     .min_w(px(0.))
                     .when(phone, |element| element.flex_1())
                     .rounded_md()
                     .hover(|style| style.bg(rgb(0x293244)))
+                    .when_some(tooltip_text, |element, text| {
+                        element.tooltip(move |_, cx| {
+                            let text = text.clone();
+                            cx.new(|_| LoomTooltip { text }).into()
+                        })
+                    })
                     // Opening the picker is the on-demand trigger for provider
                     // model discovery; the refresh itself is throttled and runs
                     // off the UI thread.
@@ -72,9 +90,9 @@ impl LoomView {
                     .child(
                         Select::new(state)
                             .id("session-model-select")
-                            .max_w(if phone { px(180.) } else { px(220.) })
+                            .max_w(if phone { px(240.) } else { px(340.) })
                             .when(phone, |select| select.w_full())
-                            .menu_width(px(320.))
+                            .menu_width(if phone { px(300.) } else { px(380.) })
                             .small()
                             .appearance(false)
                             .accessibility_label("Model for this session")

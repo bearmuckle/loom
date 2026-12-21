@@ -49,6 +49,72 @@ fn qualified_model_choice_labels_disambiguate_the_same_raw_model() {
 }
 
 #[test]
+fn model_short_label_strips_redundant_provider_and_harness_prefixes() {
+    use gpui_kit::component::select::SelectItem as _;
+
+    let agy_model = ModelId::for_provider(
+        &loom_model::ProviderId::new("antigravity"),
+        &ModelId::new("antigravity:gemini-4-neon-high"),
+    );
+    assert_eq!(model_short_label(&agy_model, None), "gemini-4-neon-high");
+    assert_eq!(model_provider_label(&agy_model, None), "Antigravity");
+
+    let agy_default = ModelId::for_provider(
+        &loom_model::ProviderId::new("antigravity"),
+        &ModelId::new("antigravity:default"),
+    );
+    assert_eq!(
+        model_short_label(&agy_default, None),
+        "Antigravity (default)"
+    );
+
+    let claude_opus = ModelId::for_provider(
+        &loom_model::ProviderId::new("claude-code"),
+        &ModelId::new("claude-code:opus"),
+    );
+    assert_eq!(model_short_label(&claude_opus, None), "opus");
+
+    let copilot = ModelId::new("github-copilot/claude-sonnet-4");
+    assert_eq!(model_short_label(&copilot, None), "claude-sonnet-4");
+
+    let openrouter = ModelId::for_provider(
+        &loom_model::ProviderId::new("openrouter"),
+        &ModelId::new("anthropic/claude-sonnet-4"),
+    );
+    assert_eq!(model_short_label(&openrouter, None), "claude-sonnet-4");
+
+    // Ollama tags (`:latest`, `:32b`) are part of the model name, not a
+    // provider prefix, so they must be preserved.
+    let ollama = ModelId::for_provider(
+        &loom_model::ProviderId::new("ollama"),
+        &ModelId::new("qwen2.5-coder:32b"),
+    );
+    assert_eq!(model_short_label(&ollama, None), "qwen2.5-coder:32b");
+
+    // Compact composer items render the short name in the trigger while
+    // keeping the full `"Provider · model"` title for search and accessibility.
+    let item = ModelSelectItem {
+        full_label: model_choice_label(&agy_model, None),
+        short_name: model_short_label(&agy_model, None),
+        provider_name: model_provider_label(&agy_model, None),
+        compact_trigger: true,
+    };
+    assert_eq!(
+        item.title().as_ref(),
+        "Antigravity · antigravity:gemini-4-neon-high"
+    );
+    assert!(item.display_title().is_some());
+    assert!(item.matches("antigravity"));
+    assert!(item.matches("neon"));
+
+    let full_item = ModelSelectItem {
+        compact_trigger: false,
+        ..item
+    };
+    assert!(full_item.display_title().is_none());
+}
+
+#[test]
 fn legacy_model_choices_require_a_unique_provider() {
     let raw = ModelId::new("gpt-5");
     let openai = ModelId::for_provider(&loom_model::ProviderId::new("openai"), &raw);
