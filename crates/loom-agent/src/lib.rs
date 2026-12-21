@@ -103,6 +103,9 @@ struct StepContext {
     first_message: usize,
     /// The conversation the provider's agent harness reported for this step.
     provider_session: Option<String>,
+    /// Whether this step's provider exposes Loom's built-in tools (including
+    /// `claim_goal_reached`). Agent harnesses (`agy`, `claude`) do not.
+    can_claim_goal: bool,
 }
 
 /// A tool call the turn stops at because it needs a person.
@@ -129,6 +132,7 @@ impl StepContext {
         step_index: u32,
         activity_id: ActivityId,
         first_message: usize,
+        can_claim_goal: bool,
     ) -> Self {
         Self {
             step_id,
@@ -146,6 +150,7 @@ impl StepContext {
             deferred_block: None,
             first_message,
             provider_session: None,
+            can_claim_goal,
         }
     }
 }

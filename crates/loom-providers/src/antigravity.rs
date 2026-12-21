@@ -19,12 +19,12 @@
 
 mod live;
 
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use loom_core::AcpModelCatalogEntry;
 use loom_harness::acp::{
     AcpClient, AcpCommandSpec, AcpEvent, AcpInitializeResult, AcpNext, AcpOptions,
-    AcpPermissionOutcome, AcpPermissionRequest, AcpUsageUpdate,
+    AcpPermissionOutcome, AcpPermissionRequest, AcpSessionInfo, AcpUsageUpdate,
 };
 use loom_model::{ANTIGRAVITY_DEFAULT_MODEL, CLAUDE_CODE_PERMISSION_TOOL, antigravity_descriptor};
 
@@ -38,6 +38,8 @@ use super::*;
 const MODEL_PREFIX: &str = "antigravity:";
 /// How long `agy` gets to answer a setup request such as `initialize`.
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long `agy models` gets to print the available model catalog.
+const MODELS_CLI_TIMEOUT: Duration = Duration::from_secs(15);
 /// The sign-in `agy` is asked for when it is not signed in yet: the Google
 /// account of the person who runs the worker.
 const AUTH_METHOD: &str = "oauth-personal";
@@ -53,6 +55,8 @@ pub struct AntigravityProvider {
     cwd: Option<PathBuf>,
     /// Where this session's build output belongs, when the instance keeps one.
     build_cache: Option<PathBuf>,
+    /// Extra host directories attached to the session, passed via `--add-dir`.
+    additional_dirs: Vec<PathBuf>,
     /// `agy`'s own id for the conversation, so later turns continue it.
     acp_session: Option<String>,
     /// How many messages of the request `agy` has already seen, counting the
@@ -75,6 +79,7 @@ impl AntigravityProvider {
             binary: binary.into(),
             cwd: None,
             build_cache: None,
+            additional_dirs: Vec::new(),
             acp_session: None,
             delivered: 0,
         }
@@ -107,6 +112,13 @@ impl AntigravityProvider {
             }
             self.acp_session = None;
         }
+        let system = messages
+            .iter()
+            .filter(|message| message.role == MessageRole::System)
+            .map(|message| message.content.trim())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
         let start = messages
             .iter()
             .rposition(|message| message.role == MessageRole::Assistant)
@@ -119,7 +131,7 @@ impl AntigravityProvider {
             .collect::<Vec<_>>()
             .join("\n\n");
         const INTRO: &str = "This conversation has earlier messages, kept here as a transcript.";
-        match (recap.is_empty(), latest) {
+        let body = match (recap.is_empty(), latest) {
             (true, None) => String::new(),
             (false, None) => {
                 format!("{INTRO} Treat it as history and continue from where it stops.\n\n{recap}")
@@ -129,6 +141,11 @@ impl AntigravityProvider {
                 "{INTRO} Treat it as history and carry on with the latest messages.\n\n{recap}\n\n\
                  {latest}"
             ),
+        };
+        if system.is_empty() || body.is_empty() {
+            body
+        } else {
+            format!("[Loom session instructions]\n{system}\n\n{body}")
         }
     }
 
@@ -172,13 +189,14 @@ impl AntigravityProvider {
     }
 
     /// What a process is started with; a kept process started differently is
-    /// not reused.
+    /// not reused. The selected model is deliberately excluded so model
+    /// switches happen in place via `session/set_model`.
     fn launch(&self, cwd: &Path) -> String {
         format!(
             "{}|{}|{:?}|{:?}",
             self.binary.display(),
             cwd.display(),
-            self.model(),
+            self.additional_dirs,
             self.build_env()
         )
     }
@@ -199,17 +217,23 @@ impl AntigravityProvider {
     }
 
     fn command(&self) -> AcpCommandSpec {
+        let mut args = vec!["acp".to_owned()];
+        for dir in &self.additional_dirs {
+            args.push("--add-dir".to_owned());
+            args.push(dir.to_string_lossy().into_owned());
+        }
         AcpCommandSpec {
             program: self.binary.clone(),
-            args: vec!["acp".to_owned()],
+            args,
             display: format!("{} acp", self.binary.display()),
             supports_agy_profile_flags: false,
         }
     }
 
-    /// Starts `agy acp` and opens its conversation: the one a parked call
-    /// recorded when `agy` can load it, else a new one.
-    fn open(&mut self, cwd: &Path) -> Result<(AcpClient, String)> {
+    /// Starts `agy acp` and opens its conversation: loading or resuming the
+    /// one a parked call or previous reply recorded when `agy` supports it,
+    /// else starting a new one.
+    fn open(&mut self, cwd: &Path) -> Result<(AcpClient, AcpSessionInfo)> {
         let mut client = AcpClient::spawn(&AcpOptions {
             command: self.command(),
             cwd: cwd.to_path_buf(),
@@ -217,28 +241,50 @@ impl AntigravityProvider {
             env: self.build_env(),
         })?;
         let init = client.initialize(SETUP_TIMEOUT)?;
-        let loaded = match self.acp_session.clone() {
-            Some(id) if init.capabilities.load_session => {
+        let loaded = if let Some(id) = self.acp_session.clone() {
+            let mut resumed = None;
+            if init.capabilities.load_session {
                 match signed_in(&mut client, &init, |client| {
                     client.session_load(&id, cwd, SETUP_TIMEOUT)
                 }) {
-                    Ok(info) => Some(info),
+                    Ok(info) => resumed = Some(info),
                     Err(error) if error.code == ErrorCode::ProviderAuthentication => {
                         return Err(error);
                     }
                     Err(error) => {
                         log::warn!(
-                            "[antigravity] could not load its conversation, continuing from a \
-                             recap: {}",
+                            "[antigravity] could not load conversation '{id}': {}",
                             error.message
                         );
-                        None
                     }
                 }
             }
-            _ => None,
+            if resumed.is_none() && init.capabilities.resume_session {
+                match signed_in(&mut client, &init, |client| {
+                    client.session_resume(&id, cwd, SETUP_TIMEOUT)
+                }) {
+                    Ok(info) => resumed = Some(info),
+                    Err(error) if error.code == ErrorCode::ProviderAuthentication => {
+                        return Err(error);
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "[antigravity] could not resume conversation '{id}': {}",
+                            error.message
+                        );
+                    }
+                }
+            }
+            if resumed.is_none()
+                && (init.capabilities.load_session || init.capabilities.resume_session)
+            {
+                log::warn!("[antigravity] continuing conversation '{id}' from a transcript recap");
+            }
+            resumed
+        } else {
+            None
         };
-        let info = match loaded {
+        let mut info = match loaded {
             Some(info) => info,
             None => {
                 self.acp_session = None;
@@ -256,8 +302,9 @@ impl AntigravityProvider {
                 info.model_config_option_id.as_deref(),
                 SETUP_TIMEOUT,
             )?;
+            info.current_model_id = Some(model);
         }
-        Ok((client, info.session_id))
+        Ok((client, info))
     }
 
     /// Ends the turn with the call that asks the person to approve a request.
@@ -438,8 +485,76 @@ pub(crate) fn catalog(models: &[AcpModelCatalogEntry]) -> Vec<ModelDescriptor> {
     .collect()
 }
 
+/// Parses the tab-separated output of `agy models` (`<id>\t<display name>`),
+/// skipping status lines such as `"Fetching available models..."`.
+pub(crate) fn parse_models_cli_output(stdout: &str) -> Vec<AcpModelCatalogEntry> {
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let (id, name) = line.split_once('\t')?;
+            let id = id.trim();
+            let name = name.trim();
+            if id.is_empty() || id.contains(char::is_whitespace) {
+                return None;
+            }
+            let display_name = if name.is_empty() { id } else { name };
+            Some(AcpModelCatalogEntry {
+                id: id.to_owned(),
+                display_name: display_name.to_owned(),
+                description: None,
+            })
+        })
+        .collect()
+}
+
+/// Runs `agy models` with a bounded timeout so discovery reads the model
+/// catalog directly without spawning a throwaway `agy acp` session in `/tmp`.
+fn discover_via_cli(binary: &Path) -> Option<Vec<AcpModelCatalogEntry>> {
+    let mut child = Command::new(binary)
+        .arg("models")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + MODELS_CLI_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                let output = child.wait_with_output().ok()?;
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let entries = parse_models_cli_output(&stdout);
+                return (!entries.is_empty()).then_some(entries);
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
 /// Asks the `agy` at `binary` which models it offers.
+///
+/// Prefers `agy models` (fast and creates no throwaway conversation), falling
+/// back to ACP `initialize` + `session/new` for custom ACP binaries that do
+/// not implement the `models` subcommand.
 pub(crate) fn discover(binary: &Path) -> Result<Vec<ModelDescriptor>> {
+    if let Some(entries) = discover_via_cli(binary) {
+        return Ok(catalog(&entries));
+    }
     let cwd = std::env::temp_dir();
     let provider = AntigravityProvider::new(
         antigravity_descriptor(ANTIGRAVITY_DEFAULT_MODEL, "Antigravity"),
@@ -469,6 +584,10 @@ impl ModelProvider for AntigravityProvider {
 
     fn bind_build_cache(&mut self, dir: Option<&Path>) {
         self.build_cache = dir.map(Path::to_path_buf);
+    }
+
+    fn bind_additional_directories(&mut self, dirs: &[PathBuf]) {
+        self.additional_dirs = dirs.to_vec();
     }
 
     fn stream(
@@ -514,7 +633,100 @@ impl ModelProvider for AntigravityProvider {
                         )
                     }
                     None => {
-                        kept.drain();
+                        let stale = kept.drain();
+                        // A background task or subagent inside `agy` may have
+                        // requested permission between turns. Dropping it would
+                        // deadlock the kept process, so answer or surface it
+                        // before sending the new prompt.
+                        if let Some(asked) = stale.into_iter().rev().find_map(|event| match event {
+                            AcpEvent::PermissionRequest(asked) => Some(asked),
+                            _ => None,
+                        }) {
+                            let tool = tool_name(&asked);
+                            if approved
+                                .iter()
+                                .any(|(name, input)| *name == tool && *input == asked.raw_input)
+                            {
+                                let outcome = asked.allow_option_id().map_or(
+                                    AcpPermissionOutcome::Cancelled,
+                                    |option_id| AcpPermissionOutcome::Selected {
+                                        option_id: option_id.to_owned(),
+                                    },
+                                );
+                                kept.client
+                                    .respond_permission(&asked.request_id, &outcome)?;
+                                emit(
+                                    sink,
+                                    ModelStreamEvent::ReasoningDelta {
+                                        text: format!("  ✓ {tool} approved\n"),
+                                    },
+                                )?;
+                            } else {
+                                log::info!(
+                                    "[antigravity] agy asked to run {tool} between turns; asking \
+                                     for approval before sending the new messages"
+                                );
+                                let next = self.next_prompt(request);
+                                if !next.trim().is_empty() {
+                                    queued.insert(0, next);
+                                }
+                                let session_id = kept.session_id.clone();
+                                emit(
+                                    sink,
+                                    ModelStreamEvent::ProviderSession {
+                                        id: format!("{SESSION_TAG}{session_id}"),
+                                    },
+                                )?;
+                                emit(
+                                    sink,
+                                    ModelStreamEvent::ReasoningDelta {
+                                        text: format!(
+                                            "  ? {tool} waits for approval, asked after the last \
+                                             turn\n"
+                                        ),
+                                    },
+                                )?;
+                                self.ask_for_approval(request, sink, &asked, &session_id)?;
+                                kept.queued = queued;
+                                kept.pending = Some(live::Pending {
+                                    request_id: asked.request_id.clone(),
+                                    tool,
+                                    input: asked.raw_input.clone(),
+                                    allow: asked.allow_option_id().map(str::to_owned),
+                                    reject: asked.reject_option_id().map(str::to_owned),
+                                });
+                                self.keep(key, kept, request);
+                                return Ok(());
+                            }
+                        }
+                        // Switch the model in place on the live process when
+                        // the user picked a different Antigravity model.
+                        if let Some(desired) = self.model()
+                            && kept.current_model.as_deref() != Some(desired.as_str())
+                        {
+                            let sid = kept.session_id.clone();
+                            let opt = kept.model_config_option_id.clone();
+                            match kept.client.set_model(
+                                &sid,
+                                &desired,
+                                opt.as_deref(),
+                                SETUP_TIMEOUT,
+                            ) {
+                                Ok(()) => {
+                                    kept.current_model = Some(desired);
+                                }
+                                Err(error) => {
+                                    log::warn!(
+                                        "[antigravity] in-place model switch failed ({}), \
+                                         restarting process",
+                                        error.message
+                                    );
+                                    drop(kept);
+                                    (self.acp_session, self.delivered) = prior;
+                                    return self.stream(request, cancel, sink);
+                                }
+                            }
+                        }
                         queued.insert(0, self.next_prompt(request));
                         let prompt = queued.join("\n\n");
                         (kept, Opening::Prompt(prompt), Vec::new())
@@ -528,11 +740,18 @@ impl ModelProvider for AntigravityProvider {
                 // `open` forgets a conversation it could not load, so the
                 // prompt is built before the new one is recorded: a new
                 // conversation is given the recap, a loaded one only what is new.
-                let (client, session_id) = self.open(&cwd)?;
+                let (client, info) = self.open(&cwd)?;
                 let prompt = self.next_prompt(request);
+                let session_id = info.session_id.clone();
                 self.acp_session = Some(session_id.clone());
                 (
-                    live::Live::new(client, launch, session_id),
+                    live::Live::new(
+                        client,
+                        launch,
+                        session_id,
+                        info.current_model_id,
+                        info.model_config_option_id,
+                    ),
                     Opening::Prompt(prompt),
                     Vec::new(),
                 )
@@ -728,7 +947,19 @@ impl ModelProvider for AntigravityProvider {
                         loom_harness::acp::redact_acp_text(&line)
                     );
                 }
-                AcpEvent::Plan(_) | AcpEvent::ModelsUpdated { .. } | AcpEvent::Other { .. } => {}
+                AcpEvent::ModelsUpdated {
+                    current_model_id,
+                    model_config_option_id,
+                    ..
+                } => {
+                    if let Some(model) = current_model_id {
+                        kept.current_model = Some(model);
+                    }
+                    if let Some(opt) = model_config_option_id {
+                        kept.model_config_option_id = Some(opt);
+                    }
+                }
+                AcpEvent::Plan(_) | AcpEvent::Other { .. } => {}
             }
         }
     }

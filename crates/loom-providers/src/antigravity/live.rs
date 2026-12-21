@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use loom_harness::acp::{AcpClient, AcpNext};
+use loom_harness::acp::{AcpClient, AcpEvent, AcpNext};
 use loom_model::ModelMessage;
 
 use crate::claude_code::live::Anchor;
@@ -40,6 +40,11 @@ pub(super) struct Live {
     pub launch: String,
     /// `agy`'s id for the conversation the process holds.
     pub session_id: String,
+    /// The model currently selected on the live `agy` session, so a model
+    /// switch can call `session/set_model` in place without restarting `agy`.
+    pub current_model: Option<String>,
+    /// The ACP config option id for model selection, when advertised.
+    pub model_config_option_id: Option<String>,
     /// Where the process stands in the transcript.
     pub anchor: Anchor,
     pub pending: Option<Pending>,
@@ -50,11 +55,19 @@ pub(super) struct Live {
 }
 
 impl Live {
-    pub fn new(client: AcpClient, launch: String, session_id: String) -> Self {
+    pub fn new(
+        client: AcpClient,
+        launch: String,
+        session_id: String,
+        current_model: Option<String>,
+        model_config_option_id: Option<String>,
+    ) -> Self {
         Self {
             client,
             launch,
             session_id,
+            current_model,
+            model_config_option_id,
             anchor: Anchor::default(),
             pending: None,
             queued: Vec::new(),
@@ -71,15 +84,21 @@ impl Live {
         self.anchor.locate(messages)
     }
 
-    /// Drops what `agy` said between turns; it stays in its own conversation.
-    pub fn drain(&mut self) {
-        let mut dropped = 0;
-        while let AcpNext::Event(_) = self.client.try_next_event() {
-            dropped += 1;
+    /// Drains what `agy` said between turns so stale updates do not leak into
+    /// the next turn, returning them so any open permission request asked
+    /// between turns can still be answered instead of deadlocking the process.
+    pub fn drain(&mut self) -> Vec<AcpEvent> {
+        let mut drained = Vec::new();
+        while let AcpNext::Event(event) = self.client.try_next_event() {
+            drained.push(*event);
         }
-        if dropped > 0 {
-            log::debug!("[antigravity] agy said {dropped} things between turns");
+        if !drained.is_empty() {
+            log::debug!(
+                "[antigravity] agy said {} things between turns",
+                drained.len()
+            );
         }
+        drained
     }
 
     fn expired(&self, now: Instant) -> bool {

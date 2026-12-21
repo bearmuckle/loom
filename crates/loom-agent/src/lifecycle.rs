@@ -17,6 +17,7 @@ pub(crate) fn carries_claude_code_permissions(provider: &dyn ModelProvider) -> b
 pub(crate) fn bind_provider(provider: &mut dyn ModelProvider, tools: &ToolExecutor) {
     provider.bind_workspace(tools.root());
     provider.bind_build_cache(tools.build_cache_root());
+    provider.bind_additional_directories(&tools.attached_directories());
 }
 
 impl AgentRuntime {

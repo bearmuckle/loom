@@ -172,15 +172,24 @@ def rec(m):
     with open(REC, "a") as f: f.write(json.dumps(m) + "\n")
 if sys.argv[1:] == ["probe"]:
     sys.exit(0)
+if sys.argv[1:] == ["models"]:
+    if SCEN == "models-cli":
+        sys.stdout.write("Fetching available models...\ngemini-cli-pro\tGemini CLI Pro\ngemini-cli-flash\tGemini CLI Flash\n")
+        sys.exit(0)
+    sys.exit(1)
 rec({{"spawn": sys.argv[1:]}})
 for line in sys.stdin:
     m = json.loads(line); rec(m)
     meth, i = m.get("method"), m.get("id")
     if meth == "initialize":
-        out({{"jsonrpc": "2.0", "id": i, "result": {{"protocolVersion": 1, "agentCapabilities": {{"loadSession": True}}, "authMethods": [{{"id": "oauth-personal", "name": "Google"}}]}}}})
+        if SCEN == "resume-only":
+            caps = {{"loadSession": False, "sessionCapabilities": {{"resume": {{}}}}}}
+        else:
+            caps = {{"loadSession": True}}
+        out({{"jsonrpc": "2.0", "id": i, "result": {{"protocolVersion": 1, "agentCapabilities": caps, "authMethods": [{{"id": "oauth-personal", "name": "Google"}}]}}}})
     elif meth == "authenticate":
         out({{"jsonrpc": "2.0", "id": i, "error": {{"code": -32603, "message": "No browser is available here"}}}})
-    elif meth in ("session/new", "session/load"):
+    elif meth in ("session/new", "session/load", "session/resume"):
         if SCEN == "noload" and meth == "session/load":
             out({{"jsonrpc": "2.0", "id": i, "error": {{"code": -32002, "message": "conversation not found"}}}})
             continue
@@ -196,6 +205,16 @@ for line in sys.stdin:
             out({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": sid, "update": u}}}})
         if SCEN == "quota":
             out({{"jsonrpc": "2.0", "id": i, "error": {{"code": -32000, "message": "RESOURCE_EXHAUSTED: quota exceeded"}}}})
+            continue
+        if SCEN == "between-turns-perm" and text == "first":
+            upd({{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "first done"}}}})
+            out({{"jsonrpc": "2.0", "id": i, "result": {{"stopReason": "end_turn"}}}})
+            call = {{"toolCallId": "bg1", "title": "Run bg cmd", "kind": "execute", "rawInput": {{"command": "echo bg"}}}}
+            out({{"jsonrpc": "2.0", "id": "p-bg", "method": "session/request_permission", "params": {{"sessionId": sid, "toolCall": call, "options": [{{"optionId": "allow", "name": "Allow", "kind": "allow_once"}}, {{"optionId": "reject", "name": "Reject", "kind": "reject_once"}}]}}}})
+            answer = json.loads(sys.stdin.readline()); rec(answer)
+            chosen = answer["result"]["outcome"].get("optionId", "cancelled")
+            upd({{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "bg " + chosen}}}})
+            out({{"jsonrpc": "2.0", "id": i, "result": {{"stopReason": "end_turn"}}}})
             continue
         if "approve-me" in text:
             call = {{"toolCallId": "t1", "title": "Run rm x", "kind": "execute", "rawInput": {{"command": "rm x"}}}}
@@ -745,4 +764,210 @@ fn installed_harness_clis_are_found_on_the_path() {
     assert!(off.is_empty(), "{off:?}");
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&other);
+}
+
+#[test]
+fn a_fresh_conversation_forwards_system_instructions_once() {
+    let mut provider = AntigravityProvider::new(descriptor("default"), "agy");
+    let messages = vec![
+        message(MessageRole::System, "Repo uses Cargo."),
+        message(MessageRole::User, "hello"),
+    ];
+    let fresh = provider.next_prompt(&request(messages.clone()));
+    assert!(fresh.contains("[Loom session instructions]"), "{fresh}");
+    assert!(fresh.contains("Repo uses Cargo."), "{fresh}");
+    assert!(fresh.ends_with("\n\nhello"), "{fresh}");
+
+    provider.acp_session = Some("s-1".to_owned());
+    provider.delivered = 2;
+    let continued = provider.next_prompt(&request(vec![
+        message(MessageRole::System, "Repo uses Cargo."),
+        message(MessageRole::User, "hello"),
+        message(MessageRole::User, "follow up"),
+    ]));
+    assert_eq!(continued, "follow up");
+}
+
+#[test]
+fn parse_models_cli_output_extracts_tab_separated_entries() {
+    let output = "\
+Fetching available models...\n\
+gemini-4-neon-high\tGemini Neon (High)\n\
+\n\
+claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)\n";
+    let entries = parse_models_cli_output(output);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].id, "gemini-4-neon-high");
+    assert_eq!(entries[0].display_name, "Gemini Neon (High)");
+    assert_eq!(entries[1].id, "claude-opus-5-5-medium");
+}
+
+#[cfg(unix)]
+#[test]
+fn discovery_prefers_agy_models_cli_without_spawning_acp() {
+    let dir = temp_dir("discover-cli");
+    let script = fake_agy(&dir, "models-cli");
+    let models = discover(&script).unwrap();
+    let ids: Vec<_> = models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "antigravity:default",
+            "antigravity:gemini-cli-pro",
+            "antigravity:gemini-cli-flash",
+        ]
+    );
+    assert!(
+        recorded(&dir).is_empty(),
+        "cli discovery should not spawn `agy acp`: {:?}",
+        recorded(&dir)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn switching_model_reuses_kept_process_and_calls_set_model_in_place() {
+    let dir = temp_dir("switch-model");
+    let script = fake_agy(&dir, "basic");
+    let mut transcript = vec![message(MessageRole::User, "turn one")];
+
+    let mut p1 = AntigravityProvider::new(descriptor("gemini-pro"), &script);
+    p1.bind_workspace(&dir);
+    let mut s1 = loom_model::CollectingSink::default();
+    p1.stream(
+        &request(transcript.clone()),
+        &CancellationToken::default(),
+        &mut s1,
+    )
+    .unwrap();
+    assert_eq!(text_of(&s1), "echo: turn one");
+
+    transcript.push(message(MessageRole::Assistant, "echo: turn one"));
+    transcript.push(message(MessageRole::User, "turn two"));
+    let mut p2 = AntigravityProvider::new(descriptor("gemini-flash"), &script);
+    p2.bind_workspace(&dir);
+    let mut s2 = loom_model::CollectingSink::default();
+    p2.stream(&request(transcript), &CancellationToken::default(), &mut s2)
+        .unwrap();
+    assert_eq!(text_of(&s2), "echo: turn two");
+
+    let record = recorded(&dir);
+    let spawns = record.iter().filter(|e| e.get("spawn").is_some()).count();
+    assert_eq!(
+        spawns, 1,
+        "model switch must reuse live process: {record:?}"
+    );
+    assert!(
+        record
+            .iter()
+            .any(|e| e["method"] == "session/set_model" && e["params"]["modelId"] == "gemini-flash"),
+        "{record:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn session_resume_is_used_when_load_session_is_unavailable() {
+    let dir = temp_dir("resume-only");
+    let script = fake_agy(&dir, "resume-only");
+    let mut provider = AntigravityProvider::new(descriptor("default"), &script);
+    provider.bind_workspace(&dir);
+    let mut reply = message(MessageRole::Assistant, "earlier");
+    reply.provider_session = Some("antigravity:s-resumed".to_owned());
+    let mut sink = loom_model::CollectingSink::default();
+    provider
+        .stream(
+            &request(vec![
+                message(MessageRole::User, "start"),
+                reply,
+                message(MessageRole::User, "continue"),
+            ]),
+            &CancellationToken::default(),
+            &mut sink,
+        )
+        .unwrap();
+    let record = recorded(&dir);
+    assert!(
+        record
+            .iter()
+            .any(|e| e["method"] == "session/resume" && e["params"]["sessionId"] == "s-resumed"),
+        "{record:?}"
+    );
+    let (prompt, _) = first_prompt_and_sessions(&dir, &sink);
+    assert_eq!(prompt, "continue");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn between_turns_permission_request_is_surfaced_instead_of_dropped() {
+    let dir = temp_dir("between-turns");
+    let script = fake_agy(&dir, "between-turns-perm");
+    let mut transcript = vec![message(MessageRole::User, "first")];
+
+    let mut p1 = AntigravityProvider::new(descriptor("default"), &script);
+    p1.bind_workspace(&dir);
+    let mut s1 = loom_model::CollectingSink::default();
+    p1.stream(
+        &request(transcript.clone()),
+        &CancellationToken::default(),
+        &mut s1,
+    )
+    .unwrap();
+    assert_eq!(text_of(&s1), "first done");
+
+    // Give the background permission message a brief moment to land on stdout.
+    std::thread::sleep(Duration::from_millis(50));
+
+    transcript.push(message(MessageRole::Assistant, "first done"));
+    transcript.push(message(MessageRole::User, "second"));
+    let mut p2 = AntigravityProvider::new(descriptor("default"), &script);
+    p2.bind_workspace(&dir);
+    let mut s2 = loom_model::CollectingSink::default();
+    p2.stream(&request(transcript), &CancellationToken::default(), &mut s2)
+        .unwrap();
+    let call = s2
+        .events
+        .iter()
+        .find_map(|event| match event {
+            ModelStreamEvent::ToolCallDelta { call } => Some(call.clone()),
+            _ => None,
+        })
+        .expect("between-turns permission should surface as an approval call");
+    assert_eq!(call.name, CLAUDE_CODE_PERMISSION_TOOL);
+    assert_eq!(call.arguments["tool"], "execute");
+    assert_eq!(call.arguments["input"]["command"], "echo bg");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn attached_directories_are_passed_via_add_dir_flags() {
+    let dir = temp_dir("add-dir");
+    let extra = dir.join("extra-repo");
+    std::fs::create_dir_all(&extra).unwrap();
+    let script = fake_agy(&dir, "basic");
+    let mut provider = AntigravityProvider::new(descriptor("default"), &script);
+    provider.bind_workspace(&dir);
+    provider.bind_additional_directories(std::slice::from_ref(&extra));
+    let mut sink = loom_model::CollectingSink::default();
+    provider
+        .stream(
+            &request(vec![message(MessageRole::User, "hello")]),
+            &CancellationToken::default(),
+            &mut sink,
+        )
+        .unwrap();
+    let record = recorded(&dir);
+    let spawn = record
+        .iter()
+        .find_map(|e| e.get("spawn"))
+        .expect("spawn args");
+    assert_eq!(
+        spawn,
+        &serde_json::json!(["acp", "--add-dir", extra.to_string_lossy()])
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

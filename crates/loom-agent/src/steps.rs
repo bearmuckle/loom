@@ -29,7 +29,10 @@ pub(crate) fn system_instructions_with_builtin_guidance(
     if let Some(system_instructions) = system_instructions.filter(|text| !text.trim().is_empty()) {
         blocks.push(system_instructions.to_owned());
     }
-    if let Some(goal) = goal_instructions(goal) {
+    let has_claim_tool = tools
+        .iter()
+        .any(|tool| tool.name == ToolKind::ClaimGoalReached.name());
+    if let Some(goal) = goal_instructions(goal, has_claim_tool) {
         blocks.push(goal);
     }
     blocks.push(GENERAL_AGENT_INSTRUCTIONS.to_owned());
@@ -42,12 +45,19 @@ pub(crate) fn system_instructions_with_builtin_guidance(
 /// The standing objective a goal-driven run works against, stated on every
 /// request so it survives transcript compaction and a resumed run. The wording
 /// is what makes the goal behaviour instead of a label: keep working, finish
-/// only with a claim, and ask the user instead of stopping silently.
-pub(crate) fn goal_instructions(goal: Option<&str>) -> Option<String> {
+/// only with a claim when Loom's claim tool is available, and ask the user
+/// instead of stopping silently.
+pub(crate) fn goal_instructions(goal: Option<&str>, has_claim_tool: bool) -> Option<String> {
     let goal = goal.map(str::trim).filter(|goal| !goal.is_empty())?;
-    Some(format!(
-        "Goal-driven work:\n- The user set this goal for the session: {goal}\n- Work against the goal. Inspect, change, and verify until it is reached, and do not stop early to report progress or ask what to do next while work you can do remains.\n- The run finishes only after you call `claim_goal_reached` with the evidence that shows the goal is reached; then give the user the result.\n- If you cannot continue without a decision or information only the user can provide, call `ask_user` instead of claiming the goal."
-    ))
+    if has_claim_tool {
+        Some(format!(
+            "Goal-driven work:\n- The user set this goal for the session: {goal}\n- Work against the goal. Inspect, change, and verify until it is reached, and do not stop early to report progress or ask what to do next while work you can do remains.\n- The run finishes only after you call `claim_goal_reached` with the evidence that shows the goal is reached; then give the user the result.\n- If you cannot continue without a decision or information only the user can provide, call `ask_user` instead of claiming the goal."
+        ))
+    } else {
+        Some(format!(
+            "Goal-driven work:\n- The user set this goal for the session: {goal}\n- Work against the goal. Inspect, change, and verify until it is reached, and do not stop early while work you can do remains.\n- Report the result and verification evidence once the goal is reached, or clearly ask the user if you cannot continue without a decision or information only they can provide."
+        ))
+    }
 }
 
 impl AgentRuntime {
@@ -203,16 +213,18 @@ impl AgentRuntime {
             },
         }));
         self.provider_cursor = self.provider_cursor.saturating_add(1);
+        self.flush_prefix(events);
+        let base = self.flush_offset;
+        let token = self.control.stream_token();
+        let mut provider = self.take_provider()?;
+        let can_claim_goal = provider.descriptor().capabilities.tool_calling;
         let mut ctx = StepContext::new(
             step_id,
             self.step_index,
             model_activity_id,
             self.messages.len(),
+            can_claim_goal,
         );
-        self.flush_prefix(events);
-        let base = self.flush_offset;
-        let token = self.control.stream_token();
-        let mut provider = self.take_provider()?;
         let stream_result = provider.stream(&request, &token, &mut |event| {
             self.handle_stream_event(event, &mut ctx)
         });
@@ -1084,7 +1096,10 @@ impl AgentRuntime {
                         } else if self.continue_toward_goal(ctx) {
                             // The continuation is a user turn, and the step
                             // continues into another model request.
-                        } else if self.goal.is_some() && self.goal_claim.is_none() {
+                        } else if self.goal.is_some()
+                            && self.goal_claim.is_none()
+                            && ctx.can_claim_goal
+                        {
                             ctx.events
                                 .extend(self.finish_completed_after_unclaimed_goal());
                         } else {
@@ -1223,6 +1238,9 @@ impl AgentRuntime {
     /// claim cannot spend the session budget on empty turns; tool work between
     /// turns resets the budget because it is progress.
     fn continue_toward_goal(&mut self, ctx: &mut StepContext) -> bool {
+        if !ctx.can_claim_goal {
+            return false;
+        }
         let Some(goal) = self.goal.clone() else {
             return false;
         };

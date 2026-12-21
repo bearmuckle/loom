@@ -135,6 +135,10 @@ pub trait ModelProvider: Send {
     /// instead of inside the checkout. Providers that never run a build keep the
     /// default and ignore it.
     fn bind_build_cache(&mut self, _dir: Option<&std::path::Path>) {}
+
+    /// Tells an agent harness about extra host directories attached to the
+    /// session (for example mounted folders passed via `--add-dir`).
+    fn bind_additional_directories(&mut self, _dirs: &[std::path::PathBuf]) {}
 }
 
 impl dyn ModelProvider + '_ {

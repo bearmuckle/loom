@@ -3254,6 +3254,68 @@ fn the_claim_tool_is_only_offered_for_a_goal() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// Agent harnesses (`agy`, `claude`) do not receive Loom's tool schemas, so a
+/// session goal must not nag them to call `claim_goal_reached` or loop on
+/// unclaimed continuations.
+#[test]
+fn a_harness_provider_with_a_goal_does_not_loop_asking_for_claim_goal_reached() {
+    let root = workspace();
+    let mut runtime = context_runtime(&root);
+    let mut descriptor = loom_providers::deterministic_descriptor();
+    descriptor.capabilities.tool_calling = false;
+    runtime.provider = Some(Box::new(loom_providers::DeterministicProvider {
+        descriptor,
+        steps: vec![reply_step("Implemented and verified.")],
+        cursor: 0,
+    }));
+    runtime.set_goal(Some("Ship slices 1-4".to_owned()));
+
+    let (request, _) = runtime.model_request().unwrap();
+    let system = request
+        .messages
+        .iter()
+        .find(|m| m.role == MessageRole::System)
+        .expect("system message");
+    assert!(
+        system.content.contains("Goal-driven work:"),
+        "{}",
+        system.content
+    );
+    assert!(
+        system.content.contains("Ship slices 1-4"),
+        "{}",
+        system.content
+    );
+    assert!(
+        !system.content.contains("claim_goal_reached"),
+        "harness must not be told to call claim_goal_reached: {}",
+        system.content
+    );
+    assert!(
+        !system.content.contains("ask_user"),
+        "harness must not be told to call ask_user: {}",
+        system.content
+    );
+
+    runtime.start().unwrap();
+    assert_eq!(runtime.snapshot().state, AgentRunState::Completed);
+    assert_eq!(runtime.goal_continuations, 0);
+    assert!(
+        !runtime
+            .messages()
+            .iter()
+            .any(|m| m.name.as_deref() == Some("loom_goal_continuation"))
+    );
+    assert!(
+        !runtime
+            .snapshot()
+            .summary
+            .unwrap_or_default()
+            .contains("the goal was not claimed reached")
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// Changing the goal reopens it: a claim made for the previous goal no longer
 /// counts, and setting the same goal again is a no-op.
 #[test]

@@ -861,6 +861,24 @@ impl ToolExecutor {
         self.build_cache.as_deref()
     }
 
+    /// Real host paths of directories attached to this session's workspace.
+    ///
+    /// Agent harnesses that run outside Loom's tool executor (such as `agy acp`)
+    /// can add these with `--add-dir` so their own tools can read and edit them.
+    pub fn attached_directories(&self) -> Vec<PathBuf> {
+        let Ok(mounts) = self.workspace.mounted_directories() else {
+            return Vec::new();
+        };
+        let mut dirs: Vec<PathBuf> = mounts
+            .into_iter()
+            .map(|(_, target)| target)
+            .filter(|dir| dir.is_dir())
+            .collect();
+        dirs.sort();
+        dirs.dedup();
+        dirs
+    }
+
     pub fn workspace_root(&self) -> &Path {
         &self.root
     }
