@@ -98,20 +98,19 @@ jobs:
             # this runner image's newer glibc floor.
             deb_variant: aarch64
             archive: tar.gz
-          # macOS ships one universal binary per package: both slices are built
-          # on macos-15 (itself arm64) and combined with `lipo`. Only modern
-          # macOS is supported: both slices are built for macOS 14 and newer
-          # (`MACOSX_DEPLOYMENT_TARGET` below), so nothing is kept compatible
-          # with older systems.
+          # macOS ships Apple silicon only, built for macOS 14 and newer
+          # (`MACOSX_DEPLOYMENT_TARGET` below). The archive keeps the name
+          # `macos-universal` from when it also carried an Intel slice, because
+          # installed workers and `scripts/install.sh` look the asset up by it.
           - name: macos-universal
             os: macos-15
-            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
-            target: ""
-            bin_dir: target/universal/release
+            rust_targets: aarch64-apple-darwin
+            target: aarch64-apple-darwin
+            bin_dir: target/aarch64-apple-darwin/release
             exe: ""
             appimage_arch: ""
             archive: tar.gz
-            universal: true
+            apple_silicon: true
           - name: windows-x86_64
             os: windows-latest
             rust_targets: x86_64-pc-windows-msvc
@@ -173,37 +172,13 @@ jobs:
         shell: bash
         run: echo "LOOM_GIT_REVISION=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_ENV"
       - name: Build client and server
-        if: ${{ !matrix.universal }}
+        if: ${{ !matrix.apple_silicon }}
         run: cargo build --release --locked --package loom-ui --package loom-server --target ${{ matrix.target }}
-      - name: Build client and server (apple silicon slice)
-        if: matrix.universal
+      - name: Build client and server (apple silicon)
+        if: matrix.apple_silicon
         env:
           MACOSX_DEPLOYMENT_TARGET: "14.0"
-        run: cargo build --release --locked --package loom-ui --package loom-server --target aarch64-apple-darwin
-      - name: Build client and server (intel slice)
-        if: matrix.universal
-        env:
-          MACOSX_DEPLOYMENT_TARGET: "14.0"
-        run: cargo build --release --locked --package loom-ui --package loom-server --target x86_64-apple-darwin
-      - name: Combine the macOS slices
-        if: matrix.universal
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p target/universal/release
-          for bin in loom-ui loom-server; do
-            lipo -create \
-              "target/aarch64-apple-darwin/release/$bin" \
-              "target/x86_64-apple-darwin/release/$bin" \
-              -output "target/universal/release/$bin"
-            archs="$(lipo -archs "target/universal/release/$bin")"
-            echo "$bin: $archs"
-            # A universal archive must not silently lose a slice.
-            case "$archs" in
-              *x86_64*arm64* | *arm64*x86_64*) ;;
-              *) echo "$bin is not universal: $archs" >&2; exit 1 ;;
-            esac
-          done
+        run: cargo build --release --locked --package loom-ui --package loom-server --target ${{ matrix.target }}
       - name: Verify the binaries report the release tag
         shell: bash
         run: |

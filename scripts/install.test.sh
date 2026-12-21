@@ -26,7 +26,8 @@ refuse() { # description, command...: the command must fail
 case "$(uname -s)-$(uname -m)" in
     Linux-x86_64 | Linux-amd64) platform=linux-x86_64 ;;
     Linux-aarch64 | Linux-arm64) platform=linux-aarch64 ;;
-    Darwin-*) platform=macos-universal ;;
+    Darwin-arm64) platform=macos-universal ;;
+    Darwin-*) echo "skipped: no release platform for this machine"; exit 0 ;;
     *) echo "skipped: no release platform for this machine"; exit 0 ;;
 esac
 

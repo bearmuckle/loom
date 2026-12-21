@@ -109,7 +109,7 @@ release must name it as the minimum client version.
 
 ## Installing from a release
 
-`scripts/install.sh` installs a release on Linux (x86_64, aarch64) or macOS 14 or newer. It
+`scripts/install.sh` installs a release on Linux (x86_64, aarch64) or macOS 14 or newer on Apple silicon. It
 is attached to every release and published with the browser client, so either
 URL serves the same script:
 
@@ -201,7 +201,7 @@ cargo run -p loom-shell --bin loom -- --ssh-remove user@host      # uninstall (k
 
 What happens, using only the system `ssh`:
 
-1. `uname -sm` picks the release platform (Linux x86_64 or aarch64, or macOS).
+1. `uname -sm` picks the release platform (Linux x86_64 or aarch64, or Apple silicon macOS).
 2. Tailscale is checked first, so a machine that cannot be published is left
    unchanged.
 3. The client downloads the `loom-server` release that matches its own version,

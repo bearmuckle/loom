@@ -64,6 +64,10 @@ fn maps_uname_output_to_release_platforms() {
     assert_eq!(parse_uname("Linux x86_64\n").unwrap(), "linux-x86_64");
     assert_eq!(parse_uname("Linux aarch64").unwrap(), "linux-aarch64");
     assert_eq!(parse_uname("Darwin arm64").unwrap(), "macos-universal");
+    assert!(
+        parse_uname("Darwin x86_64").is_err(),
+        "no Intel Mac release"
+    );
     assert_eq!(
         parse_uname("FreeBSD amd64").unwrap_err().code,
         ErrorCode::UnsupportedCapability

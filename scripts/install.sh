@@ -118,7 +118,7 @@ detect_platform() {
             ;;
         Darwin)
             case "$arch" in
-                x86_64 | arm64 | aarch64) echo "macos-universal" ;;
+                arm64 | aarch64) echo "macos-universal" ;;
                 *) return 1 ;;
             esac
             ;;

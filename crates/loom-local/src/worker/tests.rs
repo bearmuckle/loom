@@ -139,7 +139,7 @@ fn platforms_and_asset_names_match_the_release_workflow() {
     assert_eq!(platform_label("linux", "x86_64"), Some("linux-x86_64"));
     assert_eq!(platform_label("linux", "aarch64"), Some("linux-aarch64"));
     assert_eq!(platform_label("macos", "aarch64"), Some("macos-universal"));
-    assert_eq!(platform_label("macos", "x86_64"), Some("macos-universal"));
+    assert_eq!(platform_label("macos", "x86_64"), None);
     assert_eq!(platform_label("windows", "x86_64"), Some("windows-x86_64"));
     assert_eq!(platform_label("freebsd", "x86_64"), None);
     assert_eq!(

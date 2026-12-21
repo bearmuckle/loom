@@ -46,7 +46,9 @@ pub fn platform_label(os: &str, arch: &str) -> Option<&'static str> {
     match (os, arch) {
         ("linux", "x86_64") => Some("linux-x86_64"),
         ("linux", "aarch64") => Some("linux-aarch64"),
-        ("macos", "x86_64" | "aarch64") => Some("macos-universal"),
+        // Apple silicon only; the archive keeps its old "universal" name so
+        // installed workers still find it.
+        ("macos", "aarch64") => Some("macos-universal"),
         ("windows", "x86_64") => Some("windows-x86_64"),
         _ => None,
     }
