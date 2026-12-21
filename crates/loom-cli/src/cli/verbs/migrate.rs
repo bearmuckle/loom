@@ -8,12 +8,14 @@
 use std::{io::Write, path::PathBuf};
 
 use loom_core::{
-    AgentSessionId, LoomError, ProjectMigrationPreflight, ProjectMigrationWarning,
-    ProjectMigrationWarningKind, RequestId, WorkspaceId,
+    AgentSessionId, LoomError, ProjectDetachedSource, ProjectMigrationPreflight,
+    ProjectMigrationWarning, ProjectMigrationWarningKind, RequestId, WorkspaceId,
+    is_remote_repository_source,
 };
 use loom_protocol::{
-    ClientRequest, ProjectRequest, ProjectResponse, ServerResponse, SessionRequest,
-    SessionResponse, WorkspaceRequest, WorkspaceResponse,
+    ClientRequest, FilesystemRequest, FilesystemResponse, ProjectRequest, ProjectResponse,
+    RepositoryRequest, RepositoryResponse, ServerResponse, SessionRequest, SessionResponse,
+    WorkspaceRequest, WorkspaceResponse,
 };
 use serde_json::{Value, json};
 
@@ -102,6 +104,7 @@ pub(crate) async fn migrate_between<S: Client, T: Client>(
         Some(workspace_id) => workspace_id,
         None => latest_workspace(&mut target).await?,
     };
+    let (mounted_paths, source_repos) = read_source_repositories(&mut source, project_id).await;
 
     let upload_id = RequestId::new().to_string();
     let mut offset = 0_u64;
@@ -165,17 +168,6 @@ pub(crate) async fn migrate_between<S: Client, T: Client>(
             out,
             &format!("copied {project_id}: {sessions} session(s), {offset} bytes\n"),
         )?;
-        for source in &detached {
-            emit(
-                out,
-                &format!(
-                    "attach again on the target: session {} '{}' from {}\n",
-                    source.session_id,
-                    escape(&source.path),
-                    escape(&source.source)
-                ),
-            )?;
-        }
     }
 
     let archived = !args.keep_source;
@@ -194,7 +186,49 @@ pub(crate) async fn migrate_between<S: Client, T: Client>(
             return Err(Failure::unexpected(request_id, "session archive"));
         }
     }
+    let (reattached, reattach_failures, detached) = reattach_remote_repositories(
+        &mut target,
+        project_id,
+        &mounted_paths,
+        &source_repos,
+        detached,
+    )
+    .await;
     if text {
+        for source in &reattached {
+            emit(
+                out,
+                &format!(
+                    "reattached repository on the target: session {} '{}' from {}\n",
+                    source.session_id,
+                    escape(&source.path),
+                    escape(&source.source)
+                ),
+            )?;
+        }
+        for (source, reason) in &reattach_failures {
+            emit(
+                out,
+                &format!(
+                    "could not reattach repository on the target: session {} '{}' from {}: {}\n",
+                    source.session_id,
+                    escape(&source.path),
+                    escape(&source.source),
+                    escape(reason)
+                ),
+            )?;
+        }
+        for source in &detached {
+            emit(
+                out,
+                &format!(
+                    "attach again on the target: session {} '{}' from {}\n",
+                    source.session_id,
+                    escape(&source.path),
+                    escape(&source.source)
+                ),
+            )?;
+        }
         emit(
             out,
             if archived {
@@ -211,6 +245,23 @@ pub(crate) async fn migrate_between<S: Client, T: Client>(
         "bytes": offset,
         "digest": digest,
         "source_archived": archived,
+        "reattached": reattached
+            .iter()
+            .map(|source| json!({
+                "session_id": source.session_id.to_string(),
+                "path": source.path,
+                "source": source.source,
+            }))
+            .collect::<Vec<_>>(),
+        "reattach_failures": reattach_failures
+            .iter()
+            .map(|(source, reason)| json!({
+                "session_id": source.session_id.to_string(),
+                "path": source.path,
+                "source": source.source,
+                "reason": reason,
+            }))
+            .collect::<Vec<_>>(),
         "detached": detached
             .iter()
             .map(|source| json!({
@@ -222,6 +273,134 @@ pub(crate) async fn migrate_between<S: Client, T: Client>(
         "preflight": preflight_json(&preflight),
     });
     Ok(Outcome::new(data, source.primary))
+}
+
+async fn read_source_repositories<C: Client>(
+    source: &mut Caller<'_, C>,
+    project_id: AgentSessionId,
+) -> (Vec<String>, Vec<(String, String)>) {
+    let mounted_paths = match source
+        .call(ClientRequest::Filesystem(
+            FilesystemRequest::ListSessionDirectories {
+                session_id: project_id,
+            },
+        ))
+        .await
+    {
+        Ok((
+            _,
+            ServerResponse::Filesystem(FilesystemResponse::SessionDirectories { directories }),
+        )) => directories.into_iter().map(|dir| dir.path).collect(),
+        _ => Vec::new(),
+    };
+    let repositories = match source
+        .call(ClientRequest::Repository(
+            RepositoryRequest::ListSessionRepositories {
+                session_id: project_id,
+            },
+        ))
+        .await
+    {
+        Ok((
+            _,
+            ServerResponse::Repository(RepositoryResponse::SessionRepositories { repositories }),
+        )) => repositories
+            .into_iter()
+            .filter(|repo| {
+                !mounted_paths
+                    .iter()
+                    .any(|mount| path_is_within(&repo.path, mount))
+            })
+            .map(|repo| (repo.path, repo.source))
+            .collect(),
+        _ => Vec::new(),
+    };
+    (mounted_paths, repositories)
+}
+
+async fn reattach_remote_repositories<C: Client>(
+    target: &mut Caller<'_, C>,
+    project_id: AgentSessionId,
+    mounted_paths: &[String],
+    source_repos: &[(String, String)],
+    detached: Vec<ProjectDetachedSource>,
+) -> (
+    Vec<ProjectDetachedSource>,
+    Vec<(ProjectDetachedSource, String)>,
+    Vec<ProjectDetachedSource>,
+) {
+    let mut candidates: Vec<(String, String)> = Vec::new();
+    for (path, url) in source_repos {
+        if is_remote_repository_source(url)
+            && !candidates.iter().any(|(existing, _)| existing == path)
+        {
+            candidates.push((path.clone(), url.clone()));
+        }
+    }
+    for entry in &detached {
+        if entry.session_id == project_id
+            && !mounted_paths
+                .iter()
+                .any(|mount| path_is_within(&entry.path, mount))
+            && is_remote_repository_source(&entry.source)
+            && !candidates
+                .iter()
+                .any(|(existing, _)| existing == &entry.path)
+        {
+            candidates.push((entry.path.clone(), entry.source.clone()));
+        }
+    }
+
+    let mut reattached = Vec::new();
+    let mut failures = Vec::new();
+    for (path, url) in &candidates {
+        let entry = ProjectDetachedSource {
+            session_id: project_id,
+            path: path.clone(),
+            source: url.clone(),
+        };
+        match target
+            .call(ClientRequest::Repository(
+                RepositoryRequest::AttachSessionRepository {
+                    session_id: project_id,
+                    source: url.clone(),
+                    path: path.clone(),
+                    revision: None,
+                    reuse_local: true,
+                },
+            ))
+            .await
+        {
+            Ok((
+                _,
+                ServerResponse::Repository(RepositoryResponse::SessionRepositoryAttached(_)),
+            )) => {
+                reattached.push(entry);
+            }
+            Ok((_, _)) => {
+                failures.push((entry, "unexpected response attaching repository".to_owned()));
+            }
+            Err(Failure::Server { error, .. } | Failure::Transport { error, .. }) => {
+                failures.push((entry, error.message));
+            }
+            Err(other) => {
+                failures.push((entry, format!("{other:?}")));
+            }
+        }
+    }
+
+    let remaining_detached = detached
+        .into_iter()
+        .filter(|entry| {
+            !(entry.session_id == project_id
+                && candidates.iter().any(|(path, _)| path == &entry.path))
+        })
+        .collect();
+    (reattached, failures, remaining_detached)
+}
+
+fn path_is_within(path: &str, mount: &str) -> bool {
+    path == mount || path.starts_with(&format!("{mount}/"))
 }
 
 /// Opens the target connection with the global transport settings and the

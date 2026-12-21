@@ -104,7 +104,7 @@ pub use project::{
     ProjectWorktreeBaseRefresh, ProjectWorktreeCleanupDisposition, ProjectWorktreeIntegration,
     ProjectWorktreeIntegrationStrategy, ProjectWorktreeLandedBy, ProjectWorktreeRebase,
     ProjectWorktreeRecord, ProjectWorktreeScopeOverride, ProjectWorktreeStatus,
-    TaskContextReference, normalize_project_child_scope_path,
+    TaskContextReference, is_remote_repository_source, normalize_project_child_scope_path,
 };
 pub use session::{
     ANTIGRAVITY_AUTH_GEMINI_API_KEY, ANTIGRAVITY_AUTH_OAUTH_PERSONAL, ANTIGRAVITY_HARNESS_ID,

@@ -9,7 +9,7 @@
 use super::*;
 use loom_core::{
     ProjectDetachedSource, ProjectMigrationPreflight, ProjectMigrationWarning,
-    ProjectMigrationWarningKind,
+    ProjectMigrationWarningKind, is_remote_repository_source,
 };
 
 /// How much one export request asks for; the worker caps it too.
@@ -33,9 +33,23 @@ pub(crate) enum MigrationPhase {
         received: u64,
         total: u64,
     },
+    /// Cloning remote Git repositories onto the target worker.
+    Reattaching {
+        current: usize,
+        total: usize,
+        path: String,
+    },
     Done(MigrationOutcome),
     /// The move stopped. Nothing was archived on the source.
     Failed(String),
+}
+
+/// A remote Git repository that could not be cloned automatically onto the
+/// target worker after the project moved.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct MigrationReattachFailure {
+    pub(crate) source: ProjectDetachedSource,
+    pub(crate) reason: String,
 }
 
 /// What a finished move did.
@@ -46,7 +60,12 @@ pub(crate) struct MigrationOutcome {
     /// Set when the copy is on the target but archiving the source failed, so
     /// the project exists on both workers.
     pub(crate) source_not_archived: Option<String>,
-    /// Attachments the target dropped because their files did not move.
+    /// Remote Git repositories cloned onto the target worker during the move.
+    pub(crate) reattached: Vec<ProjectDetachedSource>,
+    /// Remote Git repositories that could not be cloned onto the target worker.
+    pub(crate) reattach_failures: Vec<MigrationReattachFailure>,
+    /// Remaining local-only attachments the target dropped because their files
+    /// did not move.
     pub(crate) detached: Vec<ProjectDetachedSource>,
 }
 
@@ -323,6 +342,11 @@ impl LoomView {
             .map(|workspace| workspace.id);
         cx.notify();
         cx.spawn(async move |view, cx| {
+            // Read the source root's attached repositories and mounted folders
+            // before exporting and archiving so remote Git repositories (and
+            // older records whose origin URL is only known from the checkout)
+            // can be cloned onto the target right after import.
+            let (mounted_paths, source_repos) = read_source_repositories(&source, project_id).await;
             let result = copy_project(
                 &source,
                 &target,
@@ -361,10 +385,35 @@ impl LoomView {
                         }
                         Err(error) => Some(error.message),
                     };
+                    let (reattached, reattach_failures, detached) = reattach_remote_repositories(
+                        &target,
+                        project_id,
+                        &mounted_paths,
+                        &source_repos,
+                        detached,
+                        |current, total, path| {
+                            view.update(cx, |view, cx| {
+                                if let Some(dialog) = view.migration_dialog.as_mut()
+                                    && dialog.project_id == project_id
+                                {
+                                    dialog.phase = MigrationPhase::Reattaching {
+                                        current,
+                                        total,
+                                        path,
+                                    };
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                        },
+                    )
+                    .await;
                     Ok(MigrationOutcome {
                         target_name,
                         sessions,
                         source_not_archived,
+                        reattached,
+                        reattach_failures,
                         detached,
                     })
                 }
@@ -496,4 +545,174 @@ async fn copy_project(
             response => return Err(unexpected_response("project import", response)),
         }
     }
+}
+
+/// Reads the project root's mounted directory paths and attached repositories
+/// from the source worker before the move archives it.
+///
+/// Listing repositories on the source worker also resolves legacy display-name
+/// records from their checkout's `origin` remote URL. Errors degrade to empty
+/// lists so a read failure never blocks the move itself.
+async fn read_source_repositories(
+    source: &BackendWorker,
+    project_id: AgentSessionId,
+) -> (Vec<String>, Vec<(String, String)>) {
+    let mounted_paths = match call(
+        source,
+        ClientRequest::Filesystem(FilesystemRequest::ListSessionDirectories {
+            session_id: project_id,
+        }),
+    )
+    .await
+    {
+        Ok(ServerResponse::Filesystem(FilesystemResponse::SessionDirectories { directories })) => {
+            directories.into_iter().map(|dir| dir.path).collect()
+        }
+        Ok(response) => {
+            log::warn!(
+                "[loom-ui] unexpected response reading mounted directories before moving {project_id}: {response:?}"
+            );
+            Vec::new()
+        }
+        Err(error) => {
+            log::warn!(
+                "[loom-ui] could not list mounted directories before moving {project_id}: {}",
+                error.message
+            );
+            Vec::new()
+        }
+    };
+    let repositories = match call(
+        source,
+        ClientRequest::Repository(RepositoryRequest::ListSessionRepositories {
+            session_id: project_id,
+        }),
+    )
+    .await
+    {
+        Ok(ServerResponse::Repository(RepositoryResponse::SessionRepositories {
+            repositories,
+        })) => repositories
+            .into_iter()
+            .filter(|repo| {
+                !mounted_paths
+                    .iter()
+                    .any(|mount| path_is_within(&repo.path, mount))
+            })
+            .map(|repo| (repo.path, repo.source))
+            .collect(),
+        Ok(response) => {
+            log::warn!(
+                "[loom-ui] unexpected response reading repositories before moving {project_id}: {response:?}"
+            );
+            Vec::new()
+        }
+        Err(error) => {
+            log::warn!(
+                "[loom-ui] could not list repositories before moving {project_id}: {}",
+                error.message
+            );
+            Vec::new()
+        }
+    };
+    (mounted_paths, repositories)
+}
+
+/// Re-clones every remote Git repository attached to `project_id` onto
+/// `target`, returning what was reattached, what failed to clone, and the
+/// remaining local-only detached entries.
+async fn reattach_remote_repositories(
+    target: &BackendWorker,
+    project_id: AgentSessionId,
+    mounted_paths: &[String],
+    source_repos: &[(String, String)],
+    detached: Vec<ProjectDetachedSource>,
+    mut progress: impl FnMut(usize, usize, String),
+) -> (
+    Vec<ProjectDetachedSource>,
+    Vec<MigrationReattachFailure>,
+    Vec<ProjectDetachedSource>,
+) {
+    let mut candidates: Vec<(String, String)> = Vec::new();
+    for (path, url) in source_repos {
+        if is_remote_repository_source(url)
+            && !candidates.iter().any(|(existing, _)| existing == path)
+        {
+            candidates.push((path.clone(), url.clone()));
+        }
+    }
+    for entry in &detached {
+        if entry.session_id == project_id
+            && !mounted_paths
+                .iter()
+                .any(|mount| path_is_within(&entry.path, mount))
+            && is_remote_repository_source(&entry.source)
+            && !candidates
+                .iter()
+                .any(|(existing, _)| existing == &entry.path)
+        {
+            candidates.push((entry.path.clone(), entry.source.clone()));
+        }
+    }
+
+    let total = candidates.len();
+    let mut reattached = Vec::new();
+    let mut failures = Vec::new();
+    for (index, (path, url)) in candidates.iter().enumerate() {
+        progress(index + 1, total, path.clone());
+        let entry = ProjectDetachedSource {
+            session_id: project_id,
+            path: path.clone(),
+            source: url.clone(),
+        };
+        let response = call(
+            target,
+            ClientRequest::Repository(RepositoryRequest::AttachSessionRepository {
+                session_id: project_id,
+                source: url.clone(),
+                path: path.clone(),
+                revision: None,
+                reuse_local: true,
+            }),
+        )
+        .await;
+        match response {
+            Ok(ServerResponse::Repository(RepositoryResponse::SessionRepositoryAttached(_))) => {
+                reattached.push(entry);
+            }
+            Ok(response) => {
+                let reason = unexpected_response("repository attachment", response).message;
+                log::warn!(
+                    "[loom-ui] could not reattach {url} at {path} on moved project {project_id}: {reason}"
+                );
+                failures.push(MigrationReattachFailure {
+                    source: entry,
+                    reason,
+                });
+            }
+            Err(error) => {
+                log::warn!(
+                    "[loom-ui] could not reattach {url} at {path} on moved project {project_id}: {}",
+                    error.message
+                );
+                failures.push(MigrationReattachFailure {
+                    source: entry,
+                    reason: error.message,
+                });
+            }
+        }
+    }
+
+    let remaining_detached = detached
+        .into_iter()
+        .filter(|entry| {
+            !(entry.session_id == project_id
+                && candidates.iter().any(|(path, _)| path == &entry.path))
+        })
+        .collect();
+    (reattached, failures, remaining_detached)
+}
+
+fn path_is_within(path: &str, mount: &str) -> bool {
+    path == mount || path.starts_with(&format!("{mount}/"))
 }

@@ -342,6 +342,8 @@ pub(crate) fn used_capabilities(verb: &Verb) -> CapabilitySet {
                 Capability::ReadProject,
                 Capability::MigrateProject,
                 Capability::ReadAgentSession,
+                Capability::ReadSessionFilesystem,
+                Capability::ManageSessionRepositories,
                 Capability::ManageWorkspaces,
                 Capability::ControlAgentSession,
             ]);

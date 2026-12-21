@@ -62,6 +62,25 @@ impl LoomView {
                         .child(text),
                 );
             }
+            MigrationPhase::Reattaching {
+                current,
+                total,
+                path,
+            } => {
+                let text = format!(
+                    "Cloning repositories on the new worker… ({current} of {total}): {path}"
+                );
+                card = card.child(
+                    div()
+                        .id("project-migration-reattaching")
+                        .test_support()
+                        .role(Role::Status)
+                        .aria_label(text.clone())
+                        .text_sm()
+                        .text_color(rgb(0xb7c0d0))
+                        .child(text),
+                );
+            }
             MigrationPhase::Done(outcome) => {
                 card = card
                     .child(
@@ -88,14 +107,54 @@ impl LoomView {
                                 )),
                         )
                     });
-                if !outcome.detached.is_empty() {
+                if !outcome.reattached.is_empty() {
                     card = card
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(rgb(0x8f98a6))
-                                .child("Attach again on the new worker, the files did not move:"),
+                                .child(format!("Cloned on {}:", outcome.target_name)),
                         )
+                        .children(
+                            outcome
+                                .reattached
+                                .iter()
+                                .enumerate()
+                                .map(|(index, source)| {
+                                    div()
+                                        .id(("project-migration-reattached", index))
+                                        .test_support()
+                                        .text_xs()
+                                        .text_color(rgb(0xe5e7eb))
+                                        .child(format!("{} · {}", source.path, source.source))
+                                }),
+                        );
+                }
+                if !outcome.reattach_failures.is_empty() {
+                    card = card
+                        .child(div().text_xs().text_color(rgb(0xfcd34d)).child(format!(
+                            "Could not clone automatically (attach again on {}):",
+                            outcome.target_name
+                        )))
+                        .children(outcome.reattach_failures.iter().enumerate().map(
+                            |(index, failure)| {
+                                div()
+                                    .id(("project-migration-reattach-failed", index))
+                                    .test_support()
+                                    .text_xs()
+                                    .text_color(rgb(0xfcd34d))
+                                    .child(format!(
+                                        "{} · {} ({})",
+                                        failure.source.path, failure.source.source, failure.reason
+                                    ))
+                            },
+                        ));
+                }
+                if !outcome.detached.is_empty() {
+                    card = card
+                        .child(div().text_xs().text_color(rgb(0x8f98a6)).child(
+                            "Attach again on the new worker, these local sources did not move:",
+                        ))
                         .children(outcome.detached.iter().enumerate().map(|(index, source)| {
                             div()
                                 .id(("project-migration-detached", index))
@@ -123,7 +182,10 @@ impl LoomView {
             }
         }
 
-        let moving = matches!(dialog.phase, MigrationPhase::Moving { .. });
+        let moving = matches!(
+            dialog.phase,
+            MigrationPhase::Moving { .. } | MigrationPhase::Reattaching { .. }
+        );
         let done = matches!(dialog.phase, MigrationPhase::Done(_));
         let can_start = dialog.can_start();
         let actions = div()
@@ -235,7 +297,7 @@ impl LoomView {
                         .text_xs()
                         .text_color(rgb(0x8f98a6))
                         .child(format!(
-                            "{} session(s). Conversations and project state move; working files do not, so the checkouts are set up again on the new worker. The project is archived here once the copy is verified.",
+                            "{} session(s). Conversations and project state move. Remote Git repositories are cloned fresh on the new worker; uncommitted files, unpushed commits, and mounted folders stay here. The project is archived here once the copy is verified.",
                             preflight.session_count
                         )),
                 );

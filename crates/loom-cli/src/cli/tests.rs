@@ -14208,3 +14208,112 @@ fn project_migrate_creates_a_workspace_on_a_fresh_target() {
     close_persistent_fixture(source, source_dir);
     close_persistent_fixture(target, target_dir);
 }
+
+#[test]
+fn project_migrate_reclones_remote_repositories_onto_the_target() {
+    use std::process::Command;
+
+    let url = "https://127.0.0.1:1/owner/demo.git";
+    let repo_dir = temporary_path("migrate-mirror-src");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let run_git = |cwd: &std::path::Path, args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Loom Test")
+            .env("GIT_AUTHOR_EMAIL", "test@loom.invalid")
+            .env("GIT_COMMITTER_NAME", "Loom Test")
+            .env("GIT_COMMITTER_EMAIL", "test@loom.invalid")
+            .output()
+            .expect("git should run");
+        assert!(
+            output.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run_git(&repo_dir, &["init", "-b", "main"]);
+    std::fs::write(repo_dir.join("README.md"), "# cli migrated repo\n").unwrap();
+    run_git(&repo_dir, &["add", "README.md"]);
+    run_git(&repo_dir, &["commit", "-m", "initial"]);
+
+    let seed_mirror = |backend: &InProcessBackend| {
+        let mirror = backend.repository_mirror_path(url).unwrap();
+        if let Some(parent) = mirror.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        run_git(
+            &repo_dir,
+            &[
+                "clone",
+                "--bare",
+                repo_dir.to_str().unwrap(),
+                mirror.to_str().unwrap(),
+            ],
+        );
+        run_git(&mirror, &["remote", "set-url", "origin", url]);
+        backend
+            .register_cloned_repository(&loom_core::ClonedRepository {
+                full_name: "owner/demo".to_owned(),
+                clone_url: url.to_owned(),
+                branch: Some("main".to_owned()),
+                last_used_at: loom_core::Timestamp::now(),
+            })
+            .unwrap();
+    };
+
+    let (source, source_dir) = persistent_fixture("migrate-repo-source");
+    let (target, target_dir) = persistent_fixture("migrate-repo-target");
+    seed_mirror(&source.backend);
+    seed_mirror(&target.backend);
+
+    let attached = source
+        .control
+        .request(RequestEnvelope::new(ClientRequest::Repository(
+            RepositoryRequest::AttachSessionRepository {
+                session_id: source.session.id,
+                source: url.to_owned(),
+                path: "repositories/demo".to_owned(),
+                revision: None,
+                reuse_local: true,
+            },
+        )))
+        .result;
+    assert!(attached.is_ok(), "{attached:?}");
+
+    let (result, text) = migrate_in_process(&source, &target, &["--acknowledge-local-state"]);
+    let data = result.unwrap();
+    assert_eq!(data["reattached"].as_array().unwrap().len(), 1, "{data}");
+    assert_eq!(data["reattached"][0]["path"], "repositories/demo");
+    assert_eq!(data["reattached"][0]["source"], url);
+    assert!(data["reattach_failures"].as_array().unwrap().is_empty());
+    assert!(data["detached"].as_array().unwrap().is_empty(), "{data}");
+    assert!(
+        text.contains("reattached repository on the target"),
+        "{text}"
+    );
+
+    let target_repos = match target
+        .control
+        .request(RequestEnvelope::new(ClientRequest::Repository(
+            RepositoryRequest::ListSessionRepositories {
+                session_id: source.session.id,
+            },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Repository(RepositoryResponse::SessionRepositories { repositories }) => {
+            repositories
+        }
+        other => panic!("unexpected repository list: {other:?}"),
+    };
+    assert_eq!(target_repos.len(), 1, "{target_repos:?}");
+    assert_eq!(target_repos[0].path, "repositories/demo");
+    assert_eq!(target_repos[0].source, url);
+
+    let _ = std::fs::remove_dir_all(&repo_dir);
+    close_persistent_fixture(source, source_dir);
+    close_persistent_fixture(target, target_dir);
+}

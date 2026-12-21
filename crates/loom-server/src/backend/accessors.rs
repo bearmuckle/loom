@@ -377,7 +377,7 @@ impl InProcessBackend {
     }
 
     /// Destination mirror path for a clone URL, whether or not it exists yet.
-    pub(crate) fn repository_mirror_path(&self, clone_url: &str) -> Result<PathBuf> {
+    pub fn repository_mirror_path(&self, clone_url: &str) -> Result<PathBuf> {
         self.repository_service.mirror_path(clone_url)
     }
 
@@ -394,7 +394,7 @@ impl InProcessBackend {
     }
 
     /// Record a cached clone so later sessions can reuse it.
-    pub(crate) fn register_cloned_repository(&self, repository: &ClonedRepository) -> Result<()> {
+    pub fn register_cloned_repository(&self, repository: &ClonedRepository) -> Result<()> {
         self.repository_service
             .register_cloned_repository(repository)
     }

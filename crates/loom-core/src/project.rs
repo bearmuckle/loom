@@ -741,6 +741,43 @@ mod tests {
     }
 
     #[test]
+    fn is_remote_repository_source_distinguishes_remote_urls_from_local_paths() {
+        use super::is_remote_repository_source;
+
+        for remote in [
+            "https://github.com/openlayers/openlayers.git",
+            "https://github.com/bearmuckle/loom",
+            "https://127.0.0.1:8443/repo.git",
+            "ssh://git@github.com/org/repo.git",
+        ] {
+            assert!(
+                is_remote_repository_source(remote),
+                "expected remote: {remote}"
+            );
+        }
+        for local_or_invalid in [
+            "",
+            "   ",
+            "/home/user/projects/openlayers",
+            "./repo",
+            "../repo",
+            "file:///tmp/repo.git",
+            "http://example.com/repo.git",
+            "git://example.com/repo.git",
+            "git@github.com:openlayers/openlayers.git",
+            "openlayers/openlayers",
+            "C:\\Users\\alice\\repo",
+            "https://",
+            "ssh://",
+        ] {
+            assert!(
+                !is_remote_repository_source(local_or_invalid),
+                "expected non-remote: {local_or_invalid}"
+            );
+        }
+    }
+
+    #[test]
     fn delegated_task_and_durable_message_contracts_round_trip() {
         use super::{
             AgentMessageDraft, AgentMessageKind, AgentMessageRecord, DelegatedTaskRecord,
@@ -1199,6 +1236,18 @@ pub struct ProjectDetachedSource {
     pub path: String,
     /// What was attached: a clone URL or a folder of the source worker.
     pub source: String,
+}
+
+/// Whether `source` names a remote Git repository URL that Loom can clone on
+/// another worker (`https://` or `ssh://`), as opposed to a local filesystem
+/// path, `file://` URL, or legacy display name such as `owner/repo`.
+pub fn is_remote_repository_source(source: &str) -> bool {
+    let trimmed = source.trim();
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty() && matches!(scheme.to_ascii_lowercase().as_str(), "https" | "ssh")
 }
 
 /// What a move of one project would do, read without changing anything.
