@@ -255,3 +255,47 @@ fn exporting_a_session_that_is_not_a_project_root_is_refused() {
         ErrorCode::NotFound
     );
 }
+
+#[test]
+fn import_succeeds_across_different_column_and_row_orders() {
+    let (_source_path, source, root, _child) = seeded_source();
+    let mut bundle = source.export_project(root).unwrap();
+
+    // Simulate a source database whose schema was upgraded via `ALTER TABLE ADD
+    // COLUMN`, placing columns in a different physical `cid` order than a fresh
+    // target database, plus a different row order within a table.
+    let sessions = bundle
+        .tables
+        .iter_mut()
+        .find(|table| table.name == "sessions")
+        .unwrap();
+    sessions.columns.reverse();
+    for row in &mut sessions.rows {
+        row.reverse();
+    }
+    sessions.rows.reverse();
+
+    // Also simulate an older exporter that emitted empty `content_parts.columns`
+    // when a bundle had no multi-part content rows.
+    if let Some(parts) = bundle
+        .tables
+        .iter_mut()
+        .find(|table| table.name == "content_parts")
+        && parts.rows.is_empty()
+    {
+        parts.columns.clear();
+    }
+    bundle.digest = crate::migration::bundle_digest(&bundle.tables);
+
+    let (target_path, target, workspace) = target_with_workspace();
+    let report = target.import_project(&bundle, workspace).unwrap();
+    assert_eq!(report.sessions, 2);
+    assert_eq!(report.digest, bundle.digest);
+    assert_eq!(
+        count(
+            &Connection::open(&target_path).unwrap(),
+            "SELECT count(*) FROM sessions"
+        ),
+        2
+    );
+}

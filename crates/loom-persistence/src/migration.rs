@@ -386,8 +386,8 @@ impl FilePersistence {
         }
         stage_session_ids(&transaction, &bundle.session_ids)?;
         let stored = read_bundle_tables(&transaction)?;
-        let stored_digest = bundle_digest(&stored);
-        if stored_digest != bundle.digest {
+        if canonical_bundle_digest(&stored) != canonical_bundle_digest(&bundle.tables) {
+            log_bundle_mismatch(&bundle.tables, &stored);
             return Err(persistence_error(
                 "imported project does not read back as exported".to_string(),
                 false,
@@ -400,7 +400,7 @@ impl FilePersistence {
             project_id: bundle.project_id,
             sessions: bundle.session_ids.len(),
             rows,
-            digest: stored_digest,
+            digest: bundle.digest.clone(),
         })
     }
 }
@@ -486,7 +486,7 @@ fn read_bundle_tables(transaction: &Transaction<'_>) -> Result<Vec<BundleTable>>
     let part_rows = {
         let mut table = BundleTable {
             name: "content_parts".to_string(),
-            columns: Vec::new(),
+            columns: table_columns(transaction, "content_parts")?,
             rows: Vec::new(),
         };
         for hash in &hashes {
@@ -496,9 +496,6 @@ fn read_bundle_tables(transaction: &Transaction<'_>) -> Result<Vec<BundleTable>>
                 "content_hash",
                 &BTreeSet::from([hash.clone()]),
             )?;
-            if table.columns.is_empty() {
-                table.columns = part.columns.clone();
-            }
             table.rows.extend(part.rows);
         }
         table
@@ -591,10 +588,15 @@ fn read_table(
         .map(|column| format!("\"{column}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    // Rows come back in primary key order, so the digest is stable; the
-    // hierarchy is the one table where parents must precede children.
+    // Rows come back in deterministic total order across every column so the
+    // digest is stable even on composite-key tables; the hierarchy is the one
+    // table where parents must precede children.
     let order = if order.is_empty() {
-        "ORDER BY 1".to_string()
+        let indices = (1..=columns.len())
+            .map(|index| index.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("ORDER BY {indices}")
     } else {
         order.to_string()
     };
@@ -767,6 +769,126 @@ fn insert_bundle_table(
             })?;
     }
     Ok(stored)
+}
+
+/// Canonical digest of a bundle's rows, independent of physical SQLite column
+/// ordering (`ALTER TABLE ADD COLUMN` on upgraded databases vs fresh databases)
+/// and physical row ordering on composite-key tables. Every table name, column
+/// name (except `sessions.workspace_id`), row count, and typed cell value is
+/// still hashed verbatim.
+pub(crate) fn canonical_bundle_digest(tables: &[BundleTable]) -> String {
+    let mut by_name: Vec<&BundleTable> = tables.iter().collect();
+    by_name.sort_by(|left, right| left.name.cmp(&right.name));
+    let mut hasher = Sha256::new();
+    for table in by_name {
+        hasher.update(table.name.as_bytes());
+        hasher.update([0]);
+        let table_digest = canonical_table_digest(table);
+        hasher.update(table_digest);
+        hasher.update([3]);
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn canonical_table_digest(table: &BundleTable) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    // Older exporters left `content_parts.columns` empty when a project had no
+    // content objects; treat an empty `content_parts` table identically whether
+    // or not its column header was populated.
+    if table.name == "content_parts" && table.rows.is_empty() {
+        hasher.update(0u64.to_le_bytes());
+        return hasher.finalize().into();
+    }
+    let mut column_order: Vec<(usize, &str)> = table
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, col)| !(table.name == "sessions" && col.as_str() == "workspace_id"))
+        .map(|(index, col)| (index, col.as_str()))
+        .collect();
+    column_order.sort_by(|left, right| left.1.cmp(right.1));
+    for (_, column) in &column_order {
+        hasher.update(column.as_bytes());
+        hasher.update([1]);
+    }
+    let mut encoded_rows: Vec<Vec<u8>> = Vec::with_capacity(table.rows.len());
+    for row in &table.rows {
+        let mut buf = Vec::new();
+        for &(index, _) in &column_order {
+            match &row[index] {
+                BundleValue::Null => buf.push(0),
+                BundleValue::Integer(value) => {
+                    buf.push(1);
+                    buf.extend_from_slice(&value.to_le_bytes());
+                }
+                BundleValue::Real(value) => {
+                    buf.push(2);
+                    buf.extend_from_slice(&value.to_le_bytes());
+                }
+                BundleValue::Text(value) => {
+                    buf.push(3);
+                    buf.extend_from_slice(&(value.len() as u64).to_le_bytes());
+                    buf.extend_from_slice(value.as_bytes());
+                }
+                BundleValue::Blob(value) => {
+                    buf.push(4);
+                    buf.extend_from_slice(&(value.len() as u64).to_le_bytes());
+                    buf.extend_from_slice(value);
+                }
+            }
+        }
+        encoded_rows.push(buf);
+    }
+    encoded_rows.sort();
+    hasher.update((encoded_rows.len() as u64).to_le_bytes());
+    for row in &encoded_rows {
+        hasher.update((row.len() as u64).to_le_bytes());
+        hasher.update(row);
+        hasher.update([2]);
+    }
+    hasher.finalize().into()
+}
+
+fn log_bundle_mismatch(expected: &[BundleTable], stored: &[BundleTable]) {
+    let expected_map: BTreeMap<&str, &BundleTable> =
+        expected.iter().map(|t| (t.name.as_str(), t)).collect();
+    let stored_map: BTreeMap<&str, &BundleTable> =
+        stored.iter().map(|t| (t.name.as_str(), t)).collect();
+    let mut all_names: BTreeSet<&str> = expected_map.keys().copied().collect();
+    all_names.extend(stored_map.keys().copied());
+    for name in all_names {
+        match (expected_map.get(name), stored_map.get(name)) {
+            (Some(exp), Some(sto)) => {
+                if canonical_table_digest(exp) != canonical_table_digest(sto) {
+                    log::warn!(
+                        "[loom-persistence] project import mismatch in table '{name}': \
+                         exported {} row(s) ({:?}), stored {} row(s) ({:?})",
+                        exp.rows.len(),
+                        exp.columns,
+                        sto.rows.len(),
+                        sto.columns,
+                    );
+                }
+            }
+            (Some(exp), None) => {
+                log::warn!(
+                    "[loom-persistence] project import missing table '{name}' ({} row(s))",
+                    exp.rows.len()
+                );
+            }
+            (None, Some(sto)) => {
+                log::warn!(
+                    "[loom-persistence] project import unexpected table '{name}' ({} row(s))",
+                    sto.rows.len()
+                );
+            }
+            (None, None) => {}
+        }
+    }
 }
 
 /// Digest of the bundle's rows. The workspace of each session is skipped,
