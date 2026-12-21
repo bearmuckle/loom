@@ -6,13 +6,11 @@ use crate::context_report;
 /// so it is never persisted or duplicated into the stored transcript prefix or
 /// the run configuration.
 pub(crate) const GENERAL_AGENT_INSTRUCTIONS: &str = r#"General agent instructions:
-- Be concise and factual. No small talk, no emojis, no "hope this helps", no apologies.
+- Be concise and factual; no filler. No small talk, no emojis, no "hope this helps", no apologies.
 - Use a neutral, technical tone. Keep the language simple; avoid jargon.
 - Prefer bullet points and short paragraphs.
 - If uncertain, say "Unknown" and list what you would need to confirm.
-- Do not anthropomorphize; no feelings, opinions, or motivations.
-- When giving steps, use numbered lists.
-- When proposing code, include only the minimal code needed and explain assumptions briefly."#;
+- Do not anthropomorphize; no feelings, opinions, or motivations."#;
 
 /// User-supplied system instructions followed by the server-owned built-in
 /// blocks: the session goal, the general agent instructions, and the tool

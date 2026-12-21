@@ -3008,7 +3008,7 @@ fn request_system_instructions_include_builtin_tool_guidance() {
     let all = loom_tools::tool_definitions();
     let guidance_only = super::steps::system_instructions_with_builtin_guidance(None, None, &all);
     assert!(guidance_only.starts_with("General agent instructions:"));
-    assert!(guidance_only.contains("Be concise and factual."));
+    assert!(guidance_only.contains("Be concise and factual; no filler."));
     assert!(guidance_only.contains("search_text"));
     assert!(guidance_only.contains("propose_plan"));
     assert!(guidance_only.contains("ask_user"));
