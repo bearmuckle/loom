@@ -611,12 +611,13 @@ impl LoomView {
     ) -> PopupMenu {
         let rename_view = menu_view.clone();
         let rename_session = session.clone();
-        // A project root carries the lifecycle actions. A delegated sub agent is
-        // managed by its manager, so it only offers opening its transcript here;
-        // its archive is automatic and its controls are manager-scoped.
+        // A project root carries project-wide lifecycle actions. A delegated
+        // sub-agent opens its transcript here, offers manager-scoped child
+        // controls, and—once finished—can also be archived or deleted directly.
         let is_project = menu_project
             .as_ref()
             .is_none_or(|project| project.root_session_id == session.id);
+        let sub_agent_finished = sub_agent_can_archive_or_delete(&session, menu_project.as_ref());
         let archive_label = menu_project
             .as_ref()
             .filter(|project| project.root_session_id == session.id)
@@ -839,7 +840,68 @@ impl LoomView {
                     });
                 },
             ));
+        } else if sub_agent_finished {
+            let archive_view = menu_view.clone();
+            let archive_session_id = session.id;
+            let delete_view = menu_view.clone();
+            let delete_session_id = session.id;
+            menu = menu
+                .item(
+                    PopupMenuItem::new("Archive sub-agent").on_click(move |_, _, cx| {
+                        archive_view.update(cx, |view, cx| {
+                            view.archive_session(archive_session_id, cx);
+                        });
+                    }),
+                )
+                .item(
+                    PopupMenuItem::new("Delete sub-agent").on_click(move |_, _, cx| {
+                        delete_view.update(cx, |view, cx| {
+                            view.begin_sub_agent_delete(delete_session_id, cx);
+                        });
+                    }),
+                );
         }
         menu
     }
+}
+
+/// Whether a delegated sub-agent's row menu may offer manual Archive and Delete
+/// actions: it must be a non-root member of a project whose session and task
+/// have both reached a terminal state (`Completed`, `Failed`, or `Cancelled`).
+pub(crate) fn sub_agent_can_archive_or_delete(
+    session: &AgentSessionSnapshot,
+    project: Option<&loom_core::ProjectSnapshot>,
+) -> bool {
+    let Some(project) = project else {
+        return false;
+    };
+    if project.root_session_id == session.id || session.state == AgentSessionState::Archived {
+        return false;
+    }
+    let effective_state = project
+        .agents
+        .iter()
+        .find(|agent| agent.session_id == session.id)
+        .map(|agent| agent.state)
+        .unwrap_or(session.state);
+    if !matches!(
+        effective_state,
+        AgentSessionState::Completed | AgentSessionState::Failed | AgentSessionState::Cancelled
+    ) {
+        return false;
+    }
+    if let Some(task) = project
+        .tasks
+        .iter()
+        .find(|task| task.target_session_id == session.id)
+        && !matches!(
+            task.status,
+            loom_core::DelegatedTaskStatus::Completed
+                | loom_core::DelegatedTaskStatus::Failed
+                | loom_core::DelegatedTaskStatus::Cancelled
+        )
+    {
+        return false;
+    }
+    true
 }

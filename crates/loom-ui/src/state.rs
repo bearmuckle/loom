@@ -430,14 +430,21 @@ pub(crate) struct SubProjectDialogState {
 /// request needs and keeps the backend's refusal for a retry.
 #[derive(Clone, Debug)]
 pub(crate) struct ProjectDeleteDialogState {
-    /// The project root the deletion targets.
+    /// The session the deletion targets (a project root or finished sub-agent).
     pub(crate) session_id: AgentSessionId,
     /// The name the dialog and the request are about.
     pub(crate) name: String,
-    /// How many sessions the deletion removes, the root included.
+    /// How many sessions the deletion removes, the target included.
     pub(crate) session_count: usize,
-    /// The worker that owns the tree, so the request goes to its owner.
+    /// The worker that owns the session, so the request goes to its owner.
     pub(crate) node_id: String,
+    /// Whether this confirmation targets a single delegated sub-agent rather
+    /// than a whole project tree.
+    pub(crate) sub_agent: bool,
+    /// Whether the sub-agent still needs to be archived before the backend will
+    /// accept `DeleteAgentSession`. Cleared once archiving succeeds so retries
+    /// (e.g. after toggling `force`) go straight to deletion.
+    pub(crate) archive_before_delete: bool,
     /// Whether the deletion may discard a worktree with changes or a lock.
     pub(crate) force: bool,
     /// A request in flight, which disables both actions.

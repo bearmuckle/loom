@@ -3225,3 +3225,109 @@ fn auto_archive_waits_for_code_integration() {
     let _ = fs::remove_dir_all(&temp);
     let _ = fs::remove_file(path.with_extension("credentials.json"));
 }
+
+/// A workspace that has never saved an explicit `WorkspaceConfig` still gets
+/// the default `auto_archive_completed_agents = true` policy.
+#[test]
+fn auto_archive_defaults_to_enabled_without_explicit_workspace_config() {
+    let temp = std::env::temp_dir().join(format!(
+        "loom-auto-archive-default-{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(&temp).unwrap();
+    let path = temp.join("state.sqlite");
+    let backend = InProcessBackend::new_persistent(&path).unwrap();
+    let connection = backend.connect();
+    negotiate(&connection);
+
+    let workspace = match connection
+        .request(RequestEnvelope::new(ClientRequest::Workspace(
+            WorkspaceRequest::CreateWorkspace {
+                name: "Default auto-archive".to_owned(),
+            },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Workspace(WorkspaceResponse::WorkspaceCreated(workspace)) => workspace,
+        other => panic!("unexpected workspace response: {other:?}"),
+    };
+    let root = match connection
+        .request(RequestEnvelope::new(ClientRequest::Workspace(
+            WorkspaceRequest::CreateAgentSessionInWorkspace {
+                workspace_id: workspace.id,
+                name: "Root".to_owned(),
+            },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Session(SessionResponse::AgentSessionCreated(session)) => session.id,
+        other => panic!("unexpected session response: {other:?}"),
+    };
+    let child_id = AgentSessionId::new();
+    let created_at = Timestamp::now();
+    let child = AgentSessionSnapshot {
+        id: child_id,
+        workspace_id: workspace.id,
+        name: "Researcher".to_owned(),
+        goal: None,
+        state: AgentSessionState::Idle,
+        created_at,
+        updated_at: created_at,
+        title_source: loom_core::SessionTitleSource::Auto,
+        backend: None,
+    };
+    let task = loom_core::DelegatedTaskRecord {
+        task_id: loom_core::TaskId::new(),
+        project_id: ProjectId::from_uuid(*root.as_uuid()),
+        requester_session_id: root,
+        target_session_id: child_id,
+        child_name: child.name.clone(),
+        intent: "Check the logs".into(),
+        model_id: "deterministic/demo".into(),
+        context_references: vec![],
+        dependencies: vec![],
+        code_change: false,
+        permissions: loom_core::ProjectAgentPermissions::default(),
+        status: loom_core::DelegatedTaskStatus::Queued,
+        created_at,
+        updated_at: created_at,
+    };
+    backend
+        .persistence
+        .as_ref()
+        .unwrap()
+        .create_project_child(
+            RequestId::new(),
+            &child,
+            backend.sessions().unwrap().next_sequence().next(),
+            &task,
+        )
+        .unwrap();
+    let (_, created_event) = backend
+        .sessions()
+        .unwrap()
+        .create_in_workspace_with_id(workspace.id, child_id, child.name.clone())
+        .unwrap();
+    backend.journal().unwrap().append_session(created_event);
+    let (_, record) = backend
+        .sessions()
+        .unwrap()
+        .transition(child_id, AgentSessionState::Completed)
+        .unwrap();
+    backend.journal().unwrap().append_session(record);
+    // Without calling `set_workspace_config`, completing the child archives it.
+    backend
+        .update_project_task_for_session_state(child_id, AgentSessionState::Completed)
+        .unwrap();
+    assert_eq!(
+        backend.sessions().unwrap().get(child_id).unwrap().state,
+        AgentSessionState::Archived
+    );
+
+    drop(connection);
+    drop(backend);
+    let _ = fs::remove_dir_all(&temp);
+    let _ = fs::remove_file(path.with_extension("credentials.json"));
+}

@@ -14,7 +14,17 @@ impl LoomView {
             return div().into_any();
         };
         let in_flight = dialog.in_flight;
-        let consequence = project_deletion_consequence(&dialog.name, dialog.session_count);
+        let title = if dialog.sub_agent {
+            "Delete sub-agent"
+        } else {
+            "Delete project"
+        };
+        let consequence = if dialog.sub_agent {
+            "Permanently deletes this sub-agent session, its transcript, and any remaining checkout."
+                .to_owned()
+        } else {
+            project_deletion_consequence(&dialog.name, dialog.session_count)
+        };
         let mut card = div()
             .id("project-delete-card")
             .test_support()
@@ -30,10 +40,10 @@ impl LoomView {
                 div()
                     .id("project-delete-title")
                     .test_support()
-                    .aria_label("Delete project")
+                    .aria_label(title)
                     .text_sm()
                     .text_color(rgb(0xf3f4f6))
-                    .child("Delete project"),
+                    .child(title),
             )
             .child(
                 div()
@@ -54,16 +64,18 @@ impl LoomView {
                     .text_color(rgb(0x8f98a6))
                     .child(consequence),
             )
-            .child(
-                div()
-                    .id("project-delete-cancellation")
-                    .test_support()
-                    .aria_label(PROJECT_DELETE_CANCELLATION)
-                    .mt_1()
-                    .text_xs()
-                    .text_color(rgb(0x8f98a6))
-                    .child(PROJECT_DELETE_CANCELLATION),
-            )
+            .when(!dialog.sub_agent, |card| {
+                card.child(
+                    div()
+                        .id("project-delete-cancellation")
+                        .test_support()
+                        .aria_label(PROJECT_DELETE_CANCELLATION)
+                        .mt_1()
+                        .text_xs()
+                        .text_color(rgb(0x8f98a6))
+                        .child(PROJECT_DELETE_CANCELLATION),
+                )
+            })
             .child(
                 div().mt_3().child(
                     Checkbox::new("project-delete-force")

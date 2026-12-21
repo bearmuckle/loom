@@ -1614,6 +1614,26 @@ fn listed_child(listing: &serde_json::Value, task_id: loom_core::TaskId) -> serd
 #[test]
 fn a_direction_wakes_a_finished_child_for_its_next_turn() {
     let mut setup = scripted_project_message_setup("loom-finished-child-wake");
+    // Opt out of auto-archive so the finished child stays open in `Completed`
+    // state and can be woken by a follow-up direction.
+    let workspace_id = setup
+        .backend
+        .sessions()
+        .unwrap()
+        .get(setup.root)
+        .unwrap()
+        .workspace_id;
+    setup
+        .backend
+        .set_workspace_config(
+            workspace_id,
+            loom_core::WorkspaceConfig {
+                revision: 1,
+                auto_archive_completed_agents: false,
+                ..loom_core::WorkspaceConfig::default()
+            },
+        )
+        .unwrap();
     // Let the child end its first turn, so the follow-up targets a run whose
     // state is already terminal.
     let child_first_turn = setup.model.next_for_child();
@@ -1695,6 +1715,26 @@ fn a_direction_wakes_a_finished_child_for_its_next_turn() {
 #[test]
 fn a_report_does_not_wake_a_finished_project_child() {
     let mut setup = scripted_project_message_setup("loom-finished-child-report");
+    // Opt out of auto-archive so the finished child stays open in `Completed`
+    // state to receive a queued report.
+    let workspace_id = setup
+        .backend
+        .sessions()
+        .unwrap()
+        .get(setup.root)
+        .unwrap()
+        .workspace_id;
+    setup
+        .backend
+        .set_workspace_config(
+            workspace_id,
+            loom_core::WorkspaceConfig {
+                revision: 1,
+                auto_archive_completed_agents: false,
+                ..loom_core::WorkspaceConfig::default()
+            },
+        )
+        .unwrap();
     let child_first_turn = setup.model.next_for_child();
     setup
         .model
@@ -4211,15 +4251,17 @@ fn project_coordination_exchange_and_transcripts_survive_restart() {
     };
     assert_eq!(project.agents.len(), 2);
     assert!(
-        project
-            .agents
-            .iter()
-            .all(|agent| agent.state == AgentSessionState::Completed)
+        project.agents.iter().any(|agent| {
+            agent.session_id == root && agent.state == AgentSessionState::Completed
+        })
     );
+    // Completed delegated sub-agents auto-archive by default while keeping
+    // their delegated task status and durable transcript intact across restart.
     assert!(project.agents.iter().any(|agent| {
         agent.session_id == child.session_id
             && agent.parent_session_id == Some(root)
             && agent.depth == 2
+            && agent.state == AgentSessionState::Archived
     }));
     assert_eq!(
         reopened

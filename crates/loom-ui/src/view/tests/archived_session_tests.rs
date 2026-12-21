@@ -2841,6 +2841,8 @@ fn the_project_deletion_confirmation_renders_its_consequences(cx: &mut TestAppCo
                 name: "Checkout flow".to_owned(),
                 session_count: 3,
                 node_id: view.default_backend_node_id.clone(),
+                sub_agent: false,
+                archive_before_delete: false,
                 force: false,
                 in_flight: false,
                 refusal: None,
@@ -2911,6 +2913,8 @@ fn a_refused_project_deletion_renders_the_reason_in_the_dialog(cx: &mut TestAppC
                 name: "Checkout flow".to_owned(),
                 session_count: 1,
                 node_id: view.default_backend_node_id.clone(),
+                sub_agent: false,
+                archive_before_delete: false,
                 force: true,
                 in_flight: false,
                 refusal: Some("deleting archived sessions requires durable storage".to_owned()),
@@ -3000,4 +3004,196 @@ fn the_retention_card_can_be_scoped_to_any_connected_worker(cx: &mut TestAppCont
         assert!(view.archived_sessions.retention_draft.is_none());
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn finished_sub_agent_menu_offers_archive_and_delete_with_confirmation(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let root = AgentSessionId::new();
+    let done_child = AgentSessionId::new();
+    let failed_child = AgentSessionId::new();
+    let running_child = AgentSessionId::new();
+    let workspace_id = WorkspaceId::new();
+    let make_session = |id, name: &str, state| AgentSessionSnapshot {
+        id,
+        workspace_id,
+        name: name.to_owned(),
+        goal: None,
+        state,
+        created_at: Timestamp::from_unix_millis(1),
+        updated_at: Timestamp::from_unix_millis(1),
+        title_source: loom_core::SessionTitleSource::Auto,
+        backend: None,
+    };
+    let mut project = project_snapshot(root, &[done_child, failed_child, running_child]);
+    for agent in &mut project.agents {
+        if agent.session_id == done_child {
+            agent.state = AgentSessionState::Completed;
+        } else if agent.session_id == failed_child {
+            agent.state = AgentSessionState::Failed;
+        } else if agent.session_id == running_child {
+            agent.state = AgentSessionState::Executing;
+        }
+    }
+
+    // A running sub-agent does not offer Archive or Delete.
+    let (running_window, _) = open_project_menu(
+        cx,
+        make_session(running_child, "Worker", AgentSessionState::Executing),
+        Some(project.clone()),
+    );
+    cx.update_window(running_window, |_, window, cx| {
+        window.render_frame(cx);
+        let menu = window.within("popup-menu");
+        assert_eq!(menu.find(0usize).label(), Some("Open transcript"));
+        assert!(menu.try_find(1usize).is_none());
+    })
+    .unwrap();
+
+    // A completed sub-agent offers Archive sub-agent and Delete sub-agent.
+    let (done_window, done_view) = open_project_menu(
+        cx,
+        make_session(done_child, "Researcher", AgentSessionState::Completed),
+        Some(project.clone()),
+    );
+    cx.update_window(done_window, |_, window, cx| {
+        window.render_frame(cx);
+        let mut menu = window.within("popup-menu");
+        assert_eq!(menu.find(0usize).label(), Some("Open transcript"));
+        assert_eq!(menu.find(1usize).label(), Some("Archive sub-agent"));
+        assert_eq!(menu.find(2usize).label(), Some("Delete sub-agent"));
+        menu.click(2usize, cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let dialog = done_view
+            .read(cx)
+            .project_delete_dialog
+            .as_ref()
+            .expect("Delete sub-agent opens the confirmation dialog");
+        assert_eq!(dialog.session_id, done_child);
+        assert!(dialog.sub_agent);
+        assert!(dialog.archive_before_delete);
+        assert!(!dialog.force);
+    });
+
+    // A failed sub-agent also offers Archive sub-agent and Delete sub-agent,
+    // and confirming deletion archives first then deletes (and retries without
+    // re-archiving if deletion is refused due to a dirty checkout).
+    let (backend, jobs) = BackendWorker::deferred_for_test();
+    let failed_session = make_session(failed_child, "Fixer", AgentSessionState::Failed);
+    let root_session = make_session(root, "Project", AgentSessionState::Idle);
+    let mut built = None;
+    let handle = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut view = LoomView::new_for_test(cx.focus_handle());
+            let node_id = view.default_backend_node_id.clone();
+            view.node_backends.insert(node_id.clone(), backend);
+            view.session_node_ids.insert(root, node_id.clone());
+            view.session_node_ids.insert(failed_child, node_id);
+            view.sessions = vec![root_session.clone(), failed_session.clone()];
+            view.active_session = failed_session.clone();
+            view.project_tree_snapshots = vec![project.clone()];
+            view.begin_sub_agent_delete(failed_child, cx);
+            view
+        });
+        built = Some(view.clone());
+        gpui_kit::component::Root::new(view, window, cx)
+    });
+    let view = built.unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("project-delete-title").label(),
+            Some("Delete sub-agent")
+        );
+        // Drain any background render/poll requests queued before the click.
+        while jobs.try_recv().is_ok() {}
+        window.click("project-delete-confirm", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // First request archives the unarchived sub-agent.
+    let archive_job = jobs.try_recv().expect("archive request sent first");
+    assert!(
+        matches!(
+            archive_job.request.request,
+            ClientRequest::Session(SessionRequest::ArchiveAgentSession { session_id })
+                if session_id == failed_child
+        ),
+        "unexpected first request: {:?}",
+        archive_job.request.request
+    );
+    let mut archived_snapshot = failed_session.clone();
+    archived_snapshot.state = AgentSessionState::Archived;
+    archive_job
+        .reply
+        .send(ResponseEnvelope::success(
+            archive_job.request.request_id,
+            ServerResponse::Session(SessionResponse::AgentSessionArchived(archived_snapshot)),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    // Second request deletes it with force=false; simulate a dirty checkout refusal.
+    let delete_job = jobs.try_recv().expect("delete request sent after archive");
+    assert!(matches!(
+        delete_job.request.request,
+        ClientRequest::Session(SessionRequest::DeleteAgentSession { session_id, force: false })
+            if session_id == failed_child
+    ));
+    delete_job
+        .reply
+        .send(ResponseEnvelope::failure(
+            delete_job.request.request_id,
+            LoomError::invalid_state("checkout has uncommitted changes"),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    // Dialog stays open with refusal and archive_before_delete cleared; retrying
+    // with force=true goes directly to DeleteAgentSession.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let dialog = view.read(cx).project_delete_dialog.as_ref().unwrap();
+        assert!(!dialog.archive_before_delete);
+        assert_eq!(
+            dialog.refusal.as_deref(),
+            Some("checkout has uncommitted changes")
+        );
+        view.update(cx, |view, cx| {
+            view.set_project_delete_force(true, cx);
+            view.confirm_project_delete(cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let retry_job = jobs.try_recv().expect("retry delete request sent directly");
+    assert!(matches!(
+        retry_job.request.request,
+        ClientRequest::Session(SessionRequest::DeleteAgentSession { session_id, force: true })
+            if session_id == failed_child
+    ));
+    retry_job
+        .reply
+        .send(ResponseEnvelope::success(
+            retry_job.request.request_id,
+            ServerResponse::Session(SessionResponse::AgentSessionDeleted {
+                session_id: failed_child,
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    cx.update(|cx| {
+        let view = view.read(cx);
+        assert!(view.project_delete_dialog.is_none());
+        assert!(!view.sessions.iter().any(|s| s.id == failed_child));
+        assert_eq!(
+            view.active_session.id, root,
+            "deleting an open sub-agent returns to its parent project"
+        );
+    });
 }

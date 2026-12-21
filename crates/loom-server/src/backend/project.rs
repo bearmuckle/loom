@@ -203,7 +203,8 @@ impl InProcessBackend {
         let enabled = self
             .workspace_configs()?
             .get(&session.workspace_id)
-            .is_some_and(|config| config.auto_archive_completed_agents);
+            .map(|config| config.auto_archive_completed_agents)
+            .unwrap_or_else(|| WorkspaceConfig::default().auto_archive_completed_agents);
         if !enabled {
             return Ok(false);
         }
@@ -211,11 +212,15 @@ impl InProcessBackend {
             && !persistence
                 .load_project_worktree_by_task(task.task_id)?
                 .is_some_and(|worktree| {
-                    worktree.status == loom_core::ProjectWorktreeStatus::Integrated
+                    matches!(
+                        worktree.status,
+                        loom_core::ProjectWorktreeStatus::Integrated
+                            | loom_core::ProjectWorktreeStatus::Removed
+                    )
                 })
         {
             // The code result still needs review and integration, so the agent
-            // stays visible until the manager lands it.
+            // stays visible until the manager lands or removes its checkout.
             return Ok(false);
         }
         match self.sessions()?.archive(session_id) {

@@ -1139,6 +1139,7 @@ impl InProcessConnection {
                 worktree: worktree.clone(),
             },
         );
+        self.auto_archive_integrated_child(worktree.child_session_id);
         Ok(ServerResponse::Project(
             ProjectResponse::ProjectChildWorktreeUpdated(Box::new(worktree)),
         ))

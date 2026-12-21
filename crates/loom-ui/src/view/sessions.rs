@@ -355,15 +355,10 @@ impl LoomView {
                         snapshot,
                     ))) => {
                         log::info!("[loom-ui] archived session {}", snapshot.id);
+                        let parent_root = view.parent_project_root_for_session(snapshot.id);
                         let was_active = view.forget_archived_session(snapshot.id);
                         if was_active {
-                            if let Some(session) = view.sessions.first().cloned() {
-                                view.select_session(session, cx);
-                            } else {
-                                view.activate_session(empty_session_snapshot(view.workspace_id));
-                                view.review.open = false;
-                                cx.notify();
-                            }
+                            view.select_replacement_after_removal(snapshot.id, parent_root, cx);
                         } else {
                             view.status_banner = None;
                             view.update_session_list();
@@ -439,6 +434,47 @@ impl LoomView {
                 ),
             },
         );
+    }
+
+    /// Returns the root session id of the project that owns `session_id` when
+    /// `session_id` is a delegated sub-agent rather than the root itself.
+    pub(crate) fn parent_project_root_for_session(
+        &self,
+        session_id: AgentSessionId,
+    ) -> Option<AgentSessionId> {
+        self.project_tree_snapshots
+            .iter()
+            .chain(self.project_snapshot.iter())
+            .find(|project| {
+                project.root_session_id != session_id
+                    && project
+                        .agents
+                        .iter()
+                        .any(|agent| agent.session_id == session_id)
+            })
+            .map(|project| project.root_session_id)
+    }
+
+    /// Picks the session to show after removing the currently active session:
+    /// a sub-agent returns to its parent project root when still present,
+    /// otherwise the first remaining session (or an empty placeholder).
+    pub(crate) fn select_replacement_after_removal(
+        &mut self,
+        removed_id: AgentSessionId,
+        parent_root: Option<AgentSessionId>,
+        cx: &mut Context<Self>,
+    ) {
+        let next = parent_root
+            .filter(|root| *root != removed_id)
+            .and_then(|root| self.sessions.iter().find(|s| s.id == root).cloned())
+            .or_else(|| self.sessions.first().cloned());
+        if let Some(session) = next {
+            self.select_session(session, cx);
+        } else {
+            self.activate_session(empty_session_snapshot(self.workspace_id));
+            self.review.open = false;
+            cx.notify();
+        }
     }
 
     /// Forgets an archived session and, when a whole project was archived, every

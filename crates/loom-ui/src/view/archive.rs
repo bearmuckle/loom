@@ -1344,9 +1344,56 @@ impl LoomView {
             name,
             session_count,
             node_id,
+            sub_agent: false,
+            archive_before_delete: false,
             // The row's own force choice is the delete the user already
             // described, so the confirmation starts from it.
             force: self.archived_sessions.force.contains(&session_id),
+            in_flight: false,
+            refusal: None,
+        });
+        cx.notify();
+    }
+
+    /// Opens the confirmation to permanently delete a finished delegated
+    /// sub-agent. The backend requires a non-root session to be archived first,
+    /// so confirming archives the sub-agent before issuing `DeleteAgentSession`.
+    pub(crate) fn begin_sub_agent_delete(
+        &mut self,
+        session_id: AgentSessionId,
+        cx: &mut Context<Self>,
+    ) {
+        let node_id = self.archived_session_node(session_id).or_else(|| {
+            self.parent_project_root_for_session(session_id)
+                .and_then(|root| self.session_node_ids.get(&root).cloned())
+        });
+        let Some(node_id) = node_id else {
+            log::warn!(
+                "[loom-ui] ignoring the delete of sub-agent {session_id}: no connected worker owns it"
+            );
+            self.record_status("Cannot delete the sub-agent: no worker owns it");
+            cx.notify();
+            return;
+        };
+        let name = self
+            .known_session_name(session_id)
+            .unwrap_or_else(|| format!("Sub-agent {}", short_session_id(session_id)));
+        let already_archived = self
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .is_some_and(|session| session.state == AgentSessionState::Archived);
+        log::debug!(
+            "[loom-ui] asking to confirm the deletion of sub-agent {session_id} on worker {node_id}"
+        );
+        self.project_delete_dialog = Some(ProjectDeleteDialogState {
+            session_id,
+            name,
+            session_count: 1,
+            node_id,
+            sub_agent: true,
+            archive_before_delete: !already_archived,
+            force: false,
             in_flight: false,
             refusal: None,
         });
@@ -1367,8 +1414,19 @@ impl LoomView {
 
     /// Closes the confirmation without submitting anything.
     pub(crate) fn cancel_project_delete(&mut self, cx: &mut Context<Self>) {
-        if self.project_delete_dialog.take().is_some() {
+        if let Some(dialog) = self.project_delete_dialog.take() {
             log::debug!("[loom-ui] cancelled a project deletion");
+            // If an earlier attempt archived the sub-agent before deletion was
+            // refused (e.g. a dirty worktree), reflect the archive in the UI.
+            if dialog.sub_agent && !dialog.archive_before_delete {
+                let parent_root = self.parent_project_root_for_session(dialog.session_id);
+                let was_active = self.forget_archived_session(dialog.session_id);
+                if was_active {
+                    self.select_replacement_after_removal(dialog.session_id, parent_root, cx);
+                } else {
+                    self.update_session_list();
+                }
+            }
         }
         cx.notify();
     }
@@ -1383,7 +1441,7 @@ impl LoomView {
         ))
     }
 
-    /// Submits the confirmed project deletion to the worker that owns the tree.
+    /// Submits the confirmed project or sub-agent deletion to its owning worker.
     pub(crate) fn confirm_project_delete(&mut self, cx: &mut Context<Self>) {
         let Some((node_id, request)) = self.project_delete_request() else {
             return;
@@ -1393,49 +1451,142 @@ impl LoomView {
         };
         if dialog.in_flight {
             log::info!(
-                "[loom-ui] ignoring the confirmed project deletion {}: a request is already in flight",
+                "[loom-ui] ignoring the confirmed deletion {}: a request is already in flight",
                 dialog.session_id
             );
             return;
         }
         let session_id = dialog.session_id;
         let force = dialog.force;
+        let sub_agent = dialog.sub_agent;
+        let archive_first = dialog.archive_before_delete;
         dialog.in_flight = true;
         dialog.refusal = None;
-        log::info!("[loom-ui] deleting project {session_id} on worker {node_id} (force={force})");
-        self.dispatch_to_node(cx, node_id, request, move |view, response, cx| {
-            view.finish_project_delete(session_id, response, cx);
-        });
+        if archive_first {
+            log::info!(
+                "[loom-ui] archiving sub-agent {session_id} on worker {node_id} before deleting (force={force})"
+            );
+            let delete_node = node_id.clone();
+            self.dispatch_to_node(
+                cx,
+                node_id,
+                ClientRequest::Session(SessionRequest::ArchiveAgentSession { session_id }),
+                move |view, response, cx| {
+                    view.finish_sub_agent_archive_before_delete(
+                        session_id,
+                        delete_node,
+                        force,
+                        response,
+                        cx,
+                    );
+                },
+            );
+        } else {
+            log::info!(
+                "[loom-ui] deleting {} {session_id} on worker {node_id} (force={force})",
+                if sub_agent { "sub-agent" } else { "project" }
+            );
+            self.dispatch_to_node(cx, node_id, request, move |view, response, cx| {
+                view.finish_project_delete(session_id, response, cx);
+            });
+        }
         cx.notify();
     }
 
-    /// Applies the answer to a confirmed project deletion.
+    /// Handles the archive step that precedes deleting an unarchived sub-agent.
+    fn finish_sub_agent_archive_before_delete(
+        &mut self,
+        session_id: AgentSessionId,
+        node_id: String,
+        force: bool,
+        response: ResponseEnvelope,
+        cx: &mut Context<Self>,
+    ) {
+        let archived = match response.result {
+            Ok(ServerResponse::Session(SessionResponse::AgentSessionArchived(_))) => Ok(()),
+            // If the session was already archived (e.g. by auto-archive racing
+            // the click), proceed directly to deleting it.
+            Err(ref error)
+                if error.code == loom_core::ErrorCode::InvalidState
+                    && error.message.contains("already archived") =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(error.message),
+            Ok(response) => Err(unexpected_response("sub-agent archive", response).message),
+        };
+        match archived {
+            Ok(()) => {
+                if let Some(dialog) = self.project_delete_dialog.as_mut()
+                    && dialog.session_id == session_id
+                {
+                    dialog.archive_before_delete = false;
+                }
+                log::info!(
+                    "[loom-ui] deleting sub-agent {session_id} on worker {node_id} (force={force})"
+                );
+                self.dispatch_to_node(
+                    cx,
+                    node_id,
+                    delete_archived_session_request(session_id, force),
+                    move |view, response, cx| {
+                        view.finish_project_delete(session_id, response, cx);
+                    },
+                );
+            }
+            Err(refusal) => {
+                log::warn!(
+                    "[loom-ui] archiving sub-agent {session_id} before delete was refused: {refusal}"
+                );
+                if let Some(dialog) = self.project_delete_dialog.as_mut()
+                    && dialog.session_id == session_id
+                {
+                    dialog.in_flight = false;
+                    dialog.refusal = Some(refusal);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Applies the answer to a confirmed project or sub-agent deletion.
     ///
     /// A refusal keeps the dialog open with the backend's reason, so the
-    /// deletion can be retried; success closes it and drops the whole tree.
+    /// deletion can be retried; success closes it and drops the removed tree.
     pub(crate) fn finish_project_delete(
         &mut self,
         session_id: AgentSessionId,
         response: ResponseEnvelope,
         cx: &mut Context<Self>,
     ) {
+        let sub_agent = self
+            .project_delete_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.session_id == session_id && dialog.sub_agent);
         let refusal = match response.result {
             Ok(ServerResponse::Session(SessionResponse::AgentSessionDeleted {
                 session_id: deleted,
             })) => {
                 if deleted != session_id {
                     log::warn!(
-                        "[loom-ui] the delete of project {session_id} reported session {deleted} as deleted"
+                        "[loom-ui] the delete of {session_id} reported session {deleted} as deleted"
                     );
                 }
-                log::info!("[loom-ui] deleted project {deleted}");
+                let status = if sub_agent {
+                    log::info!("[loom-ui] deleted sub-agent {deleted}");
+                    "Sub-agent deleted"
+                } else {
+                    log::info!("[loom-ui] deleted project {deleted}");
+                    "Project deleted"
+                };
                 self.project_delete_dialog = None;
-                self.finish_deleted_session(deleted, "Project deleted", cx);
+                self.finish_deleted_session(deleted, status, cx);
                 None
             }
             Err(error) => {
                 log::warn!(
-                    "[loom-ui] deleting project {session_id} was refused: {:?}: {}",
+                    "[loom-ui] deleting {} {session_id} was refused: {:?}: {}",
+                    if sub_agent { "sub-agent" } else { "project" },
                     error.code,
                     error.message
                 );
@@ -1443,9 +1594,10 @@ impl LoomView {
             }
             Ok(response) => {
                 log::warn!(
-                    "[loom-ui] deleting project {session_id} returned an unexpected response"
+                    "[loom-ui] deleting {} {session_id} returned an unexpected response",
+                    if sub_agent { "sub-agent" } else { "project" }
                 );
-                Some(unexpected_response("project deletion", response).message)
+                Some(unexpected_response("session deletion", response).message)
             }
         };
         if let Some(refusal) = refusal
@@ -1650,19 +1802,19 @@ impl LoomView {
     ) {
         self.archived_sessions.refusal = None;
         self.transcript_cache.forget_session(deleted);
+        let parent_root = self.parent_project_root_for_session(deleted);
         let was_active = self.forget_archived_session(deleted);
         if was_active {
             // The session on screen no longer exists, so move the selection
             // instead of leaving a deleted session active.
-            if let Some(session) = self.sessions.first().cloned() {
-                self.select_session(session, cx);
-            } else {
-                self.activate_session(empty_session_snapshot(self.workspace_id));
-                self.review.open = false;
-            }
+            self.select_replacement_after_removal(deleted, parent_root, cx);
+        } else {
+            self.update_session_list();
         }
         self.record_status(status);
-        self.reload_archived_sessions(cx);
+        if self.archived_sessions_open() {
+            self.reload_archived_sessions(cx);
+        }
         cx.notify();
     }
 }
