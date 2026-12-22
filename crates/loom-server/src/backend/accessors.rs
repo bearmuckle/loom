@@ -171,6 +171,7 @@ impl InProcessBackend {
         run_id: loom_core::RunId,
         session_id: AgentSessionId,
         model: &ModelId,
+        grants: ProjectAgentToolGrants,
     ) -> Result<(
         loom_core::RunCredentialPin,
         Box<dyn ModelProvider>,
@@ -194,10 +195,17 @@ impl InProcessBackend {
             }
             _ => self.provider_for_new_run(session_id, model)?,
         };
-        if provider.supports_mcp_project_tools()
-            && let Some(server) = self.acp_mcp.server_config_for_session(session_id)
-        {
-            provider.bind_mcp_servers(&[server]);
+        if provider.supports_mcp_project_tools() {
+            let server = match self.acp_mcp.server_config_for_session(session_id) {
+                Some(server) => Some(server),
+                None => match self.project_agent_tools(session_id, model.clone(), grants)? {
+                    Some(extension) => Some(self.acp_mcp.register_session(session_id, extension)?),
+                    None => None,
+                },
+            };
+            if let Some(server) = server {
+                provider.bind_mcp_servers(&[server]);
+            }
         }
         let (input_cost_micros_per_1k, output_cost_micros_per_1k) =
             self.providers.pricing(model)?;

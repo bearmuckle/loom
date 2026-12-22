@@ -417,7 +417,7 @@ impl InProcessBackend {
         })?;
         let report = persistence.import_project(bundle, workspace_id)?;
         let ids = bundle.session_ids.iter().copied().collect::<BTreeSet<_>>();
-        let detached = match self.adopt_stored_sessions(&ids, owner) {
+        let detached = match self.adopt_stored_sessions(bundle.project_id, &ids, owner) {
             Ok(detached) => detached,
             Err(error) => {
                 log::error!(
@@ -446,6 +446,7 @@ impl InProcessBackend {
 
     fn adopt_stored_sessions(
         &self,
+        project_id: AgentSessionId,
         ids: &BTreeSet<AgentSessionId>,
         owner: Option<ParticipantId>,
     ) -> Result<Vec<ProjectDetachedSource>> {
@@ -477,7 +478,50 @@ impl InProcessBackend {
         let mut detached = Vec::new();
         for id in persistence.list_filesystem_sessions()? {
             if ids.contains(&id) {
-                detached.extend(self.relocate_session_filesystem(id)?);
+                let session_detached = self.relocate_session_filesystem(id)?;
+                // Completed, failed, cancelled, or archived sub-agent sessions
+                // cannot meaningfully have sources re-attached by the user on
+                // the target worker; their filesystems are still relocated and
+                // cleared, without cluttering the user-facing detached list.
+                let is_finished_child = id != project_id
+                    && (self
+                        .sessions()?
+                        .get(id)
+                        .is_ok_and(|session| session.state == AgentSessionState::Archived)
+                        || persistence
+                            .load_delegated_task_for_target(id)?
+                            .is_some_and(|task| {
+                                matches!(
+                                    task.status,
+                                    loom_core::DelegatedTaskStatus::Completed
+                                        | loom_core::DelegatedTaskStatus::Failed
+                                        | loom_core::DelegatedTaskStatus::Cancelled
+                                )
+                            }));
+                if !is_finished_child {
+                    detached.extend(session_detached);
+                }
+            }
+        }
+        // Working files and child Git worktrees stay on the source worker, so
+        // any imported worktree that was not already integrated or removed is
+        // marked removed here instead of pointing at a nonexistent checkout.
+        if let Some(project) = persistence.load_project_snapshot_for_session(project_id)? {
+            let now = Timestamp::now();
+            for mut worktree in project.worktrees {
+                if !matches!(
+                    worktree.status,
+                    loom_core::ProjectWorktreeStatus::Integrated
+                        | loom_core::ProjectWorktreeStatus::Removed
+                ) {
+                    worktree.status = loom_core::ProjectWorktreeStatus::Removed;
+                    worktree.conflict_paths.clear();
+                    worktree.error = Some(
+                        "checkout stayed on the source worker when this project moved".to_owned(),
+                    );
+                    worktree.updated_at = now;
+                    persistence.save_project_worktree(&worktree)?;
+                }
             }
         }
         if let Some(owner) = owner {

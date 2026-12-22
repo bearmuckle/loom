@@ -778,6 +778,91 @@ mod tests {
     }
 
     #[test]
+    fn plan_project_migration_reattachments_partitions_remote_mounted_legacy_and_local() {
+        use super::{ProjectDetachedSource, plan_project_migration_reattachments};
+        use crate::AgentSessionId;
+
+        let root = AgentSessionId::new();
+        let other = AgentSessionId::new();
+        let mounted = vec!["sources/local-dir".to_owned()];
+        let source_repos = vec![
+            (
+                "repositories/legacy".to_owned(),
+                "https://github.com/org/legacy.git".to_owned(),
+            ),
+            (
+                "sources/local-dir/nested".to_owned(),
+                "https://github.com/org/nested.git".to_owned(),
+            ),
+            (
+                "repositories/local".to_owned(),
+                "/tmp/local-repo".to_owned(),
+            ),
+        ];
+        let detached = vec![
+            // Legacy display name resolved via source_repos should not remain detached.
+            ProjectDetachedSource {
+                session_id: root,
+                path: "repositories/legacy".to_owned(),
+                source: "org/legacy".to_owned(),
+            },
+            // Remote URL present only in detached is picked up as fallback.
+            ProjectDetachedSource {
+                session_id: root,
+                path: "repositories/fallback".to_owned(),
+                source: "ssh://git@github.com/org/fallback.git".to_owned(),
+            },
+            // Mounted folder and nested repo stay detached.
+            ProjectDetachedSource {
+                session_id: root,
+                path: "sources/local-dir".to_owned(),
+                source: "/home/user/local-dir".to_owned(),
+            },
+            ProjectDetachedSource {
+                session_id: root,
+                path: "sources/local-dir/nested".to_owned(),
+                source: "https://github.com/org/nested.git".to_owned(),
+            },
+            // Local path repo stays detached.
+            ProjectDetachedSource {
+                session_id: root,
+                path: "repositories/local".to_owned(),
+                source: "/tmp/local-repo".to_owned(),
+            },
+            // Non-root detached entry is left alone.
+            ProjectDetachedSource {
+                session_id: other,
+                path: "repositories/other".to_owned(),
+                source: "https://github.com/org/other.git".to_owned(),
+            },
+        ];
+
+        let plan = plan_project_migration_reattachments(root, &mounted, &source_repos, detached);
+        assert_eq!(
+            plan.repositories,
+            vec![
+                ProjectDetachedSource {
+                    session_id: root,
+                    path: "repositories/legacy".to_owned(),
+                    source: "https://github.com/org/legacy.git".to_owned(),
+                },
+                ProjectDetachedSource {
+                    session_id: root,
+                    path: "repositories/fallback".to_owned(),
+                    source: "ssh://git@github.com/org/fallback.git".to_owned(),
+                },
+            ]
+        );
+        assert_eq!(plan.remaining_detached.len(), 4);
+        assert!(
+            plan.remaining_detached
+                .iter()
+                .all(|entry| entry.path != "repositories/legacy"
+                    && entry.path != "repositories/fallback")
+        );
+    }
+
+    #[test]
     fn delegated_task_and_durable_message_contracts_round_trip() {
         use super::{
             AgentMessageDraft, AgentMessageKind, AgentMessageRecord, DelegatedTaskRecord,
@@ -1248,6 +1333,79 @@ pub fn is_remote_repository_source(source: &str) -> bool {
     };
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
     !host.is_empty() && matches!(scheme.to_ascii_lowercase().as_str(), "https" | "ssh")
+}
+
+/// Partition of a moved project's detached sources into remote Git repositories
+/// that the client/CLI will re-clone onto the target worker and remaining
+/// local-only entries that stay detached.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ProjectMigrationReattachPlan {
+    /// Remote Git repositories to re-attach to `project_id` on the target
+    /// worker, in order and deduplicated by relative checkout path.
+    pub repositories: Vec<ProjectDetachedSource>,
+    /// Detached entries that will not be re-cloned automatically (mounted
+    /// folders, local-path repositories, or non-root entries).
+    pub remaining_detached: Vec<ProjectDetachedSource>,
+}
+
+/// Plans which detached sources of a moved project should be automatically
+/// re-cloned on the target worker.
+///
+/// `source_repositories` are `(path, source)` pairs read from the source
+/// worker's `ListSessionRepositories` for `project_id` before archiving (which
+/// resolves legacy display-name records from their checkout's `origin` URL).
+/// `mounted_paths` are the project root's mounted local directory paths; any
+/// repository inside a mounted directory stayed on the source worker and is
+/// excluded from automatic cloning.
+pub fn plan_project_migration_reattachments(
+    project_id: AgentSessionId,
+    mounted_paths: &[String],
+    source_repositories: &[(String, String)],
+    detached: Vec<ProjectDetachedSource>,
+) -> ProjectMigrationReattachPlan {
+    let is_mounted = |path: &str| {
+        mounted_paths
+            .iter()
+            .any(|mount| path == mount || path.starts_with(&format!("{mount}/")))
+    };
+
+    let mut repositories: Vec<ProjectDetachedSource> = Vec::new();
+    for (path, url) in source_repositories {
+        if !is_mounted(path)
+            && is_remote_repository_source(url)
+            && !repositories.iter().any(|existing| existing.path == *path)
+        {
+            repositories.push(ProjectDetachedSource {
+                session_id: project_id,
+                path: path.clone(),
+                source: url.clone(),
+            });
+        }
+    }
+    for entry in &detached {
+        if entry.session_id == project_id
+            && !is_mounted(&entry.path)
+            && is_remote_repository_source(&entry.source)
+            && !repositories
+                .iter()
+                .any(|existing| existing.path == entry.path)
+        {
+            repositories.push(entry.clone());
+        }
+    }
+
+    let remaining_detached = detached
+        .into_iter()
+        .filter(|entry| {
+            !(entry.session_id == project_id
+                && repositories.iter().any(|repo| repo.path == entry.path))
+        })
+        .collect();
+
+    ProjectMigrationReattachPlan {
+        repositories,
+        remaining_detached,
+    }
 }
 
 /// What a move of one project would do, read without changing anything.

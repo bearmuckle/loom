@@ -10,7 +10,7 @@ use std::{io::Write, path::PathBuf};
 use loom_core::{
     AgentSessionId, LoomError, ProjectDetachedSource, ProjectMigrationPreflight,
     ProjectMigrationWarning, ProjectMigrationWarningKind, RequestId, WorkspaceId,
-    is_remote_repository_source,
+    plan_project_migration_reattachments,
 };
 use loom_protocol::{
     ClientRequest, FilesystemRequest, FilesystemResponse, ProjectRequest, ProjectResponse,
@@ -306,11 +306,6 @@ async fn read_source_repositories<C: Client>(
             ServerResponse::Repository(RepositoryResponse::SessionRepositories { repositories }),
         )) => repositories
             .into_iter()
-            .filter(|repo| {
-                !mounted_paths
-                    .iter()
-                    .any(|mount| path_is_within(&repo.path, mount))
-            })
             .map(|repo| (repo.path, repo.source))
             .collect(),
         _ => Vec::new(),
@@ -329,42 +324,17 @@ async fn reattach_remote_repositories<C: Client>(
     Vec<(ProjectDetachedSource, String)>,
     Vec<ProjectDetachedSource>,
 ) {
-    let mut candidates: Vec<(String, String)> = Vec::new();
-    for (path, url) in source_repos {
-        if is_remote_repository_source(url)
-            && !candidates.iter().any(|(existing, _)| existing == path)
-        {
-            candidates.push((path.clone(), url.clone()));
-        }
-    }
-    for entry in &detached {
-        if entry.session_id == project_id
-            && !mounted_paths
-                .iter()
-                .any(|mount| path_is_within(&entry.path, mount))
-            && is_remote_repository_source(&entry.source)
-            && !candidates
-                .iter()
-                .any(|(existing, _)| existing == &entry.path)
-        {
-            candidates.push((entry.path.clone(), entry.source.clone()));
-        }
-    }
-
+    let plan =
+        plan_project_migration_reattachments(project_id, mounted_paths, source_repos, detached);
     let mut reattached = Vec::new();
     let mut failures = Vec::new();
-    for (path, url) in &candidates {
-        let entry = ProjectDetachedSource {
-            session_id: project_id,
-            path: path.clone(),
-            source: url.clone(),
-        };
+    for entry in plan.repositories {
         match target
             .call(ClientRequest::Repository(
                 RepositoryRequest::AttachSessionRepository {
-                    session_id: project_id,
-                    source: url.clone(),
-                    path: path.clone(),
+                    session_id: entry.session_id,
+                    source: entry.source.clone(),
+                    path: entry.path.clone(),
                     revision: None,
                     reuse_local: true,
                 },
@@ -389,18 +359,7 @@ async fn reattach_remote_repositories<C: Client>(
         }
     }
 
-    let remaining_detached = detached
-        .into_iter()
-        .filter(|entry| {
-            !(entry.session_id == project_id
-                && candidates.iter().any(|(path, _)| path == &entry.path))
-        })
-        .collect();
-    (reattached, failures, remaining_detached)
-}
-
-fn path_is_within(path: &str, mount: &str) -> bool {
-    path == mount || path.starts_with(&format!("{mount}/"))
+    (reattached, failures, plan.remaining_detached)
 }
 
 /// Opens the target connection with the global transport settings and the

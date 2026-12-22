@@ -9,7 +9,7 @@
 use super::*;
 use loom_core::{
     ProjectDetachedSource, ProjectMigrationPreflight, ProjectMigrationWarning,
-    ProjectMigrationWarningKind, is_remote_repository_source,
+    ProjectMigrationWarningKind, plan_project_migration_reattachments,
 };
 
 /// How much one export request asks for; the worker caps it too.
@@ -594,11 +594,6 @@ async fn read_source_repositories(
             repositories,
         })) => repositories
             .into_iter()
-            .filter(|repo| {
-                !mounted_paths
-                    .iter()
-                    .any(|mount| path_is_within(&repo.path, mount))
-            })
             .map(|repo| (repo.path, repo.source))
             .collect(),
         Ok(response) => {
@@ -633,44 +628,19 @@ async fn reattach_remote_repositories(
     Vec<MigrationReattachFailure>,
     Vec<ProjectDetachedSource>,
 ) {
-    let mut candidates: Vec<(String, String)> = Vec::new();
-    for (path, url) in source_repos {
-        if is_remote_repository_source(url)
-            && !candidates.iter().any(|(existing, _)| existing == path)
-        {
-            candidates.push((path.clone(), url.clone()));
-        }
-    }
-    for entry in &detached {
-        if entry.session_id == project_id
-            && !mounted_paths
-                .iter()
-                .any(|mount| path_is_within(&entry.path, mount))
-            && is_remote_repository_source(&entry.source)
-            && !candidates
-                .iter()
-                .any(|(existing, _)| existing == &entry.path)
-        {
-            candidates.push((entry.path.clone(), entry.source.clone()));
-        }
-    }
-
-    let total = candidates.len();
+    let plan =
+        plan_project_migration_reattachments(project_id, mounted_paths, source_repos, detached);
+    let total = plan.repositories.len();
     let mut reattached = Vec::new();
     let mut failures = Vec::new();
-    for (index, (path, url)) in candidates.iter().enumerate() {
-        progress(index + 1, total, path.clone());
-        let entry = ProjectDetachedSource {
-            session_id: project_id,
-            path: path.clone(),
-            source: url.clone(),
-        };
+    for (index, entry) in plan.repositories.into_iter().enumerate() {
+        progress(index + 1, total, entry.path.clone());
         let response = call(
             target,
             ClientRequest::Repository(RepositoryRequest::AttachSessionRepository {
-                session_id: project_id,
-                source: url.clone(),
-                path: path.clone(),
+                session_id: entry.session_id,
+                source: entry.source.clone(),
+                path: entry.path.clone(),
                 revision: None,
                 reuse_local: true,
             }),
@@ -683,7 +653,9 @@ async fn reattach_remote_repositories(
             Ok(response) => {
                 let reason = unexpected_response("repository attachment", response).message;
                 log::warn!(
-                    "[loom-ui] could not reattach {url} at {path} on moved project {project_id}: {reason}"
+                    "[loom-ui] could not reattach {} at {} on moved project {project_id}: {reason}",
+                    entry.source,
+                    entry.path
                 );
                 failures.push(MigrationReattachFailure {
                     source: entry,
@@ -692,7 +664,9 @@ async fn reattach_remote_repositories(
             }
             Err(error) => {
                 log::warn!(
-                    "[loom-ui] could not reattach {url} at {path} on moved project {project_id}: {}",
+                    "[loom-ui] could not reattach {} at {} on moved project {project_id}: {}",
+                    entry.source,
+                    entry.path,
                     error.message
                 );
                 failures.push(MigrationReattachFailure {
@@ -703,16 +677,5 @@ async fn reattach_remote_repositories(
         }
     }
 
-    let remaining_detached = detached
-        .into_iter()
-        .filter(|entry| {
-            !(entry.session_id == project_id
-                && candidates.iter().any(|(path, _)| path == &entry.path))
-        })
-        .collect();
-    (reattached, failures, remaining_detached)
-}
-
-fn path_is_within(path: &str, mount: &str) -> bool {
-    path == mount || path.starts_with(&format!("{mount}/"))
+    (reattached, failures, plan.remaining_detached)
 }

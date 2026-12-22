@@ -14,7 +14,7 @@ use std::{
     net::SocketAddr,
     sync::{
         Arc, Mutex, RwLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -49,6 +49,9 @@ const MAX_WAIT_DURATION: Duration = Duration::from_secs(10 * 60);
 struct SessionMcpRoute {
     bearer_token: String,
     extension: Arc<dyn ToolExtension>,
+    /// Incremented whenever an active run for this session is interrupted or
+    /// paused so any blocking `wait_for_project_children` call exits promptly.
+    wait_generation: Arc<AtomicU64>,
 }
 
 #[derive(Clone)]
@@ -116,6 +119,7 @@ impl AcpMcpBridge {
                     SessionMcpRoute {
                         bearer_token: token.clone(),
                         extension,
+                        wait_generation: Arc::new(AtomicU64::new(0)),
                     },
                 );
                 token
@@ -145,11 +149,23 @@ impl AcpMcpBridge {
         })
     }
 
+    /// Cancels any in-flight `wait_for_project_children` MCP polling loop for
+    /// `session_id` (for example when a run is interrupted or paused).
+    pub(crate) fn cancel_session_waits(&self, session_id: AgentSessionId) {
+        if let Ok(routes) = self.routes.read()
+            && let Some(route) = routes.get(&session_id)
+        {
+            route.wait_generation.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
     /// Removes `session_id`'s route (for example when the session is archived or
     /// deleted).
     pub(crate) fn unregister_session(&self, session_id: AgentSessionId) {
-        if let Ok(mut routes) = self.routes.write() {
-            routes.remove(&session_id);
+        if let Ok(mut routes) = self.routes.write()
+            && let Some(route) = routes.remove(&session_id)
+        {
+            route.wait_generation.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -305,11 +321,17 @@ async fn handle_mcp_post(
         return StatusCode::NOT_FOUND.into_response();
     };
     let session_id = AgentSessionId::from_uuid(uuid);
-    let Some((expected_token, extension)) = state.routes.read().ok().and_then(|routes| {
-        routes
-            .get(&session_id)
-            .map(|route| (route.bearer_token.clone(), Arc::clone(&route.extension)))
-    }) else {
+    let Some((expected_token, extension, wait_generation)) =
+        state.routes.read().ok().and_then(|routes| {
+            routes.get(&session_id).map(|route| {
+                (
+                    route.bearer_token.clone(),
+                    Arc::clone(&route.extension),
+                    Arc::clone(&route.wait_generation),
+                )
+            })
+        })
+    else {
         return StatusCode::NOT_FOUND.into_response();
     };
 
@@ -422,8 +444,22 @@ async fn handle_mcp_post(
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             let stop = Arc::clone(&state.stop);
+            let routes = Arc::clone(&state.routes);
+            let initial_wait_gen = wait_generation.load(Ordering::SeqCst);
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let _cancel_guard = CancelOnDrop(Arc::clone(&cancelled));
             match tokio::task::spawn_blocking(move || {
-                execute_mcp_tool(&extension, name, arguments, &stop)
+                execute_mcp_tool(
+                    &extension,
+                    session_id,
+                    name,
+                    arguments,
+                    &stop,
+                    &cancelled,
+                    &wait_generation,
+                    initial_wait_gen,
+                    &routes,
+                )
             })
             .await
             {
@@ -447,16 +483,32 @@ async fn handle_mcp_post(
     json_response(StatusCode::OK, response).into_response()
 }
 
+/// Sets a cancellation flag when the HTTP request future is dropped (for
+/// example when an interrupted ACP process closes its connection mid-wait).
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 fn json_response(status: StatusCode, body: Value) -> impl IntoResponse {
     let bytes = serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec());
     (status, [(header::CONTENT_TYPE, "application/json")], bytes)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_mcp_tool(
     extension: &Arc<dyn ToolExtension>,
+    session_id: AgentSessionId,
     name: String,
     arguments: Value,
     stop: &AtomicBool,
+    cancelled: &AtomicBool,
+    wait_generation: &AtomicU64,
+    initial_wait_gen: u64,
+    routes: &Arc<RwLock<HashMap<AgentSessionId, SessionMcpRoute>>>,
 ) -> loom_model::ToolResult {
     let call = ToolCall {
         id: ToolCallId::new(),
@@ -480,6 +532,24 @@ fn execute_mcp_tool(
             return loom_model::ToolResult::failure(
                 &call,
                 "worker is shutting down while waiting for project children",
+            );
+        }
+        if cancelled.load(Ordering::Relaxed) {
+            return loom_model::ToolResult::failure(
+                &call,
+                "wait cancelled because the ACP client disconnected",
+            );
+        }
+        if wait_generation.load(Ordering::SeqCst) != initial_wait_gen {
+            return loom_model::ToolResult::failure(
+                &call,
+                "wait cancelled because the session run was stopped or paused",
+            );
+        }
+        if !routes.read().is_ok_and(|map| map.contains_key(&session_id)) {
+            return loom_model::ToolResult::failure(
+                &call,
+                "session MCP route was revoked while waiting for project children",
             );
         }
         if Instant::now() >= deadline {
@@ -1074,6 +1144,362 @@ for line in sys.stdin:
                 .tasks
                 .iter()
                 .any(|task| task.child_name == "E2E Child"),
+            "{snapshot:?}"
+        );
+
+        drop(connection);
+        backend.shutdown().unwrap();
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn wait_for_project_children_stops_polling_when_session_wait_is_cancelled() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct AlwaysRunningWait {
+            calls: Arc<AtomicUsize>,
+        }
+
+        impl ToolExtension for AlwaysRunningWait {
+            fn definitions(&self) -> Vec<ToolDefinition> {
+                vec![ToolDefinition {
+                    name: "wait_for_project_children".to_owned(),
+                    description: "Always reports running".to_owned(),
+                    input_schema: json!({"type": "object"}),
+                }]
+            }
+
+            fn action_kind(&self, _call: &ToolCall) -> Option<ActionKind> {
+                Some(ActionKind::Read)
+            }
+
+            fn execute(&self, call: &ToolCall) -> ToolResult {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                ToolResult::failure(
+                    call,
+                    "child tasks are still running or queued; retry through the durable wait continuation",
+                )
+            }
+        }
+
+        let bridge = Arc::new(AcpMcpBridge::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let session = AgentSessionId::new();
+        let cfg = bridge
+            .register_session(
+                session,
+                Arc::new(AlwaysRunningWait {
+                    calls: Arc::clone(&calls),
+                }),
+            )
+            .unwrap();
+
+        let bridge_cancel = Arc::clone(&bridge);
+        let calls_cancel = Arc::clone(&calls);
+        let cancel_thread = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while calls_cancel.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            bridge_cancel.cancel_session_waits(session);
+        });
+
+        let (status, text) = http_post(
+            &cfg.url,
+            Some(&cfg.bearer_token),
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "wait_for_project_children", "arguments": {} }
+            }),
+        );
+        cancel_thread.join().unwrap();
+        assert_eq!(status, 200);
+        let resp: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(resp["result"]["isError"], true, "{resp}");
+        assert!(
+            resp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("stopped or paused"),
+            "{resp}"
+        );
+        let after_cancel = calls.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(450));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            after_cancel,
+            "wait polling kept running after session wait was cancelled"
+        );
+        bridge.shutdown();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn switching_from_non_acp_model_to_antigravity_registers_mcp_bridge() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp =
+            std::env::temp_dir().join(format!("loom-acp-model-switch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp).unwrap();
+        let script = temp.join("agy");
+        let script_body = r#"#!/usr/bin/env python3
+import json, sys, urllib.request
+
+if sys.argv[1:] == ["--version"]:
+    sys.stdout.write("1.6.1\n")
+    sys.exit(0)
+if sys.argv[1:] == ["usage"]:
+    sys.exit(1)
+
+mcp_url = None
+mcp_auth = None
+for line in sys.stdin:
+    m = json.loads(line)
+    meth, i = m.get("method"), m.get("id")
+    if meth == "initialize":
+        sys.stdout.write(json.dumps({
+            "jsonrpc": "2.0",
+            "id": i,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {"loadSession": True, "mcpCapabilities": {"http": True}},
+                "authMethods": [],
+            },
+        }) + "\n")
+        sys.stdout.flush()
+    elif meth in ("session/new", "session/load"):
+        servers = m.get("params", {}).get("mcpServers", [])
+        if servers:
+            mcp_url = servers[0].get("url")
+            for h in servers[0].get("headers", []):
+                if h.get("name", "").lower() == "authorization":
+                    mcp_auth = h.get("value")
+        sys.stdout.write(json.dumps({
+            "jsonrpc": "2.0",
+            "id": i,
+            "result": {"sessionId": "acp-switch-1", "models": {"currentModelId": "default", "availableModels": []}},
+        }) + "\n")
+        sys.stdout.flush()
+    elif meth == "session/prompt":
+        assert mcp_url and mcp_auth, "expected MCP server after switching to Antigravity"
+        call_body = json.dumps({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "tools/call",
+            "params": {
+                "name": "delegate_project_task",
+                "arguments": {
+                    "child_name": "Switched Child",
+                    "intent": "Work delegated after model switch",
+                    "model_id": "deterministic/demo",
+                },
+            },
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            mcp_url,
+            data=call_body,
+            headers={"Content-Type": "application/json", "Authorization": mcp_auth},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            tool_resp = json.loads(resp.read().decode("utf-8"))
+        assert tool_resp["result"]["isError"] is False, tool_resp
+        sys.stdout.write(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "acp-switch-1",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "Delegated after switch"},
+                },
+            },
+        }) + "\n")
+        sys.stdout.write(json.dumps({
+            "jsonrpc": "2.0",
+            "id": i,
+            "result": {"stopReason": "end_turn"},
+        }) + "\n")
+        sys.stdout.flush()
+"#;
+        std::fs::write(&script, script_body).unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+
+        let registry = loom_providers::ProviderRegistry::demo();
+        registry
+            .register(loom_model::ProviderConfig::antigravity(
+                script.to_string_lossy().as_ref(),
+            ))
+            .unwrap();
+        let path = temp.join("state.sqlite");
+        let backend = InProcessBackend::with_provider_registry_persistent(registry, &path).unwrap();
+        let connection = backend.connect();
+        negotiate_all(&connection);
+        let workspace_id = match connection
+            .request(RequestEnvelope::new(ClientRequest::Workspace(
+                WorkspaceRequest::CreateWorkspace {
+                    name: "Switch".to_owned(),
+                },
+            )))
+            .result
+            .unwrap()
+        {
+            ServerResponse::Workspace(WorkspaceResponse::WorkspaceCreated(ws)) => ws.id,
+            other => panic!("unexpected workspace response: {other:?}"),
+        };
+        let root = match connection
+            .request(RequestEnvelope::new(ClientRequest::Workspace(
+                WorkspaceRequest::CreateAgentSessionInWorkspace {
+                    workspace_id,
+                    name: "Switch Manager".to_owned(),
+                },
+            )))
+            .result
+            .unwrap()
+        {
+            ServerResponse::Session(SessionResponse::AgentSessionCreated(session)) => session.id,
+            other => panic!("unexpected session response: {other:?}"),
+        };
+
+        // 1. Start the run on a non-ACP model (deterministic/demo).
+        let run = match connection
+            .request(RequestEnvelope::new(ClientRequest::Run(
+                loom_protocol::RunRequest::StartSessionAgentRun {
+                    session_id: root,
+                    task: "Initial native turn".to_owned(),
+                    model: ModelId::new("deterministic/demo"),
+                    system_instructions: None,
+                    repository_instructions: None,
+                },
+            )))
+            .result
+            .unwrap()
+        {
+            ServerResponse::Run(loom_protocol::RunResponse::AgentRunStarted(run)) => run,
+            other => panic!("unexpected start run response: {other:?}"),
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let completed = loop {
+            let snap = match connection
+                .request(RequestEnvelope::new(ClientRequest::Run(
+                    loom_protocol::RunRequest::GetAgentRun { run_id: run.id },
+                )))
+                .result
+                .unwrap()
+            {
+                ServerResponse::Run(loom_protocol::RunResponse::AgentRun(snap)) => snap,
+                other => panic!("unexpected run response: {other:?}"),
+            };
+            let idle = backend
+                .runs()
+                .unwrap()
+                .get(&run.id)
+                .is_none_or(|handle| !handle.is_running());
+            if snap.state == loom_protocol::AgentRunState::Completed && idle {
+                break snap;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for demo run: {snap:?}"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        assert!(
+            backend.acp_mcp.server_config_for_session(root).is_none(),
+            "non-ACP run should not have registered an MCP route yet"
+        );
+
+        // 2. Switch the run's model to Antigravity and send a follow-up turn.
+        let agy_model = ModelId::for_provider(
+            &loom_model::ProviderId::new(loom_model::ANTIGRAVITY_PROVIDER_ID),
+            &ModelId::new(loom_model::ANTIGRAVITY_DEFAULT_MODEL),
+        );
+        let switched = match connection
+            .request(RequestEnvelope::new(ClientRequest::Run(
+                loom_protocol::RunRequest::SetAgentRunModel {
+                    run_id: completed.id,
+                    model: agy_model,
+                },
+            )))
+            .result
+            .unwrap()
+        {
+            ServerResponse::Run(loom_protocol::RunResponse::AgentRun(snap)) => snap,
+            other => panic!("unexpected set model response: {other:?}"),
+        };
+        assert!(
+            backend.acp_mcp.server_config_for_session(root).is_some(),
+            "switching to Antigravity must lazily register the session MCP route"
+        );
+
+        let sent = match connection
+            .request(RequestEnvelope::new(ClientRequest::Run(
+                loom_protocol::RunRequest::SendAgentMessage {
+                    run_id: switched.id,
+                    attempt_id: switched.attempt_id,
+                    expected_control_revision: switched.control_revision,
+                    message: "Now delegate via MCP".to_owned(),
+                },
+            )))
+            .result
+            .unwrap()
+        {
+            ServerResponse::Run(loom_protocol::RunResponse::AgentRun(snap)) => snap,
+            other => panic!("unexpected send message response: {other:?}"),
+        };
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let snap = match connection
+                .request(RequestEnvelope::new(ClientRequest::Run(
+                    loom_protocol::RunRequest::GetAgentRun { run_id: sent.id },
+                )))
+                .result
+                .unwrap()
+            {
+                ServerResponse::Run(loom_protocol::RunResponse::AgentRun(snap)) => snap,
+                other => panic!("unexpected run response: {other:?}"),
+            };
+            if matches!(
+                snap.state,
+                loom_protocol::AgentRunState::Completed
+                    | loom_protocol::AgentRunState::Failed
+                    | loom_protocol::AgentRunState::Cancelled
+            ) {
+                assert_eq!(
+                    snap.state,
+                    loom_protocol::AgentRunState::Completed,
+                    "{snap:?}"
+                );
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for switched ACP run: {snap:?}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let snapshot = match connection
+            .request(RequestEnvelope::new(ClientRequest::Project(
+                ProjectRequest::GetProjectSnapshotForSession { session_id: root },
+            )))
+            .result
+            .unwrap()
+        {
+            ServerResponse::Project(ProjectResponse::ProjectSnapshot(snap)) => snap,
+            other => panic!("unexpected snapshot response: {other:?}"),
+        };
+        assert!(
+            snapshot
+                .tasks
+                .iter()
+                .any(|task| task.child_name == "Switched Child"),
             "{snapshot:?}"
         );
 

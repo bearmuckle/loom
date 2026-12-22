@@ -855,8 +855,8 @@ impl InProcessConnection {
         model: ModelId,
     ) -> Result<ServerResponse> {
         let handle = self.run_handle(run_id)?;
-        let current_model = handle.state().run.model;
-        if current_model == model {
+        let state = handle.state();
+        if state.run.model == model {
             // A queued switch back to the current model must not apply after a
             // later request made it stale.
             handle.clear_model_switch();
@@ -864,10 +864,20 @@ impl InProcessConnection {
                 handle.snapshot(),
             )));
         }
+        let grants = ProjectAgentToolGrants {
+            delegation: state.options.project_delegation_enabled,
+            messaging: state.options.project_messaging_enabled,
+            branch_messaging: state.options.project_branch_messaging_enabled,
+            inspection: state.options.project_inspection_enabled,
+            child_control: state.options.project_child_control_enabled,
+            worktree: state.options.project_worktree_enabled,
+            review: state.options.project_review_enabled,
+            integration: state.options.project_integration_enabled,
+        };
         let switch = {
             let (pin, provider, input_cost_micros_per_1k, output_cost_micros_per_1k) = self
                 .backend
-                .provider_for_model_switch(run_id, handle.session_id, &model)?;
+                .provider_for_model_switch(run_id, handle.session_id, &model, grants)?;
             PendingModelSwitch {
                 model: model.clone(),
                 provider,
@@ -1227,6 +1237,7 @@ impl InProcessConnection {
                 RunStop::Interrupt => handle.control.request_interrupt(),
                 RunStop::Pause => handle.control.request_pause(),
             }
+            self.backend.acp_mcp.cancel_session_waits(handle.session_id);
             handle.wait_until_idle()?;
             if let Some(error) = handle.take_failure() {
                 return Err(error);

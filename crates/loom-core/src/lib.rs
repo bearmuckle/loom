@@ -100,11 +100,12 @@ pub use project::{
     MAX_PROJECT_CHILD_SCOPE_REASON_BYTES, ProjectAgentPermissions, ProjectAgentRecord,
     ProjectChildPauseReason, ProjectChildScope, ProjectChildScopeMode, ProjectDetachedSource,
     ProjectManagerWaitRecord, ProjectManagerWaitStatus, ProjectMigrationPreflight,
-    ProjectMigrationWarning, ProjectMigrationWarningKind, ProjectSnapshot,
-    ProjectWorktreeBaseRefresh, ProjectWorktreeCleanupDisposition, ProjectWorktreeIntegration,
-    ProjectWorktreeIntegrationStrategy, ProjectWorktreeLandedBy, ProjectWorktreeRebase,
-    ProjectWorktreeRecord, ProjectWorktreeScopeOverride, ProjectWorktreeStatus,
-    TaskContextReference, is_remote_repository_source, normalize_project_child_scope_path,
+    ProjectMigrationReattachPlan, ProjectMigrationWarning, ProjectMigrationWarningKind,
+    ProjectSnapshot, ProjectWorktreeBaseRefresh, ProjectWorktreeCleanupDisposition,
+    ProjectWorktreeIntegration, ProjectWorktreeIntegrationStrategy, ProjectWorktreeLandedBy,
+    ProjectWorktreeRebase, ProjectWorktreeRecord, ProjectWorktreeScopeOverride,
+    ProjectWorktreeStatus, TaskContextReference, is_remote_repository_source,
+    normalize_project_child_scope_path, plan_project_migration_reattachments,
 };
 pub use session::{
     ANTIGRAVITY_AUTH_GEMINI_API_KEY, ANTIGRAVITY_AUTH_OAUTH_PERSONAL, ANTIGRAVITY_HARNESS_ID,

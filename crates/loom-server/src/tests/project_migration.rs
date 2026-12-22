@@ -358,3 +358,168 @@ fn a_moved_session_opens_on_the_target_without_the_files_it_had_attached() {
             .is_empty()
     );
 }
+
+#[test]
+fn imported_project_sanitizes_unremoved_worktrees_and_omits_finished_child_detached_sources() {
+    let source = worker("Source");
+    let target = worker("Target");
+    let root = create_project(&source, "With worktrees");
+    let repository = git_repository();
+    let attached = source
+        .connection
+        .request(RequestEnvelope::new(ClientRequest::Repository(
+            RepositoryRequest::AttachSessionRepository {
+                session_id: root,
+                source: repository.display().to_string(),
+                path: "repo".to_owned(),
+                revision: None,
+                reuse_local: false,
+            },
+        )));
+    let Ok(ServerResponse::Repository(RepositoryResponse::SessionRepositoryAttached(root_repo))) =
+        attached.result
+    else {
+        panic!("expected root repo attach: {:?}", attached.result);
+    };
+
+    // Create two completed child sessions: one with an unremoved `Ready`
+    // worktree (and a repo on its own filesystem) and one already `Integrated`.
+    let make_child = |name: &str, status: loom_core::ProjectWorktreeStatus| {
+        let spec = loom_core::DelegatedTaskSpec {
+            intent: format!("work for {name}"),
+            model_id: "deterministic/demo".into(),
+            context_references: vec![],
+            dependencies: vec![],
+            code_change: false,
+            permissions: loom_core::ProjectAgentPermissions::default(),
+            scope: None,
+        };
+        let ServerResponse::Project(ProjectResponse::ProjectChildCreated { task, child }) = source
+            .connection
+            .create_project_child(RequestId::new(), root, name.to_owned(), spec)
+            .unwrap()
+        else {
+            panic!("expected ProjectChildCreated");
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let state = source
+                .backend
+                .sessions()
+                .unwrap()
+                .get(child.session_id)
+                .unwrap()
+                .state;
+            if matches!(
+                state,
+                AgentSessionState::Completed
+                    | AgentSessionState::Failed
+                    | AgentSessionState::Cancelled
+                    | AgentSessionState::Archived
+            ) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for child session {name} to finish: {state:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let persistence = source.backend.persistence.as_ref().unwrap();
+        persistence
+            .update_delegated_task_status(
+                task.task_id,
+                loom_core::DelegatedTaskStatus::Completed,
+                Timestamp::now(),
+            )
+            .unwrap();
+        let child_repo_id = loom_core::RepositoryId::new();
+        let worktree = loom_core::ProjectWorktreeRecord {
+            project_id: task.project_id,
+            task_id: task.task_id,
+            parent_session_id: root,
+            child_session_id: child.session_id,
+            parent_repository_id: root_repo.id,
+            child_repository_id: child_repo_id,
+            relative_path: "repo".to_owned(),
+            worktree_name: format!("wt-{name}"),
+            branch_name: format!("loom/{name}"),
+            base_revision: root_repo.revision.clone().unwrap_or_else(|| "0".repeat(40)),
+            base_refresh: None,
+            scope: None,
+            scope_override: None,
+            result_revision: None,
+            integrated_revision: (status == loom_core::ProjectWorktreeStatus::Integrated)
+                .then(|| "1".repeat(40)),
+            landed_by: None,
+            landed_evidence: None,
+            rebase: None,
+            integration: None,
+            status,
+            conflict_paths: vec!["src/lib.rs".to_owned()],
+            error: None,
+            cleanup_disposition: None,
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        };
+        persistence.save_project_worktree(&worktree).unwrap();
+        (child.session_id, task.task_id)
+    };
+
+    let (ready_child, ready_task) =
+        make_child("unremoved", loom_core::ProjectWorktreeStatus::Ready);
+    let (_integrated_child, integrated_task) =
+        make_child("landed", loom_core::ProjectWorktreeStatus::Integrated);
+
+    // Attach a repository to the completed child session so we verify its
+    // detached entry is omitted from the user-facing detached list.
+    let child_attach = source
+        .connection
+        .request(RequestEnvelope::new(ClientRequest::Repository(
+            RepositoryRequest::AttachSessionRepository {
+                session_id: ready_child,
+                source: repository.display().to_string(),
+                path: "child-repo".to_owned(),
+                revision: None,
+                reuse_local: false,
+            },
+        )));
+    assert!(child_attach.result.is_ok(), "{:?}", child_attach.result);
+
+    let (bytes, digest) = export_all(&source, root, true, 4096).unwrap();
+    let ProjectResponse::ProjectImported { detached, .. } =
+        import_all(&target, &bytes, &digest, 4096).unwrap()
+    else {
+        panic!("expected the import to finish");
+    };
+
+    // Only the root session's attachment appears in `detached`.
+    assert_eq!(detached.len(), 1, "{detached:?}");
+    assert_eq!(detached[0].session_id, root);
+    assert_eq!(detached[0].path, "repo");
+
+    // The unremoved worktree is marked Removed with an explanation, while the
+    // already-integrated historical record stays Integrated.
+    let target_persistence = target.backend.persistence.as_ref().unwrap();
+    let ready_wt = target_persistence
+        .load_project_worktree_by_task(ready_task)
+        .unwrap()
+        .expect("imported ready worktree");
+    assert_eq!(ready_wt.status, loom_core::ProjectWorktreeStatus::Removed);
+    assert!(ready_wt.conflict_paths.is_empty());
+    assert!(
+        ready_wt
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("source worker")),
+        "{ready_wt:?}"
+    );
+    let integrated_wt = target_persistence
+        .load_project_worktree_by_task(integrated_task)
+        .unwrap()
+        .expect("imported integrated worktree");
+    assert_eq!(
+        integrated_wt.status,
+        loom_core::ProjectWorktreeStatus::Integrated
+    );
+}
