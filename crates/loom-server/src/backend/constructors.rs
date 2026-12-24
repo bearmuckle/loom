@@ -404,6 +404,7 @@ impl InProcessBackend {
             collaboration: CollaborationService::new(),
             self_reference: Mutex::new(Weak::new()),
             request_lifecycle: RwLock::new(0),
+            shutting_down: AtomicBool::new(false),
             persistence_failed: AtomicBool::new(false),
             state_persist_gate: RwLock::new(()),
             archive_gate: Mutex::new(()),

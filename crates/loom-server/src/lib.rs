@@ -475,6 +475,10 @@ pub struct InProcessBackend {
     collaboration: CollaborationService,
     self_reference: Mutex<Weak<InProcessBackend>>,
     request_lifecycle: RwLock<u8>,
+    /// Lock-free mirror of `request_lifecycle != 0` so in-flight run workers
+    /// and internal schedulers observe shutdown without contending on the
+    /// write lock `shutdown()` holds while joining them.
+    shutting_down: AtomicBool,
     persistence_failed: AtomicBool,
     /// Serialises a full state save against run checkpoints. The save holds the
     /// write side from the snapshot it takes to the transaction it commits, and

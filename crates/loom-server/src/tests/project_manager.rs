@@ -163,11 +163,14 @@ impl DelegationModelSetup {
         handle
     }
 
-    /// Settles the fixture's runs before the backend shuts down, so shutdown
-    /// never waits on a run this test registered without a worker.
+    /// Settles the fixture's synthetic manager runs before the backend shuts
+    /// down, so shutdown never waits on a run this test registered without a
+    /// worker while real delegated child runs still pause and join cleanly.
     pub(super) fn teardown(self) {
         for handle in self.backend.runs().unwrap().values() {
-            handle.set_running(false);
+            if handle.session_id == self.root {
+                handle.set_running(false);
+            }
         }
         drop(self.connection);
         self.backend.shutdown().unwrap();

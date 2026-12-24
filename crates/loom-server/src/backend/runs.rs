@@ -27,6 +27,9 @@ impl InProcessBackend {
             return Ok(());
         }
         self.update_project_task_for_session_state(session_id, session_state)?;
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         self.reconcile_project_tasks_and_resume_queued(false)?;
         self.notify_parent_of_child_activity(session_id)
     }
@@ -169,6 +172,9 @@ impl InProcessBackend {
     /// dedicated OS thread: at most `DEFAULT_MAX_CONCURRENT_RUNS` runs execute
     /// at once and excess runs wait for a slot.
     pub(crate) fn spawn_run_worker(self: &Arc<Self>, handle: Arc<RunHandle>) -> Result<()> {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Err(LoomError::conflict("backend is shutting down"));
+        }
         handle.join_worker()?;
         handle.set_running(true);
         let backend = Arc::clone(self);

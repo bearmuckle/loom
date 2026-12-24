@@ -733,63 +733,75 @@ impl InProcessBackend {
             return Ok(());
         }
         *shutting_down = 1;
-        let handles = self
-            .runs()?
-            .values()
-            .cloned()
-            .collect::<Vec<Arc<RunHandle>>>();
+        self.shutting_down.store(true, Ordering::SeqCst);
         // Teardown must not be abandoned when a run fails while it settles.
         // Keep the first failure and keep going, so every run is settled and
-        // the persist, release, and state transitions below always run.
+        // the persist, release, and state transitions below always run. Loop
+        // until no newly registered run handles remain so a child or parent run
+        // that raced with shutdown onset is joined before storage is released.
         let mut settle_error: Option<LoomError> = None;
-        for handle in handles {
-            let mut settled = true;
-            if handle.is_running() {
-                handle.control.request_pause();
-                match handle.wait_until_idle_for(SHUTDOWN_SETTLE_TIMEOUT) {
-                    Ok(()) => {
-                        if let Some(error) = handle.take_failure() {
-                            settle_error.get_or_insert(error);
-                        } else if handle.control.is_stopping() {
-                            let state = handle.state().run.state;
-                            // Only active runs need to be parked. Awaiting
-                            // approval and waiting for input are already durable,
-                            // resumable stops and must not be downgraded to Paused
-                            // by shutdown.
-                            if matches!(
-                                state,
-                                AgentRunState::Planning
-                                    | AgentRunState::Executing
-                                    | AgentRunState::Evaluating
-                            ) {
-                                let pause_result = handle.try_runtime().and_then(|mut runtime| {
-                                    runtime.pause()?;
-                                    handle.refresh(&runtime);
-                                    Ok(())
-                                });
-                                if let Err(error) = pause_result {
-                                    settle_error.get_or_insert(error);
+        let mut settled_runs = BTreeSet::new();
+        loop {
+            let handles = self
+                .runs()?
+                .values()
+                .filter(|handle| !settled_runs.contains(&handle.run_id))
+                .cloned()
+                .collect::<Vec<Arc<RunHandle>>>();
+            if handles.is_empty() {
+                break;
+            }
+            for handle in handles {
+                settled_runs.insert(handle.run_id);
+                let mut settled = true;
+                if handle.is_running() {
+                    handle.control.request_pause();
+                    match handle.wait_until_idle_for(SHUTDOWN_SETTLE_TIMEOUT) {
+                        Ok(()) => {
+                            if let Some(error) = handle.take_failure() {
+                                settle_error.get_or_insert(error);
+                            } else if handle.control.is_stopping() {
+                                let state = handle.state().run.state;
+                                // Only active runs need to be parked. Awaiting
+                                // approval and waiting for input are already durable,
+                                // resumable stops and must not be downgraded to Paused
+                                // by shutdown.
+                                if matches!(
+                                    state,
+                                    AgentRunState::Planning
+                                        | AgentRunState::Executing
+                                        | AgentRunState::Evaluating
+                                ) {
+                                    let pause_result =
+                                        handle.try_runtime().and_then(|mut runtime| {
+                                            runtime.pause()?;
+                                            handle.refresh(&runtime);
+                                            Ok(())
+                                        });
+                                    if let Err(error) = pause_result {
+                                        settle_error.get_or_insert(error);
+                                    }
                                 }
+                                handle.control.clear_request();
                             }
-                            handle.control.clear_request();
+                        }
+                        Err(error) => {
+                            // The worker is still inside a tool that did not observe
+                            // the pause (a non-cancellable extension). Do not block
+                            // process exit on it; the tool's own timeout bounds how
+                            // long the thread can linger.
+                            log::warn!(
+                                "run {} did not stop during shutdown: {}",
+                                handle.run_id,
+                                error.message
+                            );
+                            settled = false;
                         }
                     }
-                    Err(error) => {
-                        // The worker is still inside a tool that did not observe
-                        // the pause (a non-cancellable extension). Do not block
-                        // process exit on it; the tool's own timeout bounds how
-                        // long the thread can linger.
-                        log::warn!(
-                            "run {} did not stop during shutdown: {}",
-                            handle.run_id,
-                            error.message
-                        );
-                        settled = false;
-                    }
                 }
-            }
-            if settled && let Err(error) = handle.join_worker() {
-                settle_error.get_or_insert(error);
+                if settled && let Err(error) = handle.join_worker() {
+                    settle_error.get_or_insert(error);
+                }
             }
         }
         // A fail-stopped backend must not write more state, but shutdown still
