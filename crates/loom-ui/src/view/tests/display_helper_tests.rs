@@ -5,7 +5,7 @@ use super::{
     about_git_revision, about_links, about_platform_label, about_protocol, about_version_label,
     action_kind_label, activity_output, agent_question, approval_policy_status_text,
     change_kind_label, command_line, command_purpose, commands_matching, completion_for_value,
-    disconnected_screen, endpoint_host, endpoint_label, has_block_markdown, humanize_tool_output,
+    disconnected_screen, endpoint_host, endpoint_label, humanize_tool_output,
     is_redundant_completion_summary, run_failure_reason, run_state_color, run_state_label,
     session_is_active, session_status_pill, source_mount_path, tool_denial_count, tool_detail,
     tool_failure_count, tool_failure_reason, tool_group_label, tool_group_status, tool_icon,
@@ -1254,18 +1254,6 @@ fn disconnected_screen_copy_distinguishes_first_connect_from_connection_loss() {
         Some("Attempt 2 of 8 · next attempt in about 1s")
     );
     assert_eq!(disconnected_screen(None).progress, None);
-}
-
-#[test]
-fn block_markdown_is_detected_for_definite_bubble_widths() {
-    assert!(has_block_markdown("1. first\n2. second"));
-    assert!(has_block_markdown("3) third"));
-    assert!(has_block_markdown("- bullet"));
-    assert!(has_block_markdown("```\ncode\n```"));
-    assert!(has_block_markdown("| a | b |\n| - | - |"));
-    assert!(!has_block_markdown("Run the tests"));
-    assert!(!has_block_markdown("Release 2.0 shipped"));
-    assert!(!has_block_markdown("inline **bold** only"));
 }
 
 /// The approval-settings status text the client reports, which follows the
