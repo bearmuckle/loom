@@ -1367,7 +1367,11 @@ impl ProviderRegistry {
                 if config.kind != current.kind {
                     continue;
                 }
-                if config.kind != ProviderKind::GitHubCopilot
+                let restores_catalog = matches!(
+                    config.kind,
+                    ProviderKind::GitHubCopilot | ProviderKind::Antigravity
+                );
+                if !restores_catalog
                     && (!matches!(
                         config.kind,
                         ProviderKind::OpenAi
@@ -1398,6 +1402,14 @@ impl ProviderRegistry {
             }
             if config.kind == ProviderKind::GitHubCopilot {
                 config.models = restored_github_copilot_catalog(&config.models);
+            } else if config.kind == ProviderKind::Antigravity
+                && let Some(current) = existing.get(&config.id)
+            {
+                // The freshly resolved harness binary is authoritative; the
+                // persisted configuration only contributes the model catalog
+                // `agy` listed before the restart.
+                config.models = restored_antigravity_catalog(&config.models, &current.models);
+                config.endpoint = current.endpoint.clone();
             } else if let Some(current) = existing.get(&config.id)
                 && current.kind == config.kind
             {
@@ -1555,6 +1567,31 @@ fn restored_github_copilot_catalog(models: &[ModelDescriptor]) -> Vec<ModelDescr
         models.to_vec()
     } else {
         vec![github_copilot_descriptor()]
+    }
+}
+
+/// The catalog a persisted Antigravity configuration restores.
+///
+/// A successful discovery persists the models `agy` listed, so a restart keeps
+/// them instead of reverting to the `antigravity:default` placeholder. The saved
+/// list is trusted only while it still starts with the default model and every
+/// entry claims the Antigravity provider with a non-empty id: a mangled list
+/// falls back to the configured models.
+fn restored_antigravity_catalog(
+    models: &[ModelDescriptor],
+    configured: &[ModelDescriptor],
+) -> Vec<ModelDescriptor> {
+    let trusted = models
+        .first()
+        .is_some_and(|model| model.id.as_str() == loom_model::ANTIGRAVITY_DEFAULT_MODEL)
+        && models.iter().all(|model| {
+            model.provider.as_str() == ANTIGRAVITY_PROVIDER_ID
+                && !model.id.as_str().trim().is_empty()
+        });
+    if trusted {
+        models.to_vec()
+    } else {
+        configured.to_vec()
     }
 }
 

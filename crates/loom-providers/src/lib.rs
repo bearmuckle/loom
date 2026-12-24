@@ -2023,6 +2023,65 @@ mod tests {
         );
     }
 
+    fn antigravity_model_ids(registry: &ProviderRegistry) -> Vec<String> {
+        registry
+            .list_models()
+            .unwrap()
+            .into_iter()
+            .filter(|model| model.provider.as_str() == ANTIGRAVITY_PROVIDER_ID)
+            .map(|model| model.id.as_str().to_owned())
+            .collect()
+    }
+
+    fn registry_with_configured_antigravity() -> ProviderRegistry {
+        ProviderRegistry::configured_from(Arc::new(InMemoryCredentialStore::default()), |key| {
+            (key == ANTIGRAVITY_BINARY_ENV).then(|| "/opt/agy".to_owned())
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn restore_configs_keeps_the_discovered_antigravity_catalog() {
+        let registry = registry_with_configured_antigravity();
+        let mut persisted = ProviderConfig::antigravity("/old/agy");
+        persisted.models.push(loom_model::antigravity_descriptor(
+            "antigravity:gemini-4-neon-high",
+            "Antigravity · Gemini Neon (High)",
+        ));
+
+        registry.restore_configs(vec![persisted]).unwrap();
+
+        assert_eq!(
+            antigravity_model_ids(&registry),
+            ["antigravity:default", "antigravity:gemini-4-neon-high"]
+        );
+        let config = registry
+            .export_configs()
+            .unwrap()
+            .into_iter()
+            .find(|config| config.id.as_str() == ANTIGRAVITY_PROVIDER_ID)
+            .unwrap();
+        assert_eq!(config.endpoint.as_deref(), Some("/opt/agy"));
+    }
+
+    #[test]
+    fn restore_configs_discards_a_mangled_antigravity_catalog() {
+        let registry = registry_with_configured_antigravity();
+        let mut wrong_provider = ProviderConfig::antigravity("/opt/agy");
+        wrong_provider.models[0].provider = ProviderId::new("openai");
+        let mut missing_default = ProviderConfig::antigravity("/opt/agy");
+        missing_default.models = vec![loom_model::antigravity_descriptor(
+            "antigravity:gemini-4-neon-high",
+            "Antigravity · Gemini Neon (High)",
+        )];
+
+        registry
+            .restore_configs(vec![wrong_provider, missing_default])
+            .unwrap();
+
+        assert_eq!(antigravity_model_ids(&registry), ["antigravity:default"]);
+    }
+
     #[test]
     fn every_supported_openai_model_declares_a_context_window() {
         // Adding a model to the accepted OpenAI catalog without a declared window
