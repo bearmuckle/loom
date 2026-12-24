@@ -23,7 +23,7 @@ loom-context.workspace = true
 loom-core.workspace = true
 loom-release.workspace = true
 loom-model.workspace = true
-loom-protocol.workspace = true
+loom-protocol = { workspace = true, features = ["ws-client"] }
 loom-providers.workspace = true
 loom-process.workspace = true
 loom-persistence.workspace = true
@@ -44,7 +44,6 @@ tokio-tungstenite.workspace = true
 tokio-rustls.workspace = true
 rustls.workspace = true
 aws-lc-rs.workspace = true
-rustls-native-certs.workspace = true
 uuid.workspace = true
 subtle.workspace = true
 url.workspace = true

@@ -1090,7 +1090,10 @@ fn remote_server_accessors_and_transport_configuration_are_available() {
         ErrorCode::InvalidRequest
     );
     assert_eq!(
-        transport.with_max_frame_bytes(16).unwrap().max_frame_bytes,
+        transport
+            .with_max_frame_bytes(16)
+            .unwrap()
+            .max_frame_bytes(),
         16
     );
 }

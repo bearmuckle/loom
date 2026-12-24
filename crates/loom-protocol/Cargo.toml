@@ -6,6 +6,16 @@ edition.workspace = true
 license = "AGPL-3.0-only"
 rust-version.workspace = true
 
+[features]
+ws-client = [
+    "dep:futures-util",
+    "dep:log",
+    "dep:rustls",
+    "dep:rustls-native-certs",
+    "dep:tokio",
+    "dep:tokio-tungstenite",
+]
+
 [dependencies]
 loom-core.workspace = true
 loom-model.workspace = true
@@ -14,6 +24,12 @@ serde_json.workspace = true
 rmp-serde.workspace = true
 serde_bytes = "0.11"
 thiserror.workspace = true
+futures-util = { workspace = true, optional = true }
+log = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+rustls-native-certs = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+tokio-tungstenite = { workspace = true, optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 zstd.workspace = true

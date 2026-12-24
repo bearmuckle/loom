@@ -11,6 +11,9 @@ use loom_model::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+#[cfg(feature = "ws-client")]
+pub mod ws_client;
+
 pub use loom_core::{
     AccessRequestDecision, AccessRequestId, CredentialId, GitHubSignInStatus,
     MAX_ACCESS_REQUEST_NOTE_BYTES, ParticipantId, ParticipantIdentity, PresenceStatus,
