@@ -502,7 +502,8 @@ pub(crate) fn unseen_at(
 ) -> Option<String> {
     let message = messages.get(index)?;
     match message.role {
-        MessageRole::User => Some(message.content.clone()),
+        MessageRole::User if !message.content.trim().is_empty() => Some(message.content.clone()),
+        MessageRole::User => None,
         _ => decided_at(messages, index).map(|decided| decided.note(cwd)),
     }
 }
@@ -1144,7 +1145,9 @@ impl ModelProvider for ClaudeCodeProvider {
             }
             return Err(error);
         }
-        self.report_session(sink)?;
+        if reused {
+            self.report_session(sink)?;
+        }
         if let Opening::Answer(_, decision) = &opening {
             let verdict = match decision {
                 PermissionDecision::Allow { .. } => "approved",
@@ -1344,6 +1347,21 @@ impl ModelProvider for ClaudeCodeProvider {
                 }
                 ClaudeEvent::Result(summary) => {
                     if summary.is_error {
+                        if resuming && reply.is_empty() && reported.is_empty() {
+                            // Some CLI releases reject an unknown `--resume` id
+                            // with an error result frame instead of exiting
+                            // before sending events. Drop the process and retry
+                            // once from a transcript recap so the user's
+                            // approval and messages are preserved.
+                            log::warn!(
+                                "claude rejected resuming its session with an error result, \
+                                 continuing from a recap: {}",
+                                summary.result.as_deref().unwrap_or(&summary.subtype)
+                            );
+                            drop(live);
+                            self.claude_session = None;
+                            return self.stream(request, cancel, sink);
+                        }
                         self.keep(key, live, request, None);
                         return Err(LoomError::new(
                             ErrorCode::ProviderUnavailable,
@@ -1359,7 +1377,9 @@ impl ModelProvider for ClaudeCodeProvider {
                     usage.cached_input_tokens += summary.usage.cache_read;
                     if let Some(id) = summary.session_id.clone() {
                         self.claude_session = Some(id);
-                        self.report_session(sink)?;
+                        if reused {
+                            self.report_session(sink)?;
+                        }
                     }
                     if !queued.is_empty() {
                         // Messages written while a call waited go in now that

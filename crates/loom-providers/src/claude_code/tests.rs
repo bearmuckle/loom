@@ -1571,3 +1571,102 @@ done
     assert!(seen.contains("status?"), "{seen}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_rejected_resume_result_falls_back_to_a_recap_keeping_parked_approval_and_user_messages() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!(
+        "loom-claude-resume-err-result-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::fs::canonicalize(&dir).unwrap();
+    let log = dir.join("log.txt");
+    let script = dir.join("claude");
+    // Reject `--resume s-stale` via an `is_error: true` result event (rather
+    // than exiting before emitting), then accept the fresh recap launch.
+    let body = format!(
+        r#"#!/bin/sh
+echo "launch $*" >> '{log}'
+read first
+echo "prompt $first" >> '{log}'
+case "$*" in
+  *"--resume s-stale"*)
+    printf '%s\n' '{{"type":"result","subtype":"error","is_error":true,"result":"No conversation found with session ID: s-stale"}}'
+    exit 0;;
+esac
+printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s-fresh","tools":[]}}'
+printf '%s\n' '{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"t9","name":"Bash","input":{{"command":"cargo test"}}}}]}}}}'
+printf '%s\n' '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"t9","content":"ok","is_error":false}}]}}}}'
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"ran tests and answered","session_id":"s-fresh"}}'
+"#,
+        log = log.display()
+    );
+    std::fs::write(&script, body).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let call = ToolCall {
+        id: ToolCallId::new(),
+        name: CLAUDE_CODE_PERMISSION_TOOL.to_owned(),
+        arguments: json!({
+            "tool": "Bash",
+            "input": { "command": "cargo test" },
+            "claude_session": "s-stale",
+            "shell_cwd": dir.display().to_string(),
+        }),
+    };
+    let mut asked = message(MessageRole::Assistant, "");
+    asked.provider_session = Some("claude-code:s-stale".to_owned());
+    asked.tool_calls = vec![call.clone()];
+    let mut answer = message(MessageRole::Tool, CLAUDE_CODE_PERMISSION_APPROVED);
+    answer.name = Some(CLAUDE_CODE_PERMISSION_TOOL.to_owned());
+    answer.tool_call_id = Some(call.id);
+
+    let history = vec![
+        message(MessageRole::User, "run the suite"),
+        asked,
+        message(MessageRole::User, "status?"),
+        message(MessageRole::User, "and check tests"),
+        answer,
+    ];
+
+    let mut provider = ClaudeCodeProvider::new(descriptor("sonnet"), &script);
+    provider.bind_workspace(&dir);
+    let mut sink = loom_model::CollectingSink::default();
+    provider
+        .stream(&request(history), &CancellationToken::default(), &mut sink)
+        .unwrap();
+
+    let sessions: Vec<&str> = sink
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            ModelStreamEvent::ProviderSession { id } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !sessions.contains(&"claude-code:s-stale"),
+        "stale session id must not be emitted on rejected resume: {sessions:?}"
+    );
+    assert!(
+        sessions.contains(&"claude-code:s-fresh"),
+        "fresh session id must be reported after recap fallback: {sessions:?}"
+    );
+    let seen = std::fs::read_to_string(&log).unwrap();
+    assert!(seen.contains("--resume s-stale"), "{seen}");
+    assert!(
+        seen.contains("[Assistant called Bash: cargo test]"),
+        "{seen}"
+    );
+    assert!(seen.contains("[Loom] The user approved Bash"), "{seen}");
+    assert!(seen.contains("status?"), "{seen}");
+    assert!(seen.contains("and check tests"), "{seen}");
+    assert!(
+        seen.contains("while the call waited for approval"),
+        "{seen}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
