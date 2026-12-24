@@ -19,7 +19,7 @@ impl LoomView {
                 .role(Role::Label)
                 .aria_value("Agent")
                 .text_xs()
-                .text_color(rgb(0x8f98a6))
+                .text_color(theme::muted())
                 .child("Agent"),
         );
         let mut body = div().px_3().py_3().flex().flex_col().gap_2().child(role);
@@ -82,7 +82,7 @@ impl LoomView {
                                 .child(render_timeline_text(
                                     format!("transcript-assistant-{index}-{part_index}"),
                                     display,
-                                    0xf3f4f6,
+                                    theme::foreground(),
                                 )),
                         );
                     }
@@ -158,7 +158,7 @@ impl LoomView {
             .ml_1()
             .pl_3()
             .border_l_1()
-            .border_color(rgb(0x30343f))
+            .border_color(theme::border())
             .child(
                 Button::new(("reasoning-header", key))
                     .ghost()
@@ -177,15 +177,15 @@ impl LoomView {
                             .items_center()
                             .gap_2()
                             .text_xs()
-                            .child(disclosure_chevron(expanded, rgb(0x64748b)))
-                            .child(div().text_color(rgb(0x94a3b8)).child("Reasoning"))
+                            .child(disclosure_chevron(expanded, theme::muted()))
+                            .child(div().text_color(theme::muted()).child("Reasoning"))
                             .when(!expanded, |element| {
                                 element.child(
                                     div()
                                         .flex_1()
                                         .min_w(px(0.))
                                         .truncate()
-                                        .text_color(rgb(0x64748b))
+                                        .text_color(theme::muted())
                                         .child(reasoning_preview(text)),
                                 )
                             }),
@@ -202,7 +202,7 @@ impl LoomView {
                     .child(render_timeline_text(
                         format!("transcript-reasoning-{index}-{first_part_index}"),
                         text.to_owned(),
-                        0x94a3b8,
+                        theme::muted(),
                     )),
             );
         }
@@ -229,13 +229,13 @@ impl LoomView {
         }
         let status = tool_group_status(&tools);
         let status_color = match status {
-            ToolPartStatus::Failed => rgb(0xfca5a5),
-            ToolPartStatus::Denied => rgb(0xfbbf24),
-            ToolPartStatus::Running => rgb(0x93c5fd),
-            ToolPartStatus::Queued | ToolPartStatus::Cancelled => rgb(0x94a3b8),
+            ToolPartStatus::Failed => theme::danger(),
+            ToolPartStatus::Denied => theme::warning(),
+            ToolPartStatus::Running => theme::accent(),
+            ToolPartStatus::Queued | ToolPartStatus::Cancelled => theme::muted(),
             ToolPartStatus::Completed
             | ToolPartStatus::AwaitingApproval
-            | ToolPartStatus::AwaitingInput => rgb(0x9ad7bd),
+            | ToolPartStatus::AwaitingInput => theme::success(),
         };
         let status_label = status.label();
         let key = tool_element_id(index, first_part_index);
@@ -260,7 +260,7 @@ impl LoomView {
             .ml_1()
             .pl_3()
             .border_l_1()
-            .border_color(rgb(0x30343f))
+            .border_color(theme::border())
             .flex()
             .flex_col()
             .child(
@@ -293,19 +293,19 @@ impl LoomView {
                                     .rounded_full()
                                     .bg(status_color),
                             )
-                            .child(disclosure_chevron(expanded, rgb(0x64748b)))
+                            .child(disclosure_chevron(expanded, theme::muted()))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w(px(0.))
                                     .truncate()
-                                    .text_color(rgb(0xb7c0d0))
+                                    .text_color(theme::muted())
                                     .child(summary),
                             )
                             .child(div().text_color(status_color).child(status_label))
                             .children(notes.into_iter().map(outcome_note))
                             .when_some(duration, |element, duration| {
-                                element.child(div().text_color(rgb(0x64748b)).child(duration))
+                                element.child(div().text_color(theme::muted()).child(duration))
                             }),
                     ),
             );
@@ -384,13 +384,13 @@ impl LoomView {
         };
         let status = tool_group_status(&tools);
         let status_color = match status {
-            ToolPartStatus::Failed => rgb(0xfca5a5),
-            ToolPartStatus::Denied => rgb(0xfbbf24),
-            ToolPartStatus::Running => rgb(0x93c5fd),
-            ToolPartStatus::Queued | ToolPartStatus::Cancelled => rgb(0x94a3b8),
+            ToolPartStatus::Failed => theme::danger(),
+            ToolPartStatus::Denied => theme::warning(),
+            ToolPartStatus::Running => theme::accent(),
+            ToolPartStatus::Queued | ToolPartStatus::Cancelled => theme::muted(),
             ToolPartStatus::Completed
             | ToolPartStatus::AwaitingApproval
-            | ToolPartStatus::AwaitingInput => rgb(0x9ad7bd),
+            | ToolPartStatus::AwaitingInput => theme::success(),
         };
         let status_label = status.label();
         let key = tool_element_id(index, first_part_index);
@@ -420,7 +420,7 @@ impl LoomView {
             .ml_1()
             .pl_3()
             .border_l_1()
-            .border_color(rgb(0x30343f))
+            .border_color(theme::border())
             .flex()
             .flex_col()
             .child(
@@ -447,19 +447,19 @@ impl LoomView {
                                     .flex_shrink_0()
                                     .text_color(status_color),
                             )
-                            .child(disclosure_chevron(expanded, rgb(0x64748b)))
+                            .child(disclosure_chevron(expanded, theme::muted()))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w(px(0.))
                                     .truncate()
-                                    .text_color(rgb(0xdbeafe))
+                                    .text_color(theme::foreground())
                                     .child(label),
                             )
                             .child(div().text_color(status_color).child(status_label))
                             .children(notes.into_iter().map(outcome_note))
                             .when_some(duration, |element, duration| {
-                                element.child(div().text_color(rgb(0x64748b)).child(duration))
+                                element.child(div().text_color(theme::muted()).child(duration))
                             }),
                     ),
             );
@@ -503,11 +503,11 @@ impl LoomView {
                         .items_center()
                         .gap_1()
                         .text_xs()
-                        .text_color(rgb(0x93c5fd))
+                        .text_color(theme::accent())
                         .child(
                             Icon::new(AssetIconName::ExternalLink)
                                 .size_3()
-                                .text_color(rgb(0x93c5fd)),
+                                .text_color(theme::accent()),
                         )
                         .child(label),
                 ),
@@ -526,12 +526,12 @@ impl LoomView {
         let part = self.detailed_tool_part(part);
         let part = part.as_ref();
         let status_color = match part.status {
-            ToolPartStatus::Failed => rgb(0xfca5a5),
-            ToolPartStatus::Denied => rgb(0xfbbf24),
-            ToolPartStatus::Completed => rgb(0x9ad7bd),
-            ToolPartStatus::AwaitingApproval | ToolPartStatus::AwaitingInput => rgb(0xfef3c7),
-            ToolPartStatus::Running => rgb(0x93c5fd),
-            ToolPartStatus::Queued | ToolPartStatus::Cancelled => rgb(0x94a3b8),
+            ToolPartStatus::Failed => theme::danger(),
+            ToolPartStatus::Denied => theme::warning(),
+            ToolPartStatus::Completed => theme::success(),
+            ToolPartStatus::AwaitingApproval | ToolPartStatus::AwaitingInput => theme::warning(),
+            ToolPartStatus::Running => theme::accent(),
+            ToolPartStatus::Queued | ToolPartStatus::Cancelled => theme::muted(),
         };
         let duration = part.elapsed_ms.map(format_duration);
         // Active and approval-gated work starts open; finished successes collapse
@@ -569,7 +569,7 @@ impl LoomView {
             .ml_1()
             .pl_3()
             .border_l_1()
-            .border_color(rgb(0x30343f))
+            .border_color(theme::border())
             .flex()
             .flex_col()
             .child(
@@ -602,9 +602,9 @@ impl LoomView {
                                 div()
                                     .w(px(12.))
                                     .flex_shrink_0()
-                                    .text_color(rgb(0x64748b))
+                                    .text_color(theme::muted())
                                     .when(expandable, |element| {
-                                        element.child(disclosure_chevron(expanded, rgb(0x64748b)))
+                                        element.child(disclosure_chevron(expanded, theme::muted()))
                                     }),
                             )
                             .child(
@@ -613,7 +613,7 @@ impl LoomView {
                                     .min_w(px(0.))
                                     .truncate()
                                     .font_family(mono_font())
-                                    .text_color(rgb(0xdbeafe))
+                                    .text_color(theme::foreground())
                                     .child(tool_display_title(part)),
                             )
                             // A decide call is Jev, the read-only decision
@@ -629,13 +629,13 @@ impl LoomView {
                                 element.child(
                                     div()
                                         .font_family(mono_font())
-                                        .text_color(rgb(0x64748b))
+                                        .text_color(theme::muted())
                                         .child(summary),
                                 )
                             })
                             .child(div().text_color(status_color).child(part.status.label()))
                             .when_some(duration, |element, duration| {
-                                element.child(div().text_color(rgb(0x64748b)).child(duration))
+                                element.child(div().text_color(theme::muted()).child(duration))
                             }),
                     ),
             );
@@ -652,7 +652,7 @@ impl LoomView {
                     .ml(px(20.))
                     .pt_1()
                     .text_xs()
-                    .text_color(rgb(0xfca5a5))
+                    .text_color(theme::danger())
                     .aria_label(reason.clone())
                     .child(reason),
             );
@@ -669,7 +669,7 @@ impl LoomView {
                     .ml(px(20.))
                     .pt_1()
                     .text_xs()
-                    .text_color(rgb(0xfbbf24))
+                    .text_color(theme::warning())
                     .aria_label(note.clone())
                     .child(note),
             );
@@ -682,7 +682,7 @@ impl LoomView {
                         .pt_1()
                         .font_family(mono_font())
                         .text_size(gpui_kit::rems(mono_size() / BASE_FONT_SIZE))
-                        .text_color(rgb(0x94a3b8))
+                        .text_color(theme::muted())
                         .child(detail),
                 );
             }
@@ -696,9 +696,9 @@ impl LoomView {
                         .w_full()
                         .min_w(px(0.))
                         .border_l_1()
-                        .border_color(rgb(0x30343f))
+                        .border_color(theme::border())
                         .pl_2()
-                        .text_color(rgb(0x8f98a6))
+                        .text_color(theme::muted())
                         .child(
                             div()
                                 .flex()
@@ -709,7 +709,7 @@ impl LoomView {
                                     div()
                                         .font_family(mono_font())
                                         .text_xs()
-                                        .text_color(rgb(0x64748b))
+                                        .text_color(theme::muted())
                                         .child(tool_output_language(part).label()),
                                 )
                                 .child(
@@ -769,7 +769,7 @@ impl LoomView {
                     .ml(px(20.))
                     .mt_1()
                     .text_xs()
-                    .text_color(rgb(0x94a3b8))
+                    .text_color(theme::muted())
                     .child("Submitting approval..."),
             );
         }
@@ -791,7 +791,7 @@ impl LoomView {
                 // In a shared session the sender is named with their role, so
                 // a direction reads "Name · Role -> Agent" rather than "You".
                 let speaker = timeline::user_message_speaker(text, &self.collaboration);
-                let accent = rgb(0x60a5fa);
+                let accent = theme::accent();
                 let tint = gpui_kit::Rgba { a: 0.09, ..accent };
                 div()
                     .w_full()
@@ -819,7 +819,7 @@ impl LoomView {
                     .child(render_timeline_text(
                         format!("transcript-user-{index}"),
                         text.clone(),
-                        0xf3f4f6,
+                        theme::foreground(),
                     ))
                     .into_any()
             }
@@ -829,12 +829,12 @@ impl LoomView {
             TimelineItem::Collaboration(entry) => render_collaboration_entry(entry, index),
             TimelineItem::System(note) => {
                 let (surface, accent) = match note.tone {
-                    SystemTone::Error => (rgb(ERROR_CARD_SURFACE), rgb(ERROR_CARD_ACCENT)),
-                    SystemTone::Neutral => (rgb(0x191c22), rgb(0x64748b)),
+                    SystemTone::Error => (theme::surface(), theme::danger()),
+                    SystemTone::Neutral => (theme::control(), theme::muted()),
                 };
                 let text_color = match note.tone {
-                    SystemTone::Error => ERROR_CARD_FOREGROUND,
-                    SystemTone::Neutral => 0x94a3b8,
+                    SystemTone::Error => theme::foreground(),
+                    SystemTone::Neutral => theme::muted(),
                 };
                 let mut card = div()
                     .id(("system-note", index))
@@ -843,7 +843,7 @@ impl LoomView {
                     .py_2()
                     .rounded_sm()
                     .bg(surface)
-                    .text_color(rgb(text_color));
+                    .text_color(text_color);
                 if let Some(heading) = &note.heading {
                     card = card.child(
                         div()
@@ -919,7 +919,7 @@ impl LoomView {
             .px_4()
             .py_3()
             .rounded_md()
-            .bg(rgb(0x241f3b))
+            .bg(theme::info_surface())
             .flex()
             .flex_col()
             .gap_3()
@@ -932,8 +932,8 @@ impl LoomView {
                     .items_center()
                     .gap_2()
                     .text_xs()
-                    .child(div().w(px(3.)).h(px(13.)).rounded_full().bg(rgb(0xc4b5fd)))
-                    .child(div().text_color(rgb(0xc4b5fd)).child("Agent asks")),
+                    .child(div().w(px(3.)).h(px(13.)).rounded_full().bg(theme::info()))
+                    .child(div().text_color(theme::info()).child("Agent asks")),
             )
             .child(
                 // One wrapping text element, so the question reads in full
@@ -947,7 +947,7 @@ impl LoomView {
                     .min_w(px(0.))
                     .aria_label(question.prompt.clone())
                     .text_sm()
-                    .text_color(rgb(0xe9d5ff))
+                    .text_color(theme::info())
                     .child(question.prompt.clone()),
             );
         if !question.choices.is_empty() {
@@ -972,13 +972,16 @@ impl LoomView {
                     .py_2()
                     .rounded_md()
                     .border_1()
-                    // Every color is a theme-role alias, so the row follows the
-                    // active palette instead of fixing a dark one.
-                    .border_color(if open { rgb(0x3b2f66) } else { rgb(0x241f3b) })
-                    .bg(rgb(0x3b2f66))
+                    // Every color comes from the active semantic theme palette.
+                    .border_color(if open {
+                        theme::info().alpha(0.45)
+                    } else {
+                        theme::border()
+                    })
+                    .bg(theme::info_surface())
                     .line_height(relative(1.25))
                     .text_sm()
-                    .text_color(if open { rgb(0xe9d5ff) } else { rgb(0x8f98a6) })
+                    .text_color(if open { theme::info() } else { theme::muted() })
                     .child(
                         div()
                             .w_full()
@@ -991,7 +994,7 @@ impl LoomView {
                                     .flex_shrink_0()
                                     .w(px(18.))
                                     .text_xs()
-                                    .text_color(rgb(0xcba6f7))
+                                    .text_color(theme::info())
                                     .child(format!("{}", choice_index + 1)),
                             )
                             .child(
@@ -1015,10 +1018,10 @@ impl LoomView {
                 if open {
                     button = button
                         .cursor_pointer()
-                        .hover(|row| row.bg(rgb(0x293b56)))
+                        .hover(|row| row.bg(theme::control_hover()))
                         // Keyboard focus lands on the row rather than on a
                         // single line of text, so the whole choice shows it.
-                        .focus(|row| row.border_color(rgb(0xc4b5fd)));
+                        .focus(|row| row.border_color(theme::info()));
                 }
                 list = list.child(button);
             }
@@ -1108,7 +1111,7 @@ impl LoomView {
                     .test_support()
                     .aria_label(elapsed.clone())
                     .font_family(mono_font())
-                    .text_color(rgb(0x64748b))
+                    .text_color(theme::muted())
                     .child(elapsed),
             );
         }
@@ -1119,7 +1122,7 @@ impl LoomView {
                     .id("run-status-interrupt-hint")
                     .test_support()
                     .aria_label("esc to interrupt")
-                    .text_color(rgb(0x64748b))
+                    .text_color(theme::muted())
                     .child("esc to interrupt"),
             );
         }
@@ -1131,8 +1134,8 @@ impl LoomView {
 /// the denied row, and an operational failure is the failure red.
 fn outcome_note_color(condition: ToolPartStatus) -> Rgba {
     match condition {
-        ToolPartStatus::Denied => rgb(0xfbbf24),
-        _ => rgb(0xfca5a5),
+        ToolPartStatus::Denied => theme::warning(),
+        _ => theme::danger(),
     }
 }
 
@@ -1174,7 +1177,7 @@ fn render_collaboration_entry(
                     .px_3()
                     .py_2()
                     .rounded_lg()
-                    .bg(rgb(0x17191f))
+                    .bg(theme::surface())
                     .child(
                         div()
                             .flex()
@@ -1187,7 +1190,7 @@ fn render_collaboration_entry(
                                     .role(Role::Label)
                                     .aria_value(heading.clone())
                                     .text_xs()
-                                    .text_color(rgb(0xe5e7eb))
+                                    .text_color(theme::foreground())
                                     .child(heading),
                             )
                             .child(
@@ -1197,14 +1200,14 @@ fn render_collaboration_entry(
                                     .role(Role::Label)
                                     .aria_value("Peer chat · not sent to the agent")
                                     .text_xs()
-                                    .text_color(rgb(0x64748b))
+                                    .text_color(theme::muted())
                                     .child("Peer chat · not sent to the agent"),
                             ),
                     )
                     .child(div().mt_1().child(render_timeline_text(
                         format!("transcript-peer-{index}"),
                         text,
-                        0xe5e7eb,
+                        theme::foreground(),
                     ))),
             )
             .into_any();
@@ -1224,7 +1227,7 @@ fn render_collaboration_entry(
                 .test_support()
                 .role(Role::Label)
                 .aria_value(heading.clone())
-                .text_color(rgb(0x93c5fd))
+                .text_color(theme::accent())
                 .child(heading),
         )
         .child(
@@ -1233,7 +1236,7 @@ fn render_collaboration_entry(
                 .test_support()
                 .role(Role::Label)
                 .aria_value(text.clone())
-                .text_color(rgb(0x94a3b8))
+                .text_color(theme::muted())
                 .child(text),
         )
         .into_any()

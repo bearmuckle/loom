@@ -71,7 +71,7 @@ impl LoomView {
                     .min_w(px(0.))
                     .when(phone, |element| element.flex_1())
                     .rounded_md()
-                    .hover(|style| style.bg(rgb(0x293244)))
+                    .hover(|style| style.bg(theme::active()))
                     .when_some(tooltip_text, |element, text| {
                         element.tooltip(move |_, cx| {
                             let text = text.clone();
@@ -146,8 +146,8 @@ impl LoomView {
             .size_full()
             .relative()
             .window_rounded()
-            .bg(rgb(0x111318))
-            .text_color(rgb(0xe5e7eb))
+            .bg(theme::background())
+            .text_color(theme::foreground())
             .child(
                 div()
                     .size_full()
@@ -167,9 +167,9 @@ impl LoomView {
                             .gap_3()
                             .p_6()
                             .rounded_lg()
-                            .bg(rgb(0x171c25))
+                            .bg(theme::surface())
                             .border_1()
-                            .border_color(rgb(0x293244))
+                            .border_color(theme::active())
                             .when(busy, |card| {
                                 card.child(
                                     div()
@@ -192,7 +192,7 @@ impl LoomView {
                                     .id("workspace-status-detail")
                                     .test_support()
                                     .text_sm()
-                                    .text_color(rgb(0x8f98a6))
+                                    .text_color(theme::muted())
                                     .text_center()
                                     .child(screen.detail.clone()),
                             )
@@ -204,7 +204,7 @@ impl LoomView {
                                         .id("workspace-status-progress")
                                         .test_support()
                                         .text_xs()
-                                        .text_color(rgb(0x64748b))
+                                        .text_color(theme::muted())
                                         .text_center()
                                         .child(progress),
                                 )
@@ -237,7 +237,7 @@ impl LoomView {
                                                     .id("workspace-status-raw-details")
                                                     .test_support()
                                                     .text_xs()
-                                                    .text_color(rgb(0x64748b))
+                                                    .text_color(theme::muted())
                                                     .text_center()
                                                     .child(raw),
                                             )
@@ -363,8 +363,8 @@ impl LoomView {
             .size_full()
             .relative()
             .window_rounded()
-            .bg(rgb(0x111318))
-            .text_color(rgb(0xe5e7eb))
+            .bg(theme::background())
+            .text_color(theme::foreground())
             .child(
                 div()
                     .size_full()
@@ -385,9 +385,9 @@ impl LoomView {
                             .gap_3()
                             .p_6()
                             .rounded_lg()
-                            .bg(rgb(0x171c25))
+                            .bg(theme::surface())
                             .border_1()
-                            .border_color(rgb(0x293244))
+                            .border_color(theme::active())
                             .child(
                                 div()
                                     .id("worker-setup-heading")
@@ -406,7 +406,7 @@ impl LoomView {
                                     .role(Role::Label)
                                     .aria_label(description.clone())
                                     .text_sm()
-                                    .text_color(rgb(0x8f98a6))
+                                    .text_color(theme::muted())
                                     .child(description),
                             )
                             .when_some(existing.clone(), |card, _| {
@@ -477,7 +477,7 @@ impl LoomView {
                                     .role(Role::Label)
                                     .aria_label(connect_hint)
                                     .text_xs()
-                                    .text_color(rgb(0x64748b))
+                                    .text_color(theme::muted())
                                     .child(connect_hint),
                             )
                             .when_some(progress, |card, progress| {
@@ -488,7 +488,7 @@ impl LoomView {
                                         .role(Role::Status)
                                         .aria_label(progress.clone())
                                         .text_xs()
-                                        .text_color(rgb(0xfcd34d))
+                                        .text_color(theme::warning())
                                         .child(progress),
                                 )
                             })
@@ -500,11 +500,11 @@ impl LoomView {
                                         .role(Role::Alert)
                                         .aria_label(error.clone())
                                         .text_xs()
-                                        .text_color(rgb(0xfca5a5))
+                                        .text_color(theme::danger())
                                         .child(error),
                                 )
                             })
-                            .child(div().h(px(1.)).w_full().bg(rgb(0x293244)))
+                            .child(div().h(px(1.)).w_full().bg(theme::active()))
                             .when(existing.is_none(), |card| {
                                 card.child(
                                     div()
@@ -524,7 +524,7 @@ impl LoomView {
                                     .role(Role::Label)
                                     .aria_label(install_hint)
                                     .text_xs()
-                                    .text_color(rgb(0x64748b))
+                                    .text_color(theme::muted())
                                     .child(install_hint),
                             )
                             .child(

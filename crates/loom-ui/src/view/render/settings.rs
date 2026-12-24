@@ -143,8 +143,8 @@ impl LoomView {
             .flex_col()
             .overflow_hidden()
             .window_rounded_conversation()
-            .bg(rgb(0x111318))
-            .text_color(rgb(0xe5e7eb))
+            .bg(theme::background())
+            .text_color(theme::foreground())
             .child(
                 div()
                     .flex()
@@ -154,7 +154,7 @@ impl LoomView {
                     .when(!phone, |element| element.px_6().py_3())
                     .when(phone, |element| element.py_2())
                     .border_b_1()
-                    .border_color(rgb(0x242833))
+                    .border_color(theme::border())
                     .child(
                         div()
                             .id("settings-dialog-title")
@@ -164,7 +164,7 @@ impl LoomView {
                             .aria_label("Settings")
                             .text_base()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xf3f4f6))
+                            .text_color(theme::foreground())
                             .child("Settings"),
                     )
                     .child(
@@ -770,7 +770,7 @@ impl LoomView {
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(0x8f98a6))
+                            .text_color(theme::muted())
                             .child(format!("Configured on {node_name}")),
                     )
                     .when(choices.len() > 1, |element| {
@@ -809,13 +809,18 @@ impl LoomView {
                     .items_center()
                     .gap_1()
                     .py_4()
-                    .child(div().text_lg().text_color(rgb(0xf3f4f6)).child("Loom"))
+                    .child(
+                        div()
+                            .text_lg()
+                            .text_color(theme::foreground())
+                            .child("Loom"),
+                    )
                     .child(
                         div()
                             .id("about-subtitle")
                             .test_support()
                             .text_sm()
-                            .text_color(rgb(0x8f98a6))
+                            .text_color(theme::muted())
                             .child(subtitle),
                     )
                     .into_any_element()
@@ -823,7 +828,7 @@ impl LoomView {
             SettingsControl::AboutVersion => about_value(
                 "about-version",
                 about_version_label(about_build_version(), about_git_revision()),
-                rgb(0xb7c0d0),
+                theme::muted(),
             )
             .into_any_element(),
             SettingsControl::AboutPlatform => about_value(
@@ -833,16 +838,16 @@ impl LoomView {
                     std::env::consts::ARCH,
                     self.browser_client,
                 ),
-                rgb(0xb7c0d0),
+                theme::muted(),
             )
             .into_any_element(),
             SettingsControl::AboutProtocol => {
                 let protocol =
                     about_protocol(CURRENT_PROTOCOL_VERSION, self.server_protocol_version);
                 let color = if protocol.mismatch {
-                    rgb(0xfcd34d)
+                    theme::warning()
                 } else {
-                    rgb(0xb7c0d0)
+                    theme::muted()
                 };
                 about_value("about-protocol", protocol.text, color).into_any_element()
             }
@@ -884,7 +889,7 @@ impl LoomView {
                     .aria_label(empty_message)
                     .py_1()
                     .text_sm()
-                    .text_color(rgb(0x8f98a6))
+                    .text_color(theme::muted())
                     .child(empty_message),
             );
         }
@@ -929,7 +934,7 @@ impl LoomView {
                 .gap_2()
                 .py_2()
                 .when(index > 0, |element| {
-                    element.border_t_1().border_color(rgb(0x242833))
+                    element.border_t_1().border_color(theme::border())
                 })
                 .child(
                     div()
@@ -937,7 +942,11 @@ impl LoomView {
                         .h(px(8.))
                         .flex_shrink_0()
                         .rounded_full()
-                        .bg(if online { rgb(0x34d399) } else { rgb(0x64748b) }),
+                        .bg(if online {
+                            theme::success()
+                        } else {
+                            theme::muted()
+                        }),
                 )
                 .child(
                     div()
@@ -950,7 +959,7 @@ impl LoomView {
                                 .role(Role::Label)
                                 .aria_label(status_heading.clone())
                                 .text_sm()
-                                .text_color(rgb(0xe5e7eb))
+                                .text_color(theme::foreground())
                                 .child(status_heading),
                         )
                         .child(
@@ -960,7 +969,7 @@ impl LoomView {
                                 .role(Role::Label)
                                 .aria_label(resource_summary.clone())
                                 .text_xs()
-                                .text_color(rgb(0x8f98a6))
+                                .text_color(theme::muted())
                                 .child(resource_summary),
                         )
                         .child(
@@ -970,7 +979,7 @@ impl LoomView {
                                 .role(Role::Label)
                                 .aria_label(identity_summary.clone())
                                 .text_xs()
-                                .text_color(rgb(0x64748b))
+                                .text_color(theme::muted())
                                 .child(identity_summary),
                         )
                         .when_some(node.connection_detail.as_deref(), |element, detail| {
@@ -982,7 +991,11 @@ impl LoomView {
                                     .aria_label(detail.to_owned())
                                     .mt_1()
                                     .text_xs()
-                                    .text_color(if failed { rgb(0xfca5a5) } else { rgb(0xfcd34d) })
+                                    .text_color(if failed {
+                                        theme::danger()
+                                    } else {
+                                        theme::warning()
+                                    })
                                     .child(detail.to_owned()),
                             )
                         }),
@@ -1156,7 +1169,7 @@ impl LoomView {
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0x8f98a6))
+                    .text_color(theme::muted())
                     .child("Enrolled devices"),
             )
             .children(active_devices.into_iter().map(|device| {
@@ -1178,7 +1191,7 @@ impl LoomView {
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(0xe5e7eb))
+                            .text_color(theme::foreground())
                             .child(format!("{name} ({role_label})")),
                     )
                     .child(
@@ -1218,7 +1231,7 @@ impl LoomView {
                         .role(Role::Alert)
                         .aria_label(error.to_owned())
                         .text_xs()
-                        .text_color(rgb(0xfca5a5))
+                        .text_color(theme::danger())
                         .child(error.to_owned()),
                 )
             })
@@ -1268,7 +1281,7 @@ impl LoomView {
                                 .role(Role::Alert)
                                 .aria_label(error.to_owned())
                                 .text_xs()
-                                .text_color(rgb(0xfca5a5))
+                                .text_color(theme::danger())
                                 .child(error.to_owned()),
                         )
                     }),
@@ -1280,7 +1293,7 @@ impl LoomView {
                     .role(Role::Label)
                     .aria_label(connect_hint)
                     .text_xs()
-                    .text_color(rgb(0x64748b))
+                    .text_color(theme::muted())
                     .child(connect_hint),
             )
             .into_any_element()

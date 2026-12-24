@@ -15,14 +15,14 @@ impl LoomView {
                     .w(px(240.))
                     .h_full()
                     .border_r_1()
-                    .border_color(rgb(0x30343f))
+                    .border_color(theme::border())
             })
             .when(layout.phone, |element| {
                 element
                     .h(px(190.))
                     .w_full()
                     .border_b_1()
-                    .border_color(rgb(0x30343f))
+                    .border_color(theme::border())
             })
             .id("changes-sidebar-scroll")
             .overflow_y_scroll()
@@ -58,13 +58,13 @@ impl LoomView {
                         .py_1()
                         .rounded_sm()
                         .cursor_pointer()
-                        .when(selected, |element| element.bg(rgb(0x293244)))
-                        .hover(|style| style.bg(rgb(0x20242c)))
+                        .when(selected, |element| element.bg(theme::active()))
+                        .hover(|style| style.bg(theme::control()))
                         .text_sm()
                         .text_color(if selected {
-                            rgb(0xe5e7eb)
+                            theme::foreground()
                         } else {
-                            rgb(0xb7c0d0)
+                            theme::muted()
                         })
                         .child(name)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -105,16 +105,16 @@ impl LoomView {
                                     .items_center()
                                     .gap_2()
                                     .child(
-                                        div().text_color(rgb(0x8f98a6)).child(format!("{files}")),
+                                        div().text_color(theme::muted()).child(format!("{files}")),
                                     )
                                     .child(
                                         div()
-                                            .text_color(rgb(0x86efac))
+                                            .text_color(theme::success())
                                             .child(format!("+{additions}")),
                                     )
                                     .child(
                                         div()
-                                            .text_color(rgb(0xfca5a5))
+                                            .text_color(theme::danger())
                                             .child(format!("-{deletions}")),
                                     ),
                             ),
@@ -145,8 +145,8 @@ impl LoomView {
                         .items_center()
                         .gap_2()
                         .cursor_pointer()
-                        .when(selected, |element| element.bg(rgb(0x293244)))
-                        .hover(|style| style.bg(rgb(0x20242c)))
+                        .when(selected, |element| element.bg(theme::active()))
+                        .hover(|style| style.bg(theme::control()))
                         .child(
                             div()
                                 .w(px(12.))
@@ -162,7 +162,7 @@ impl LoomView {
                                 .min_w(px(0.))
                                 .truncate()
                                 .text_sm()
-                                .text_color(rgb(0xe5e7eb))
+                                .text_color(theme::foreground())
                                 .child(file.path.clone()),
                         )
                         .when(file.conflicted, |element| {
@@ -171,9 +171,9 @@ impl LoomView {
                                     .flex_shrink_0()
                                     .px_1()
                                     .rounded_sm()
-                                    .bg(rgb(0x542936))
+                                    .bg(theme::danger_surface())
                                     .text_xs()
-                                    .text_color(rgb(0xfca5a5))
+                                    .text_color(theme::danger())
                                     .child("conflict"),
                             )
                         })
@@ -201,8 +201,8 @@ impl LoomView {
                             .items_center()
                             .gap_2()
                             .cursor_pointer()
-                            .hover(|style| style.bg(rgb(0x20242c)))
-                            .child(div().text_xs().text_color(rgb(0x93c5fd)).child("staged"))
+                            .hover(|style| style.bg(theme::control()))
+                            .child(div().text_xs().text_color(theme::accent()).child("staged"))
                             .child(div().flex_1())
                             .child(counts(file.index_additions, file.index_deletions))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -245,7 +245,7 @@ impl LoomView {
                     .items_center()
                     .gap_2()
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(0x20242c)))
+                    .hover(|style| style.bg(theme::control()))
                     .child(
                         div()
                             .w(px(44.))
@@ -260,7 +260,7 @@ impl LoomView {
                             .min_w(px(0.))
                             .truncate()
                             .text_sm()
-                            .text_color(rgb(0xe5e7eb))
+                            .text_color(theme::foreground())
                             .child(change.path.clone()),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -295,7 +295,7 @@ impl LoomView {
                 div()
                     .p_3()
                     .text_sm()
-                    .text_color(rgb(0xfca5a5))
+                    .text_color(theme::danger())
                     .child(error.clone()),
             );
         } else if let Some(diff) = &self.review.selected_diff {
@@ -328,7 +328,7 @@ impl LoomView {
             if diff.truncated {
                 detail =
                     detail.child(
-                        div().p_2().text_xs().text_color(rgb(0xfef3c7)).child(
+                        div().p_2().text_xs().text_color(theme::warning()).child(
                             "Diff exceeds the review size limit; showing the beginning only.",
                         ),
                     );
@@ -383,7 +383,7 @@ impl LoomView {
             .px_3()
             .py_2()
             .border_b_1()
-            .border_color(rgb(0x30343f))
+            .border_color(theme::border())
             .flex()
             .items_center()
             .justify_between()
@@ -397,10 +397,10 @@ impl LoomView {
                         div()
                             .truncate()
                             .text_sm()
-                            .text_color(rgb(0xe5e7eb))
+                            .text_color(theme::foreground())
                             .child(path.to_owned()),
                     )
-                    .child(div().text_xs().text_color(rgb(0x8f98a6)).child(subtitle)),
+                    .child(div().text_xs().text_color(theme::muted()).child(subtitle)),
             )
             .child(
                 div()
@@ -491,14 +491,14 @@ fn counts(additions: u32, deletions: u32) -> impl IntoElement {
         .when(additions > 0, |element| {
             element.child(
                 div()
-                    .text_color(rgb(0x86efac))
+                    .text_color(theme::success())
                     .child(format!("+{additions}")),
             )
         })
         .when(deletions > 0, |element| {
             element.child(
                 div()
-                    .text_color(rgb(0xfca5a5))
+                    .text_color(theme::danger())
                     .child(format!("-{deletions}")),
             )
         })
@@ -585,7 +585,7 @@ fn render_code_block_wrapped(
                         .flex_shrink_0()
                         .pr_2()
                         .text_right()
-                        .text_color(rgb(0x64748b))
+                        .text_color(theme::muted())
                         .child(format!("{}", index + 1)),
                 )
                 .child(

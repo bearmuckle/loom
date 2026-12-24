@@ -40,7 +40,7 @@ impl LoomView {
                     .id("access-request-outcome")
                     .test_support()
                     .text_size(card_value_font())
-                    .text_color(rgb(0xe5e7eb))
+                    .text_color(theme::foreground())
                     .child(access_outcome_text(outcome)),
             );
         }
@@ -52,14 +52,14 @@ impl LoomView {
                         .id("access-request-pending")
                         .test_support()
                         .text_size(card_value_font())
-                        .text_color(rgb(0xe5e7eb))
+                        .text_color(theme::foreground())
                         .child(format!(
                             "Requested {} access · waiting for an owner",
                             role_label(own.requested_role).to_lowercase()
                         )),
                 )
                 .when_some(own.note.clone(), |body, note| {
-                    body.child(div().text_xs().text_color(rgb(0x8f98a6)).child(note))
+                    body.child(div().text_xs().text_color(theme::muted()).child(note))
                 })
                 .child(
                     Button::new("withdraw-access-request")
@@ -120,7 +120,7 @@ impl LoomView {
             }
             body = body
                 .child(controls)
-                .child(div().text_xs().text_color(rgb(0x64748b)).child(format!(
+                .child(div().text_xs().text_color(theme::muted()).child(format!(
                     "Owners see your request and note (at most {MAX_ACCESS_REQUEST_NOTE_BYTES} \
                      bytes)."
                 )));
@@ -177,7 +177,7 @@ impl LoomView {
                     .child(
                         div()
                             .text_size(card_value_font())
-                            .text_color(rgb(0xe5e7eb))
+                            .text_color(theme::foreground())
                             .child(format!(
                                 "{} asks to be {}",
                                 request.participant.display_name,
@@ -185,7 +185,7 @@ impl LoomView {
                             )),
                     )
                     .when_some(request.note.clone(), |row, note| {
-                        row.child(div().text_xs().text_color(rgb(0x8f98a6)).child(note))
+                        row.child(div().text_xs().text_color(theme::muted()).child(note))
                     })
                     .child(
                         div()
@@ -287,10 +287,10 @@ impl LoomView {
                         .test_support()
                         .aria_label(message.clone())
                         .text_size(card_value_font())
-                        .text_color(rgb(0xe5e7eb))
+                        .text_color(theme::foreground())
                         .child(message),
                 )
-                .child(div().text_xs().text_color(rgb(0x8f98a6)).child(format!(
+                .child(div().text_xs().text_color(theme::muted()).child(format!(
                     "Signing in with GitHub puts you in the roster. You start read-only, and an \
                      owner grants the role you need. {}",
                     self.sign_in_retention_note(self.active_node_id())
@@ -365,7 +365,7 @@ impl LoomView {
                             .min_w(px(0.))
                             .truncate()
                             .text_xs()
-                            .text_color(rgb(0x8f98a6))
+                            .text_color(theme::muted())
                             .child(format!("Signed in as {}", identity.display_name)),
                     )
                     .when(
@@ -412,18 +412,13 @@ impl LoomView {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(
-                    div()
-                        .w(px(8.))
-                        .h(px(8.))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(rgb(match entry.presence {
-                            loom_protocol::PresenceStatus::Online => 0x34d399,
-                            loom_protocol::PresenceStatus::Away => 0xfbbf24,
-                            loom_protocol::PresenceStatus::Offline => 0x475569,
-                        })),
-                )
+                .child(div().w(px(8.)).h(px(8.)).flex_shrink_0().rounded_full().bg(
+                    match entry.presence {
+                        loom_protocol::PresenceStatus::Online => theme::success(),
+                        loom_protocol::PresenceStatus::Away => theme::warning(),
+                        loom_protocol::PresenceStatus::Offline => theme::muted(),
+                    },
+                ))
                 .child(
                     div()
                         .flex_1()
@@ -431,7 +426,7 @@ impl LoomView {
                         .child(
                             div()
                                 .text_size(card_value_font())
-                                .text_color(rgb(0xe5e7eb))
+                                .text_color(theme::foreground())
                                 .truncate()
                                 .child(format!(
                                     "{}{you} · {}",
@@ -439,7 +434,7 @@ impl LoomView {
                                     role_label(entry.role)
                                 )),
                         )
-                        .child(div().text_xs().text_color(rgb(0x8f98a6)).child(format!(
+                        .child(div().text_xs().text_color(theme::muted()).child(format!(
                             "{} · {connections}",
                             presence_label(entry.presence)
                         ))),
@@ -515,7 +510,7 @@ impl LoomView {
                         }),
                 );
             }
-            body = body.child(div().text_xs().text_color(rgb(0x64748b)).child(
+            body = body.child(div().text_xs().text_color(theme::muted()).child(
                 "New people join as observers (read-only). Promote them to participant to let \
                  them chat, direct the agent, and approve actions.",
             ));
@@ -523,7 +518,7 @@ impl LoomView {
             body = body.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0x8f98a6))
+                    .text_color(theme::muted())
                     .child(OPERATOR_ROLE_NOTE),
             );
         } else if let Some(role) = state.role() {
@@ -538,7 +533,7 @@ impl LoomView {
                 SessionRole::Owner => "",
             };
             if !note.is_empty() {
-                body = body.child(div().text_xs().text_color(rgb(0x8f98a6)).child(note));
+                body = body.child(div().text_xs().text_color(theme::muted()).child(note));
             }
         }
         card("Participants", body)
@@ -603,7 +598,7 @@ impl LoomView {
                     }),
             );
         }
-        body = body.child(div().text_xs().text_color(rgb(0x64748b)).child(
+        body = body.child(div().text_xs().text_color(theme::muted()).child(
             "The secret stays on the worker. A run keeps the credential it started with; a \
              change applies to later runs.",
         ));
@@ -627,7 +622,7 @@ impl LoomView {
                 div().truncate().child(directory.source.clone()),
             ));
         }
-        body = body.child(div().text_xs().text_color(rgb(0x64748b)).child(
+        body = body.child(div().text_xs().text_color(theme::muted()).child(
             if self.can_manage_sources() {
                 "You control browsing and attaching. Others use this session's checkout."
             } else {

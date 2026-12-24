@@ -116,22 +116,22 @@ impl Render for TimelineView {
                                 .max_w(TIMELINE_CONTENT_MAX_WIDTH)
                                 .p_5()
                                 .rounded_lg()
-                                .bg(rgb(0x171c25))
+                                .bg(theme::surface())
                                 .border_1()
-                                .border_color(rgb(0x293244))
+                                .border_color(theme::active())
                                 .text_size(gpui_kit::rems(13. / BASE_FONT_SIZE))
-                                .text_color(rgb(0xb7c0d0))
+                                .text_color(theme::muted())
                                 .child(
                                     div()
                                         .text_size(gpui_kit::rems(15. / BASE_FONT_SIZE))
-                                        .text_color(rgb(0xf3f4f6))
+                                        .text_color(theme::foreground())
                                         .child("Ready when you are"),
                                 )
                                 .child(
                                     div()
                                         .mt_1()
                                         .text_size(gpui_kit::rems(13. / BASE_FONT_SIZE))
-                                        .text_color(rgb(0x8f98a6))
+                                        .text_color(theme::muted())
                                         .child("Describe a task below and Loom will keep the work, decisions, and results together."),
                                 )
                                 .child(
@@ -140,7 +140,7 @@ impl Render for TimelineView {
                                         .flex()
                                         .gap_3()
                                         .text_size(gpui_kit::rems(12. / BASE_FONT_SIZE))
-                                        .text_color(rgb(0x64748b))
+                                        .text_color(theme::muted())
                                         .child("/ commands")
                                         .child("@ files")
                                         .child(format!(
@@ -174,15 +174,15 @@ impl Render for TimelineView {
                             .max_w(TIMELINE_CONTENT_MAX_WIDTH)
                             .p_5()
                             .rounded_lg()
-                            .bg(rgb(0x171c25))
+                            .bg(theme::surface())
                             .border_1()
-                            .border_color(rgb(0x293244))
+                            .border_color(theme::active())
                             .text_size(gpui_kit::rems(13. / BASE_FONT_SIZE))
-                            .text_color(rgb(0xb7c0d0))
+                            .text_color(theme::muted())
                             .child(
                                 div()
                                     .text_size(gpui_kit::rems(15. / BASE_FONT_SIZE))
-                                    .text_color(rgb(0xf3f4f6))
+                                    .text_color(theme::foreground())
                                     .child("Opening the conversation"),
                             )
                             .child(self.parent.read(cx).render_opening_progress()),
@@ -229,7 +229,7 @@ impl Render for TimelineView {
                 },
             )
             .with_jump_button_label("Jump to latest")
-            .with_bottom_fade(gpui_kit::Hsla::from(rgb(0x111318)));
+            .with_bottom_fade(gpui_kit::Hsla::from(theme::background()));
             div()
                 .size_full()
                 .relative()

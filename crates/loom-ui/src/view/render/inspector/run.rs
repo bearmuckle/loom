@@ -113,7 +113,7 @@ impl LoomView {
                                 .flex_shrink_0()
                                 .font_family(mono_font())
                                 .text_xs()
-                                .text_color(rgb(0x8f98a6))
+                                .text_color(theme::muted())
                                 .child(formatted),
                         )
                     }),
@@ -124,7 +124,7 @@ impl LoomView {
                     .truncate()
                     .font_family(mono_font())
                     .text_xs()
-                    .text_color(rgb(0x8f98a6))
+                    .text_color(theme::muted())
                     .child(model),
             );
         if let Some(task) = task {
@@ -132,7 +132,7 @@ impl LoomView {
                 div()
                     .w_full()
                     .text_size(card_value_font())
-                    .text_color(rgb(0xb7c0d0))
+                    .text_color(theme::muted())
                     .child(task),
             );
         }
@@ -153,9 +153,9 @@ impl LoomView {
             for (index, step) in plan.steps.iter().enumerate() {
                 let status = plan.status(index as u32);
                 let (text_color, marker_color) = match status {
-                    PlanStepStatus::Done => (rgb(0x9ad7bd), rgb(0x86efac)),
-                    PlanStepStatus::Active => (rgb(0xf3f4f6), rgb(0x93c5fd)),
-                    PlanStepStatus::Pending => (rgb(0x8f98a6), rgb(0x64748b)),
+                    PlanStepStatus::Done => (theme::success(), theme::success()),
+                    PlanStepStatus::Active => (theme::foreground(), theme::accent()),
+                    PlanStepStatus::Pending => (theme::muted(), theme::muted()),
                 };
                 steps.push(
                     div()
@@ -276,7 +276,7 @@ impl LoomView {
             body = body.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0xfca5a5))
+                    .text_color(theme::danger())
                     .child(error.clone()),
             );
         }
@@ -326,9 +326,9 @@ impl LoomView {
                             .xsmall()
                             .w_full()
                             .color(if over_budget {
-                                rgb(0xfca5a5)
+                                theme::danger()
                             } else {
-                                rgb(0x60a5fa)
+                                theme::accent()
                             })
                             .accessibility_label("Context budget used"),
                     )
@@ -341,7 +341,7 @@ impl LoomView {
                     body = body.child(
                         div()
                             .text_xs()
-                            .text_color(rgb(0xfca5a5))
+                            .text_color(theme::danger())
                             .child("Over the model's input budget."),
                     );
                 }
@@ -451,7 +451,7 @@ impl LoomView {
                 .flex_col()
                 .gap_2()
                 .when(provider_index > 0, |section| {
-                    section.pt_2().border_t_1().border_color(rgb(0x293244))
+                    section.pt_2().border_t_1().border_color(theme::active())
                 })
                 .child(
                     div()
@@ -464,7 +464,7 @@ impl LoomView {
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(0xe5e7eb))
+                                .text_color(theme::foreground())
                                 .child(entry.provider_name.clone()),
                         )
                         .when_some(status_badge, |row, (variant, label)| {
@@ -508,7 +508,7 @@ impl LoomView {
                 section = section.child(row);
             }
             if let Some(note) = limits_note(&entry.limits) {
-                section = section.child(div().text_xs().text_color(rgb(0xfca5a5)).child(note));
+                section = section.child(div().text_xs().text_color(theme::danger()).child(note));
             }
             if let Some(age) = limits_age_caption(&entry.limits, now_secs) {
                 section = section.child(metric_caption(age));
@@ -522,11 +522,11 @@ impl LoomView {
 /// Progress bar color for one plan-limit window.
 fn limit_window_bar_color(window: &UsageLimitWindow, percent: u32) -> gpui_kit::Rgba {
     if window.status.as_deref() == Some("rejected") || percent >= 100 {
-        rgb(0xfca5a5)
+        theme::danger()
     } else if window.status.as_deref() == Some("allowed_warning") || percent >= 85 {
-        rgb(0xfbbf24)
+        theme::warning()
     } else {
-        rgb(0x60a5fa)
+        theme::accent()
     }
 }
 

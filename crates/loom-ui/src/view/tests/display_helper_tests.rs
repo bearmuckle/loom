@@ -6,7 +6,7 @@ use super::{
     action_kind_label, activity_output, agent_question, approval_policy_status_text,
     change_kind_label, command_line, command_purpose, commands_matching, completion_for_value,
     disconnected_screen, endpoint_host, endpoint_label, has_block_markdown, humanize_tool_output,
-    is_redundant_completion_summary, rgb, run_failure_reason, run_state_color, run_state_label,
+    is_redundant_completion_summary, run_failure_reason, run_state_color, run_state_label,
     session_is_active, session_status_pill, source_mount_path, tool_denial_count, tool_detail,
     tool_failure_count, tool_failure_reason, tool_group_label, tool_group_status, tool_icon,
     tool_needs_attention, tool_outcome_notes, tool_part_from_activity, tool_part_from_policy,
@@ -1059,8 +1059,14 @@ fn failed_run_reasons_are_stripped_collapsed_and_bounded() {
 
 #[test]
 fn run_state_colors_and_activity_classification_are_distinct() {
-    assert_eq!(run_state_color(AgentRunState::Executing), rgb(0x93c5fd));
-    assert_eq!(run_state_color(AgentRunState::Failed), rgb(0xfca5a5));
+    assert_eq!(
+        run_state_color(AgentRunState::Executing),
+        crate::theme::accent()
+    );
+    assert_eq!(
+        run_state_color(AgentRunState::Failed),
+        crate::theme::danger()
+    );
     assert!(session_is_active(AgentSessionState::Executing));
     assert!(session_is_active(AgentSessionState::Planning));
     assert!(!session_is_active(AgentSessionState::NeedsInput));

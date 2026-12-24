@@ -31,18 +31,18 @@ impl LoomView {
             .w(px(460.))
             .p_4()
             .rounded_lg()
-            .bg(rgb(0x1b1d24))
+            .bg(theme::control())
             .border_1()
-            .border_color(rgb(0x3b4555))
+            .border_color(theme::border_strong())
             .shadow_lg()
-            .text_color(rgb(0xe5e7eb))
+            .text_color(theme::foreground())
             .child(
                 div()
                     .id("project-delete-title")
                     .test_support()
                     .aria_label(title)
                     .text_sm()
-                    .text_color(rgb(0xf3f4f6))
+                    .text_color(theme::foreground())
                     .child(title),
             )
             .child(
@@ -61,7 +61,7 @@ impl LoomView {
                     .aria_label(consequence.clone())
                     .mt_1()
                     .text_xs()
-                    .text_color(rgb(0x8f98a6))
+                    .text_color(theme::muted())
                     .child(consequence),
             )
             .when(!dialog.sub_agent, |card| {
@@ -72,7 +72,7 @@ impl LoomView {
                         .aria_label(PROJECT_DELETE_CANCELLATION)
                         .mt_1()
                         .text_xs()
-                        .text_color(rgb(0x8f98a6))
+                        .text_color(theme::muted())
                         .child(PROJECT_DELETE_CANCELLATION),
                 )
             })
@@ -103,11 +103,11 @@ impl LoomView {
                     .px_3()
                     .py_2()
                     .rounded_lg()
-                    .bg(rgb(ERROR_CARD_SURFACE))
+                    .bg(theme::surface())
                     .border_1()
-                    .border_color(rgb(ERROR_CARD_ACCENT))
+                    .border_color(theme::danger())
                     .text_sm()
-                    .text_color(rgb(ERROR_CARD_ACCENT))
+                    .text_color(theme::danger())
                     .child(format!("Delete refused: {refusal}")),
             );
         }
@@ -169,21 +169,18 @@ impl LoomView {
             dialog_card(phone)
                 .id("rename-card")
                 .test_support()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(0xf3f4f6))
-                        .child(if dialog.is_project {
-                            "Rename project"
-                        } else {
-                            "Rename session"
-                        }),
-                )
+                .child(div().text_sm().text_color(theme::foreground()).child(
+                    if dialog.is_project {
+                        "Rename project"
+                    } else {
+                        "Rename session"
+                    },
+                ))
                 .child(
                     div()
                         .mt_1()
                         .text_xs()
-                        .text_color(rgb(0x8f98a6))
+                        .text_color(theme::muted())
                         .child(format!("Current name: {}", dialog.session.name)),
                 )
                 .child({
@@ -211,8 +208,8 @@ impl LoomView {
                                     .px_2()
                                     .py_1()
                                     .rounded_sm()
-                                    .bg(rgb(0x242833))
-                                    .hover(|style| style.bg(rgb(0x293244)))
+                                    .bg(theme::border())
+                                    .hover(|style| style.bg(theme::active()))
                                     .text_sm()
                                     .cursor_pointer(),
                                 phone,
@@ -230,9 +227,9 @@ impl LoomView {
                                     .px_2()
                                     .py_1()
                                     .rounded_sm()
-                                    .bg(rgb(0x2563eb))
+                                    .bg(theme::accent())
                                     .text_sm()
-                                    .text_color(rgb(0xffffff))
+                                    .text_color(theme::accent_foreground())
                                     .cursor_pointer(),
                                 phone,
                             )
@@ -269,14 +266,14 @@ impl LoomView {
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgb(0xf3f4f6))
+                        .text_color(theme::foreground())
                         .child("New sub project"),
                 )
                 .child(
                     div()
                         .mt_1()
                         .text_xs()
-                        .text_color(rgb(0x8f98a6))
+                        .text_color(theme::muted())
                         .child(format!(
                             "Branches from {}. It gets its own session, sources, and checkouts.",
                             dialog.parent_name
@@ -307,8 +304,8 @@ impl LoomView {
                                     .px_2()
                                     .py_1()
                                     .rounded_sm()
-                                    .bg(rgb(0x242833))
-                                    .hover(|style| style.bg(rgb(0x293244)))
+                                    .bg(theme::border())
+                                    .hover(|style| style.bg(theme::active()))
                                     .text_sm()
                                     .cursor_pointer(),
                                 phone,
@@ -326,9 +323,9 @@ impl LoomView {
                                     .px_2()
                                     .py_1()
                                     .rounded_sm()
-                                    .bg(rgb(0x2563eb))
+                                    .bg(theme::accent())
                                     .text_sm()
-                                    .text_color(rgb(0xffffff))
+                                    .text_color(theme::accent_foreground())
                                     .cursor_pointer(),
                                 phone,
                             )
@@ -404,19 +401,19 @@ impl LoomView {
                     .p_2()
                     .rounded_sm()
                     .bg(if selected {
-                        rgb(0x263b58)
+                        theme::active()
                     } else {
-                        rgb(0x171c25)
+                        theme::surface()
                     })
                     .border_1()
                     .border_color(if selected {
-                        rgb(0x2563eb)
+                        theme::accent()
                     } else {
-                        rgb(0x1f6b4d)
+                        theme::success()
                     })
                     .cursor_pointer()
                     .child(div().text_sm().child(name.clone()))
-                    .child(div().text_xs().text_color(rgb(0x8f98a6)).child(subtitle))
+                    .child(div().text_xs().text_color(theme::muted()).child(subtitle))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(dialog) = &mut this.source_dialog {
                             dialog.selected_repository = Some(name.clone());
@@ -437,17 +434,17 @@ impl LoomView {
                     .p_2()
                     .rounded_sm()
                     .bg(if selected {
-                        rgb(0x263b58)
+                        theme::active()
                     } else {
-                        rgb(0x171c25)
+                        theme::surface()
                     })
                     .border_1()
                     .border_color(if selected {
-                        rgb(0x2563eb)
+                        theme::accent()
                     } else if already_cloned {
-                        rgb(0x1f6b4d)
+                        theme::success()
                     } else {
-                        rgb(0x293244)
+                        theme::active()
                     })
                     .cursor_pointer()
                     .child(
@@ -461,16 +458,16 @@ impl LoomView {
                                     div()
                                         .rounded_sm()
                                         .px_2()
-                                        .bg(rgb(0x10291f))
+                                        .bg(theme::success_surface())
                                         .border_1()
-                                        .border_color(rgb(0x1f6b4d))
+                                        .border_color(theme::success())
                                         .text_xs()
-                                        .text_color(rgb(0x34d399))
+                                        .text_color(theme::success())
                                         .child("cloned here"),
                                 )
                             }),
                     )
-                    .child(div().text_xs().text_color(rgb(0x8f98a6)).child(
+                    .child(div().text_xs().text_color(theme::muted()).child(
                         repository.description.clone().unwrap_or_else(|| {
                             if repository.private {
                                 "Private repository"
@@ -492,7 +489,7 @@ impl LoomView {
         let mut dialog_body = div();
         if dialog.choice == SessionSourceChoice::LocalDirectory {
             dialog_body = dialog_body
-                .child(div().text_xs().text_color(rgb(0x8f98a6)).child(
+                .child(div().text_xs().text_color(theme::muted()).child(
                     "Attach a local folder in place. Git repositories in that folder are available for review.",
                 ))
                 .child(
@@ -518,9 +515,9 @@ impl LoomView {
                             .min_h(px(34.))
                             .px_2()
                             .rounded_sm()
-                            .bg(rgb(0x0f1115))
+                            .bg(theme::background())
                             .border_1()
-                            .border_color(rgb(0x3b4555))
+                            .border_color(theme::border_strong())
                         })
                         .when(cfg!(not(target_family = "wasm")), |row| {
                             row.child(
@@ -546,7 +543,7 @@ impl LoomView {
                                     .min_w(px(0.))
                                     .overflow_hidden()
                                     .text_xs()
-                                    .text_color(rgb(0x8f98a6))
+                                    .text_color(theme::muted())
                                     .child(format!("Current folder: {}", directory.display())),
                             )
                             .child(
@@ -570,7 +567,7 @@ impl LoomView {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(0x7f8b9c))
+                            .text_color(theme::muted())
                             .child("ON THIS NODE"),
                     )
                     .when(!self.cloned_repositories.is_empty(), |row| {
@@ -578,11 +575,11 @@ impl LoomView {
                             div()
                                 .rounded_sm()
                                 .px_2()
-                                .bg(rgb(0x10291f))
+                                .bg(theme::success_surface())
                                 .border_1()
-                                .border_color(rgb(0x1f6b4d))
+                                .border_color(theme::success())
                                 .text_xs()
-                                .text_color(rgb(0x34d399))
+                                .text_color(theme::success())
                                 .child(format!("{} clones", self.cloned_repositories.len())),
                         )
                     }),
@@ -593,11 +590,11 @@ impl LoomView {
                     div()
                         .mt_2()
                         .text_sm()
-                        .text_color(rgb(0x8f98a6))
+                        .text_color(theme::muted())
                         .child("Loading cached repositories…"),
                 )
             } else if self.cloned_repositories.is_empty() {
-                github_body.child(div().mt_2().text_xs().text_color(rgb(0x8f98a6)).child(
+                github_body.child(div().mt_2().text_xs().text_color(theme::muted()).child(
                     "No repositories are cloned on this worker yet. Search below to add one.",
                 ))
             } else {
@@ -612,7 +609,7 @@ impl LoomView {
                         .test_support()
                         .mt_3()
                         .text_xs()
-                        .text_color(rgb(0x8f98a6))
+                        .text_color(theme::muted())
                         .child(
                             "Only a session owner can search GitHub. Use a repository already cloned on this worker.",
                         ),
@@ -626,10 +623,10 @@ impl LoomView {
                         .items_center()
                         .gap_2()
                         .text_xs()
-                        .text_color(rgb(0x5c6572))
-                        .child(div().flex_1().h(px(1.)).bg(rgb(0x232c39)))
+                        .text_color(theme::muted())
+                        .child(div().flex_1().h(px(1.)).bg(theme::border()))
                         .child("Find another repository")
-                        .child(div().flex_1().h(px(1.)).bg(rgb(0x232c39))),
+                        .child(div().flex_1().h(px(1.)).bg(theme::border())),
                 );
                 let filter_input = self
                     .repository_filter_input
@@ -646,7 +643,7 @@ impl LoomView {
                     div()
                         .mt_1()
                         .text_xs()
-                        .text_color(rgb(0x8f98a6))
+                        .text_color(theme::muted())
                         .child(format!(
                             "Type at least {GITHUB_REPOSITORY_QUERY_MIN_CHARS} characters to search GitHub."
                         )),
@@ -656,7 +653,7 @@ impl LoomView {
                         div()
                             .mt_2()
                             .text_sm()
-                            .text_color(rgb(0x8f98a6))
+                            .text_color(theme::muted())
                             .child("Searching GitHub…"),
                     )
                 } else if let Some(error) = &dialog.error {
@@ -665,10 +662,10 @@ impl LoomView {
                             div()
                                 .mt_2()
                                 .text_sm()
-                                .text_color(rgb(0xfca5a5))
+                                .text_color(theme::danger())
                                 .child(error.clone()),
                         )
-                        .child(div().mt_2().text_xs().text_color(rgb(0x8f98a6)).child(
+                        .child(div().mt_2().text_xs().text_color(theme::muted()).child(
                             "Authorize GitHub repository access in Settings to browse \
                                      repositories.",
                         ))
@@ -686,7 +683,7 @@ impl LoomView {
                         div()
                             .mt_2()
                             .text_sm()
-                            .text_color(rgb(0x8f98a6))
+                            .text_color(theme::muted())
                             .child(format!("No repositories match \"{repository_query}\".")),
                     )
                 } else {
@@ -703,7 +700,7 @@ impl LoomView {
         } else {
             dialog_body = dialog_body
                 .text_sm()
-                .text_color(rgb(0x8f98a6))
+                .text_color(theme::muted())
                 .child("Start a new project with no files or repositories.");
         }
         if let Some(error) = &dialog.error
@@ -713,7 +710,7 @@ impl LoomView {
                 div()
                     .mt_2()
                     .text_xs()
-                    .text_color(rgb(0xfca5a5))
+                    .text_color(theme::danger())
                     .child(error.clone()),
             );
         }
@@ -762,25 +759,27 @@ impl LoomView {
                     .p_2()
                     .rounded_sm()
                     .bg(if selected {
-                        rgb(0x263b58)
+                        theme::active()
                     } else {
-                        rgb(0x171c25)
+                        theme::surface()
                     })
                     .border_1()
                     .border_color(if selected {
-                        rgb(0x2563eb)
+                        theme::accent()
                     } else {
-                        rgb(0x293244)
+                        theme::active()
                     })
                     .cursor_pointer()
-                    .when(!selected, |row| row.hover(|style| style.bg(rgb(0x20242c))))
+                    .when(!selected, |row| {
+                        row.hover(|style| style.bg(theme::control()))
+                    })
                     .flex()
                     .items_center()
                     .gap_3()
                     .child(Icon::new(icon).size_4().text_color(if selected {
-                        rgb(0x93c5fd)
+                        theme::accent()
                     } else {
-                        rgb(0x8f98a6)
+                        theme::muted()
                     }))
                     .child(
                         div()
@@ -791,10 +790,15 @@ impl LoomView {
                             .child(
                                 div()
                                     .text_sm()
-                                    .text_color(rgb(0xf3f4f6))
+                                    .text_color(theme::foreground())
                                     .child(choice_title),
                             )
-                            .child(div().text_xs().text_color(rgb(0x8f98a6)).child(description)),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::muted())
+                                    .child(description),
+                            ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.choose_source(choice, cx))),
             );
@@ -823,7 +827,7 @@ impl LoomView {
         };
         let mut run_on = div().w_full().flex().flex_col().gap_1();
         if is_start && worker_choices.len() > 1 {
-            run_on = run_on.child(div().text_xs().text_color(rgb(0x8f98a6)).child("Run on"));
+            run_on = run_on.child(div().text_xs().text_color(theme::muted()).child("Run on"));
             // One button per worker: they stay separate controls rather than a
             // joined group, and wrap or stack full width on phones.
             let mut row = div().flex().flex_wrap().items_center().gap_1();
@@ -849,7 +853,7 @@ impl LoomView {
         let hint = div()
             .w_full()
             .text_xs()
-            .text_color(rgb(0x8f98a6))
+            .text_color(theme::muted())
             .child(if is_start {
                 "Choose what the new project starts with."
             } else {
@@ -876,8 +880,8 @@ impl LoomView {
             .flex_col()
             .overflow_hidden()
             .window_rounded_conversation()
-            .bg(rgb(0x111318))
-            .text_color(rgb(0xe5e7eb))
+            .bg(theme::background())
+            .text_color(theme::foreground())
             .child(
                 div()
                     .flex()
@@ -887,7 +891,7 @@ impl LoomView {
                     .px_4()
                     .py_3()
                     .border_b_1()
-                    .border_color(rgb(0x242833))
+                    .border_color(theme::border())
                     .child(
                         div()
                             .flex_1()
@@ -900,7 +904,7 @@ impl LoomView {
                                     .test_support()
                                     .text_lg()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0xf3f4f6))
+                                    .text_color(theme::foreground())
                                     .child(title),
                             )
                             .child(
@@ -909,7 +913,7 @@ impl LoomView {
                                     .test_support()
                                     .mt_1()
                                     .text_xs()
-                                    .text_color(rgb(0x8f98a6))
+                                    .text_color(theme::muted())
                                     .child(subtitle),
                             ),
                     )
@@ -923,9 +927,9 @@ impl LoomView {
                             .items_center()
                             .justify_center()
                             .rounded_lg()
-                            .bg(rgb(0x20242c))
-                            .hover(|style| style.bg(rgb(0x293244)))
-                            .text_color(rgb(0xb7c0d0))
+                            .bg(theme::control())
+                            .hover(|style| style.bg(theme::active()))
+                            .text_color(theme::muted())
                             .cursor_pointer()
                             .tooltip(|_, cx| {
                                 cx.new(|_| LoomTooltip {
@@ -976,7 +980,7 @@ impl LoomView {
                     .flex()
                     .justify_center()
                     .border_t_1()
-                    .border_color(rgb(0x242833))
+                    .border_color(theme::border())
                     .p_3()
                     .child(Self::source_dialog_action_row(confirm_label, true, cx)),
             );
@@ -1053,7 +1057,7 @@ impl LoomView {
             .items_center()
             .gap_2()
             .text_xs()
-            .text_color(rgb(0x8f98a6));
+            .text_color(theme::muted());
         let can_sign_in = self.login_enabled && self.offers_github_sign_in();
         let remembered = self.remembered_identity(&node_id);
         if let Some(login) = identity {
@@ -1136,7 +1140,7 @@ impl LoomView {
         let body = match state {
             GitHubLoginState::Starting => div()
                 .text_sm()
-                .text_color(rgb(0x8f98a6))
+                .text_color(theme::muted())
                 .child("Requesting a GitHub device code..."),
             GitHubLoginState::Awaiting {
                 verification_uri,
@@ -1144,7 +1148,7 @@ impl LoomView {
                 expires_in,
             } => div()
                 .text_sm()
-                .text_color(rgb(0xe5e7eb))
+                .text_color(theme::foreground())
                 .child("Open this URL in a browser:")
                 .child(
                     div()
@@ -1155,7 +1159,7 @@ impl LoomView {
                         .child(
                             div()
                                 .flex_1()
-                                .text_color(rgb(0x93c5fd))
+                                .text_color(theme::accent())
                                 .child(verification_uri.clone()),
                         )
                         .child(
@@ -1164,10 +1168,10 @@ impl LoomView {
                                 .px_2()
                                 .py_1()
                                 .rounded_sm()
-                                .bg(rgb(0x2563eb))
-                                .hover(|style| style.bg(rgb(0x1d4ed8)))
+                                .bg(theme::accent())
+                                .hover(|style| style.bg(theme::accent_hover()))
                                 .text_xs()
-                                .text_color(rgb(0xffffff))
+                                .text_color(theme::accent_foreground())
                                 .cursor_pointer()
                                 .child("Open")
                                 .on_click({
@@ -1188,8 +1192,8 @@ impl LoomView {
                                 .px_2()
                                 .py_1()
                                 .rounded_sm()
-                                .bg(rgb(0x20242c))
-                                .hover(|style| style.bg(rgb(0x293244)))
+                                .bg(theme::control())
+                                .hover(|style| style.bg(theme::active()))
                                 .text_xs()
                                 .cursor_pointer()
                                 .child("Copy")
@@ -1214,7 +1218,7 @@ impl LoomView {
                         .child(
                             div()
                                 .flex_1()
-                                .text_color(rgb(0xfef3c7))
+                                .text_color(theme::warning())
                                 .child(format!("Enter code: {user_code}")),
                         )
                         .child(
@@ -1223,8 +1227,8 @@ impl LoomView {
                                 .px_2()
                                 .py_1()
                                 .rounded_sm()
-                                .bg(rgb(0x20242c))
-                                .hover(|style| style.bg(rgb(0x293244)))
+                                .bg(theme::control())
+                                .hover(|style| style.bg(theme::active()))
                                 .text_xs()
                                 .cursor_pointer()
                                 .child("Copy code")
@@ -1244,18 +1248,18 @@ impl LoomView {
                     div()
                         .mt_1()
                         .text_xs()
-                        .text_color(rgb(0x8f98a6))
+                        .text_color(theme::muted())
                         .child(format!(
                             "Waiting for authorization (expires in {expires_in}s)"
                         )),
                 ),
             GitHubLoginState::Success => div()
                 .text_sm()
-                .text_color(rgb(0x9ad7bd))
+                .text_color(theme::success())
                 .child(self.github_login_kind.success_message()),
             GitHubLoginState::Error(error) => div()
                 .text_sm()
-                .text_color(rgb(0xfca5a5))
+                .text_color(theme::danger())
                 .child(error.clone()),
         };
         div()
@@ -1270,8 +1274,8 @@ impl LoomView {
             .flex()
             .flex_col()
             .window_rounded_conversation()
-            .bg(rgb(0x111318))
-            .text_color(rgb(0xe5e7eb))
+            .bg(theme::background())
+            .text_color(theme::foreground())
             .child(
                 div()
                     .flex()
@@ -1280,7 +1284,7 @@ impl LoomView {
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(0xf3f4f6))
+                            .text_color(theme::foreground())
                             .child(self.github_login_kind.pane_title()),
                     )
                     .child(
@@ -1293,9 +1297,9 @@ impl LoomView {
                             .items_center()
                             .justify_center()
                             .rounded_lg()
-                            .bg(rgb(0x20242c))
-                            .hover(|style| style.bg(rgb(0x293244)))
-                            .text_color(rgb(0xb7c0d0))
+                            .bg(theme::control())
+                            .hover(|style| style.bg(theme::active()))
+                            .text_color(theme::muted())
                             .cursor_pointer()
                             .tooltip(|_, cx| {
                                 cx.new(|_| LoomTooltip {
@@ -1316,7 +1320,7 @@ impl LoomView {
                     .aria_label(self.github_login_kind.intro())
                     .mt_2()
                     .text_xs()
-                    .text_color(rgb(0x8f98a6))
+                    .text_color(theme::muted())
                     .child(self.github_login_kind.intro()),
             )
             .child(div().mt_4().child(body))
@@ -1337,7 +1341,7 @@ impl LoomView {
                         .px_4()
                         .py_3()
                         .text_xs()
-                        .text_color(rgb(0x8f98a6))
+                        .text_color(theme::muted())
                         .child("No providers are configured."),
                 ),
             );
@@ -1382,16 +1386,16 @@ impl LoomView {
                                 .child(
                                     div()
                                         .text_sm()
-                                        .text_color(rgb(0xf3f4f6))
+                                        .text_color(theme::foreground())
                                         .child(provider.display_name.clone()),
                                 )
-                                .child(div().text_xs().text_color(rgb(0x8f98a6)).child(detail))
+                                .child(div().text_xs().text_color(theme::muted()).child(detail))
                                 .when_some(limits_line, |col, line| {
                                     col.child(
                                         div()
                                             .mt_1()
                                             .text_xs()
-                                            .text_color(rgb(0x93c5fd))
+                                            .text_color(theme::accent())
                                             .child(line),
                                     )
                                 }),
@@ -1449,7 +1453,7 @@ impl LoomView {
                                 .px_4()
                                 .pb_2()
                                 .text_xs()
-                                .text_color(rgb(0x8f98a6))
+                                .text_color(theme::muted())
                                 .child(status.clone()),
                         );
                     }
@@ -1510,10 +1514,10 @@ impl LoomView {
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgb(0xf3f4f6))
+                        .text_color(theme::foreground())
                         .child("Add an OpenAI-compatible provider"),
                 )
-                .child(div().text_xs().text_color(rgb(0x8f98a6)).child(
+                .child(div().text_xs().text_color(theme::muted()).child(
                     "OpenCode Go, OpenCode Zen, or another gateway. Save its API key \
                              after it is added.",
                 )),
@@ -1542,7 +1546,7 @@ impl LoomView {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(div().text_xs().text_color(rgb(0x8f98a6)).child(label))
+                        .child(div().text_xs().text_color(theme::muted()).child(label))
                         .child(focusable_input(
                             input,
                             KitInput::new(input).id(format!("{id}-input")).small(),
@@ -1567,7 +1571,7 @@ impl LoomView {
                     .px_4()
                     .pb_3()
                     .text_xs()
-                    .text_color(rgb(0x8f98a6))
+                    .text_color(theme::muted())
                     .child(status.clone()),
             );
         }
@@ -1616,11 +1620,11 @@ pub(super) fn dialog_card(phone: bool) -> gpui_kit::Div {
         .when(!phone, |card| card.w(px(420.)))
         .p_3()
         .rounded_lg()
-        .bg(rgb(0x1b1d24))
+        .bg(theme::control())
         .border_1()
-        .border_color(rgb(0x3b4555))
+        .border_color(theme::border_strong())
         .shadow_lg()
-        .text_color(rgb(0xe5e7eb))
+        .text_color(theme::foreground())
 }
 
 /// Gives one dialog action a finger-sized target that splits the card's width,

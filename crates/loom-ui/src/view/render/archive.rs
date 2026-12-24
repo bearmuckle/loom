@@ -105,7 +105,7 @@ impl LoomView {
                     .id("archived-sessions-empty")
                     .test_support()
                     .text_sm()
-                    .text_color(rgb(0x8f98a6))
+                    .text_color(theme::muted())
                     .child(if self.archived_sessions.loading {
                         "Loading archived sessions…"
                     } else {
@@ -153,14 +153,14 @@ impl LoomView {
                                         .min_w(px(0.))
                                         .truncate()
                                         .text_sm()
-                                        .text_color(rgb(0xf3f4f6))
+                                        .text_color(theme::foreground())
                                         .child(group.label.clone()),
                                 )
                                 .child(
                                     div()
                                         .flex_shrink_0()
                                         .text_xs()
-                                        .text_color(rgb(0x64748b))
+                                        .text_color(theme::muted())
                                         .child(group.heading_detail()),
                                 ),
                         )
@@ -181,8 +181,8 @@ impl LoomView {
             .flex_col()
             .overflow_hidden()
             .window_rounded_conversation()
-            .bg(rgb(0x111318))
-            .text_color(rgb(0xe5e7eb))
+            .bg(theme::background())
+            .text_color(theme::foreground())
             .child(
                 div()
                     .flex()
@@ -192,11 +192,11 @@ impl LoomView {
                     .when(!phone, |element| element.px_6().py_4())
                     .when(phone, |element| element.py_3())
                     .border_b_1()
-                    .border_color(rgb(0x242833))
+                    .border_color(theme::border())
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(0xf3f4f6))
+                            .text_color(theme::foreground())
                             .child("Archived sessions"),
                     )
                     .child(
@@ -273,7 +273,7 @@ impl LoomView {
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(div().text_xs().text_color(rgb(0x8f98a6)).child("Worker"))
+                .child(div().text_xs().text_color(theme::muted()).child("Worker"))
                 .children(choices.into_iter().map(|(id, node_id, name)| {
                     Button::new(format!("archive-retention-node-{id}"))
                         .label(name.clone())
@@ -340,28 +340,28 @@ impl LoomView {
                 .id("archive-retention-saving")
                 .test_support()
                 .text_xs()
-                .text_color(rgb(0x8f98a6))
+                .text_color(theme::muted())
                 .child("Storing the policy…")
         } else if state.retention_saved {
             div()
                 .id("archive-retention-saved")
                 .test_support()
                 .text_xs()
-                .text_color(rgb(0x8f98a6))
+                .text_color(theme::muted())
                 .child("Stored.")
         } else if self.archive_retention_draft_is_dirty() {
             div()
                 .id("archive-retention-pending")
                 .test_support()
                 .text_xs()
-                .text_color(rgb(0x8f98a6))
+                .text_color(theme::muted())
                 .child("Not stored yet.")
         } else {
             div()
                 .id("archive-retention-current")
                 .test_support()
                 .text_xs()
-                .text_color(rgb(0x8f98a6))
+                .text_color(theme::muted())
                 .child("Stored on the worker.")
         };
 
@@ -375,7 +375,7 @@ impl LoomView {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0xf3f4f6))
+                    .text_color(theme::foreground())
                     .child("Delete archived sessions after"),
             )
             .child(RetentionWindowSelect::new(
@@ -389,7 +389,7 @@ impl LoomView {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0xf3f4f6))
+                    .text_color(theme::foreground())
                     .child("Delete archived sub-agent sessions after"),
             )
             .child(RetentionWindowSelect::new(
@@ -438,7 +438,7 @@ impl LoomView {
                     .id("archive-retention-worker")
                     .test_support()
                     .text_xs()
-                    .text_color(rgb(0x64748b))
+                    .text_color(theme::muted())
                     .child(format!(
                         "Stores on {worker} · the change applies from the next sweep."
                     )),
@@ -560,7 +560,7 @@ impl LoomView {
             .id(("archived-session-row", index))
             .test_support()
             .when(!style.first_in_group, |element| {
-                element.border_t_1().border_color(rgb(0x242833))
+                element.border_t_1().border_color(theme::border())
             })
             .px_4()
             .py_3()
@@ -580,7 +580,7 @@ impl LoomView {
                         })
                         .size(px(15.))
                         .flex_shrink_0()
-                        .text_color(rgb(0x8f98a6)),
+                        .text_color(theme::muted()),
                     )
                     .child(
                         div()
@@ -588,7 +588,7 @@ impl LoomView {
                             .min_w(px(0.))
                             .truncate()
                             .text_sm()
-                            .text_color(rgb(0xe5e7eb))
+                            .text_color(theme::foreground())
                             .when(is_project, |element| {
                                 element.font_weight(FontWeight::SEMIBOLD)
                             })
@@ -598,7 +598,7 @@ impl LoomView {
                         div()
                             .flex_shrink_0()
                             .text_xs()
-                            .text_color(rgb(0x8f98a6))
+                            .text_color(theme::muted())
                             .child(row.age.clone()),
                     ),
             )
@@ -608,13 +608,13 @@ impl LoomView {
                     .test_support()
                     .aria_label(deadline.clone())
                     .text_xs()
-                    .text_color(rgb(0x64748b))
+                    .text_color(theme::muted())
                     .child(deadline),
             )
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0x64748b))
+                    .text_color(theme::muted())
                     .child(format!("{worker} · {consequence}")),
             )
             .child(controls)
@@ -640,7 +640,7 @@ fn render_retention_policy_text(
                 .id("archive-retention-detail")
                 .test_support()
                 .text_xs()
-                .text_color(rgb(0x8f98a6))
+                .text_color(theme::muted())
                 .child(text.detail),
         );
     }
@@ -650,7 +650,7 @@ fn render_retention_policy_text(
                 .id("archive-retention-read-only")
                 .test_support()
                 .text_xs()
-                .text_color(rgb(0x64748b))
+                .text_color(theme::muted())
                 .child(reason),
         );
     }

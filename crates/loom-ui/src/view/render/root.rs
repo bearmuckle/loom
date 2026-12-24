@@ -393,13 +393,13 @@ impl Render for LoomView {
                     .bottom_0()
                     .left(px(2.))
                     .w(px(1.))
-                    .bg(rgb(0x30343f));
+                    .bg(theme::border());
                 let grip = div()
                     .w(px(5.))
                     .h(px(28.))
                     .flex_shrink_0()
                     .rounded_full()
-                    .bg(rgb(0x60a5fa))
+                    .bg(theme::accent())
                     .opacity(0.)
                     .group_hover("handle", |element| element.opacity(1.))
                     .when(active, |element| element.opacity(1.).h(px(40.)));
@@ -449,9 +449,9 @@ impl Render for LoomView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .bg(rgb(0x111318))
+                    .bg(theme::background())
                     .border_b_1()
-                    .border_color(rgb(0x242833))
+                    .border_color(theme::border())
                     .child(
                         div()
                             .flex()
@@ -508,7 +508,7 @@ impl Render for LoomView {
                                                         format!("Open {kind} {label}"),
                                                         Link::new("session-header-reference-link")
                                                             .text_xs()
-                                                            .text_color(rgb(0x8f98a6))
+                                                            .text_color(theme::muted())
                                                             .truncate()
                                                             .on_click(cx.listener(
                                                                 move |this, _, _, cx| {
@@ -532,7 +532,7 @@ impl Render for LoomView {
                                             div()
                                                 .truncate()
                                                 .text_xs()
-                                                .text_color(rgb(0x8f98a6))
+                                                .text_color(theme::muted())
                                                 .child({
                                                     let mut detail = self
                                                         .review
@@ -831,13 +831,13 @@ impl Render for LoomView {
                                                     div()
                                                         .text_sm()
                                                         .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(rgb(0xf3f4f6))
+                                                        .text_color(theme::foreground())
                                                         .child("Archive project?"),
                                                 )
                                                 .child(
                                                     div()
                                                         .text_xs()
-                                                        .text_color(rgb(0x8f98a6))
+                                                        .text_color(theme::muted())
                                                         .child(format!(
                                                             "Moves {project_name} to Archived sessions. You can restore it later."
                                                         )),
@@ -964,7 +964,7 @@ impl Render for LoomView {
                         .justify_center()
                         .gap_4()
                         .window_rounded_conversation()
-                        .bg(rgb(0x111318))
+                        .bg(theme::background())
                         .child(
                             div()
                                 .flex()
@@ -974,18 +974,18 @@ impl Render for LoomView {
                                 .child(
                                     Icon::new(AssetIconName::Sparkles)
                                         .size_8()
-                                        .text_color(rgb(0x93c5fd)),
+                                        .text_color(theme::accent()),
                                 )
                                 .child(
                                     div()
                                         .text_size(gpui_kit::rems(1.25))
-                                        .text_color(rgb(0xf3f4f6))
+                                        .text_color(theme::foreground())
                                         .child("Work with agents, keep the trail"),
                                 )
                                 .child(
                                     div()
                                         .text_sm()
-                                        .text_color(rgb(0x8f98a6))
+                                        .text_color(theme::muted())
                                         .child("Start a session over a repository or folder."),
                                 ),
                         )
@@ -995,7 +995,7 @@ impl Render for LoomView {
                                 .flex_col()
                                 .gap_1()
                                 .text_xs()
-                                .text_color(rgb(0x64748b))
+                                .text_color(theme::muted())
                                 .child("/ commands")
                                 .child("@ files")
                                 .child(format!(
@@ -1031,8 +1031,8 @@ impl Render for LoomView {
             .flex()
             .flex_col()
             .window_rounded()
-            .bg(rgb(0x111318))
-            .text_color(rgb(0xe5e7eb))
+            .bg(theme::background())
+            .text_color(theme::foreground())
             .text_size(gpui_kit::rems(0.8125))
             // Initializes the per-frame selection registry before selectable
             // text participants prepaint and register themselves.
@@ -1049,9 +1049,9 @@ impl Render for LoomView {
                         .items_center()
                         .justify_between()
                         .window_rounded_top()
-                        .bg(rgb(0x1b1d24))
+                        .bg(theme::control())
                         .border_b_1()
-                        .border_color(rgb(0x30343f))
+                        .border_color(theme::border())
                         .when(cfg!(target_os = "macos"), |element| element.pl(px(72.)))
                         .child(
                             div()
@@ -1080,9 +1080,12 @@ impl Render for LoomView {
                                         .items_center()
                                         .gap_2()
                                         .child(
-                                            div().text_xs().text_color(rgb(0x8f98a6)).child("Loom"),
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme::muted())
+                                                .child("Loom"),
                                         )
-                                        .child(div().text_xs().text_color(rgb(0x64748b)).child(
+                                        .child(div().text_xs().text_color(theme::muted()).child(
                                             if self.demo_workspace { "Demo" } else { "Local" },
                                         )),
                                 ),
@@ -1098,9 +1101,11 @@ impl Render for LoomView {
                                     .justify_center()
                                     .rounded_sm()
                                     .text_sm()
-                                    .text_color(rgb(0xb7c0d0))
+                                    .text_color(theme::muted())
                                     .hover(|style| {
-                                        style.bg(rgb(0x7f1d1d)).text_color(rgb(0xffffff))
+                                        style
+                                            .bg(theme::danger_surface())
+                                            .text_color(theme::accent_foreground())
                                     })
                                     .cursor_pointer()
                                     .window_control_area(WindowControlArea::Close)

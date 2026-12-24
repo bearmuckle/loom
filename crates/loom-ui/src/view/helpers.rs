@@ -221,12 +221,12 @@ pub(crate) fn composer_height(value: &str, phone: bool) -> f32 {
 pub(crate) fn run_state_color(state: AgentRunState) -> gpui_kit::Rgba {
     match state {
         AgentRunState::Planning | AgentRunState::Executing | AgentRunState::Evaluating => {
-            rgb(0x93c5fd)
+            theme::accent()
         }
-        AgentRunState::AwaitingApproval | AgentRunState::NeedsInput => rgb(0xfbbf24),
-        AgentRunState::Paused => rgb(0x94a3b8),
-        AgentRunState::Completed => rgb(0x9ad7bd),
-        AgentRunState::Failed | AgentRunState::Cancelled => rgb(0xfca5a5),
+        AgentRunState::AwaitingApproval | AgentRunState::NeedsInput => theme::warning(),
+        AgentRunState::Paused => theme::muted(),
+        AgentRunState::Completed => theme::success(),
+        AgentRunState::Failed | AgentRunState::Cancelled => theme::danger(),
     }
 }
 
@@ -271,7 +271,7 @@ pub(crate) fn session_header_goal(goal: Option<&str>) -> Option<gpui_kit::AnyEle
             .test_support()
             .truncate()
             .text_xs()
-            .text_color(rgb(0x8f98a6))
+            .text_color(theme::muted())
             .child(label)
             .into_any_element()
     })
@@ -1677,7 +1677,7 @@ pub(crate) fn streaming_caret(index: usize) -> gpui_kit::AnyElement {
         .w(px(9.))
         .h(px(16.))
         .rounded_sm()
-        .bg(rgb(0x93c5fd))
+        .bg(theme::accent())
         .with_animation(
             ("assistant-streaming", index),
             Animation::new(Duration::from_millis(900))
@@ -1697,7 +1697,11 @@ pub(crate) fn assistant_turn_matches(
     )
 }
 
-pub(crate) fn render_timeline_text(id: String, text: String, color: u32) -> gpui_kit::AnyElement {
+pub(crate) fn render_timeline_text(
+    id: String,
+    text: String,
+    color: gpui_kit::Rgba,
+) -> gpui_kit::AnyElement {
     render_timeline_text_at(id, text, color, CONVERSATION_FONT_SIZE)
 }
 
@@ -1705,7 +1709,7 @@ pub(crate) fn render_timeline_text(id: String, text: String, color: u32) -> gpui
 pub(crate) fn render_timeline_text_at(
     id: String,
     text: String,
-    color: u32,
+    color: gpui_kit::Rgba,
     size: f32,
 ) -> gpui_kit::AnyElement {
     let has_markdown = text.lines().any(|line| {
@@ -1736,20 +1740,20 @@ pub(crate) fn render_timeline_text_at(
             .selectable(true)
             .w_full()
             .text_size(gpui_kit::rems(size / BASE_FONT_SIZE))
-            .text_color(rgb(color))
+            .text_color(color)
             .into_any()
     } else {
         TextView::markdown(id, text)
             .style(
                 gpui_kit::component::text::TextViewStyle::default().inline_code(HighlightStyle {
-                    background_color: Some(rgb(0x1b1d24).alpha(0.).into()),
+                    background_color: Some(theme::control().alpha(0.).into()),
                     ..Default::default()
                 }),
             )
             .selectable(true)
             .w_full()
             .text_size(gpui_kit::rems(size / BASE_FONT_SIZE))
-            .text_color(rgb(color))
+            .text_color(color)
             .into_any()
     }
 }
@@ -1817,7 +1821,7 @@ pub(crate) fn render_code_block(
                     .flex_shrink_0()
                     .pr_2()
                     .text_right()
-                    .text_color(rgb(0x64748b))
+                    .text_color(theme::muted())
                     .child(format!("{}", index + 1)),
             );
         }
@@ -2670,10 +2674,10 @@ pub(crate) fn jev_badge(id: (&'static str, u64)) -> gpui_kit::AnyElement {
         .aria_label("Jev decision model")
         .flex_shrink_0()
         .rounded_full()
-        .bg(rgb(0x1d4ed8))
+        .bg(theme::accent_hover())
         .px_1()
         .text_xs()
-        .text_color(rgb(0xffffff))
+        .text_color(theme::accent_foreground())
         .child("Jev")
         .into_any()
 }

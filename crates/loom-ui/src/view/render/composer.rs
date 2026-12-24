@@ -93,8 +93,8 @@ impl LoomView {
                         .px_3()
                         .py_2()
                         .rounded_sm()
-                        .bg(rgb(0x241f3b))
-                        .text_color(rgb(0xe9d5ff))
+                        .bg(theme::info_surface())
+                        .text_color(theme::info())
                         .flex()
                         .items_start()
                         .gap_2()
@@ -105,7 +105,7 @@ impl LoomView {
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(rgb(0xfbbf24))
+                                        .text_color(theme::warning())
                                         .child(conflict.heading()),
                                 )
                                 .child(div().text_sm().child(conflict.message())),
@@ -146,9 +146,9 @@ impl LoomView {
                         .px_3()
                         .py_2()
                         .rounded_sm()
-                        .bg(rgb(0x171c25))
+                        .bg(theme::surface())
                         .border_l_2()
-                        .border_color(rgb(0x60a5fa))
+                        .border_color(theme::accent())
                         .flex()
                         .flex_col()
                         .gap_1()
@@ -162,7 +162,7 @@ impl LoomView {
                                         .flex_1()
                                         .min_w(px(0.))
                                         .text_xs()
-                                        .text_color(rgb(0x93c5fd))
+                                        .text_color(theme::accent())
                                         .child(heading),
                                 )
                                 .child(
@@ -196,7 +196,7 @@ impl LoomView {
                                 .id(("queued-direction", index))
                                 .test_support()
                                 .text_sm()
-                                .text_color(rgb(0xe5e7eb))
+                                .text_color(theme::foreground())
                                 .line_clamp(2)
                                 .child(direction.text.clone())
                         })),
@@ -213,8 +213,8 @@ impl LoomView {
                         .px_3()
                         .py_1()
                         .rounded_sm()
-                        .bg(rgb(0x493b1a))
-                        .text_color(rgb(0xfef3c7))
+                        .bg(theme::warning_surface())
+                        .text_color(theme::warning())
                         .flex()
                         .items_center()
                         .gap_2()
@@ -242,9 +242,9 @@ impl LoomView {
                         .max_h(if layout.phone { px(180.) } else { px(240.) })
                         .overflow_y_scroll()
                         .rounded_lg()
-                        .bg(rgb(0x10141b))
+                        .bg(theme::background())
                         .border_1()
-                        .border_color(rgb(0x3b4555))
+                        .border_color(theme::border_strong())
                         .mb_2()
                         .children(completion_rows.into_iter().enumerate().map(
                             |(index, (insert, title, description))| {
@@ -258,21 +258,21 @@ impl LoomView {
                                     .items_center()
                                     .gap_3()
                                     .cursor_pointer()
-                                    .when(selected, |element| element.bg(rgb(0x202b3b)))
-                                    .hover(|style| style.bg(rgb(0x202b3b)))
+                                    .when(selected, |element| element.bg(theme::active()))
+                                    .hover(|style| style.bg(theme::active()))
                                     .child(
                                         div()
                                             .font_family(mono_font())
                                             .text_sm()
-                                            .text_color(rgb(0x93c5fd))
+                                            .text_color(theme::accent())
                                             .child(insert),
                                     )
-                                    .child(div().text_xs().text_color(rgb(0xe5e7eb)).child(title))
+                                    .child(div().text_xs().text_color(theme::foreground()).child(title))
                                     .child(div().flex_1())
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(0x64748b))
+                                            .text_color(theme::muted())
                                             .child(description),
                                     )
                                     .on_click(move |_, window, cx| {
@@ -295,10 +295,10 @@ impl LoomView {
                     .test_support()
                     .w_full()
                     .rounded_xl()
-                    .bg(rgb(0x1a1d23))
+                    .bg(theme::raised())
                     .border_1()
-                    .border_color(rgb(0x3b4555))
-                    .text_color(rgb(0xe5e7eb))
+                    .border_color(theme::border_strong())
+                    .text_color(theme::foreground())
                     .child(
                         div()
                             .id("composer-field")
@@ -425,7 +425,7 @@ impl LoomView {
             // and send action stay visible while typing on mobile.
             .pb(px(16.) + bottom_occlusion(window))
             .window_rounded_conversation()
-            .bg(rgb(0x111318))
+            .bg(theme::background())
             .flex()
             .justify_center()
             .child(column)
@@ -453,7 +453,7 @@ impl LoomView {
                     .test_support()
                     .aria_label(message.clone())
                     .text_sm()
-                    .text_color(rgb(0xe5e7eb))
+                    .text_color(theme::foreground())
                     .child(message),
             )
             .child(
@@ -462,7 +462,7 @@ impl LoomView {
                     .test_support()
                     .aria_label(self.sign_in_retention_note(&node_id))
                     .text_xs()
-                    .text_color(rgb(0x8f98a6))
+                    .text_color(theme::muted())
                     .child(self.sign_in_retention_note(&node_id)),
             );
         if self.offers_github_sign_in() {
@@ -479,7 +479,7 @@ impl LoomView {
             body = body.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0x8f98a6))
+                    .text_color(theme::muted())
                     .child("This worker does not offer GitHub sign-in."),
             );
         }
@@ -491,9 +491,9 @@ impl LoomView {
             .pt_3()
             .pb(px(12.))
             .window_rounded_conversation()
-            .bg(rgb(0x17191f))
+            .bg(theme::surface())
             .border_t_1()
-            .border_color(rgb(0x30343f))
+            .border_color(theme::border())
             .when_some(self.status_banner.clone(), |element, banner| {
                 element.child(self.render_status_banner(&banner, cx))
             })
@@ -561,7 +561,7 @@ impl LoomView {
             .id("composer-recipient-hint")
             .test_support()
             .text_xs()
-            .text_color(rgb(0xc4b5fd))
+            .text_color(theme::info())
             .child(hint)
     }
 
@@ -578,8 +578,8 @@ impl LoomView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let (surface, accent, text_color) = match note.tone {
-            SystemTone::Error => (ERROR_CARD_SURFACE, ERROR_CARD_ACCENT, ERROR_CARD_FOREGROUND),
-            SystemTone::Neutral => (0x191c22, 0x64748b, 0x94a3b8),
+            SystemTone::Error => (theme::surface(), theme::danger(), theme::foreground()),
+            SystemTone::Neutral => (theme::control(), theme::muted(), theme::muted()),
         };
         let details = note.details.clone();
         // The label follows the reconnecting state: a spent schedule asks for a
@@ -596,8 +596,8 @@ impl LoomView {
             .px_3()
             .py_2()
             .rounded_sm()
-            .bg(rgb(surface))
-            .text_color(rgb(text_color))
+            .bg(surface)
+            .text_color(text_color)
             .flex()
             .items_start()
             .gap_2()
@@ -606,7 +606,7 @@ impl LoomView {
                     .flex_1()
                     .min_w(px(0.))
                     .when_some(note.heading.clone(), |element, heading| {
-                        element.child(div().text_xs().text_color(rgb(accent)).child(heading))
+                        element.child(div().text_xs().text_color(accent).child(heading))
                     })
                     // TextView, not a plain div, so the message can be selected
                     // and copied.
@@ -616,13 +616,7 @@ impl LoomView {
                         text_color,
                     ))
                     .when_some(note.progress.clone(), |element, progress| {
-                        element.child(
-                            div()
-                                .mt_1()
-                                .text_xs()
-                                .text_color(rgb(accent))
-                                .child(progress),
-                        )
+                        element.child(div().mt_1().text_xs().text_color(accent).child(progress))
                     })
                     .when_some(details.clone(), |element, raw| {
                         element.child(
@@ -716,20 +710,20 @@ impl LoomView {
                     .items_center()
                     .gap_3()
                     .cursor_pointer()
-                    .when(selected, |element| element.bg(rgb(0x202b3b)))
-                    .hover(|style| style.bg(rgb(0x202b3b)))
+                    .when(selected, |element| element.bg(theme::active()))
+                    .hover(|style| style.bg(theme::active()))
                     .child(
                         div()
                             .flex_1()
                             .text_sm()
-                            .text_color(rgb(0xf3f4f6))
+                            .text_color(theme::foreground())
                             .child(command.title),
                     )
                     .when_some(command.shortcut, |element, shortcut| {
                         element.child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(0x64748b))
+                                .text_color(theme::muted())
                                 .child(command_shortcut_label(shortcut)),
                         )
                     })
@@ -764,9 +758,9 @@ impl LoomView {
                     .flex()
                     .flex_col()
                     .rounded_lg()
-                    .bg(rgb(0x1b1d24))
+                    .bg(theme::control())
                     .border_1()
-                    .border_color(rgb(0x3b4555))
+                    .border_color(theme::border_strong())
                     .shadow_lg()
                     .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
                     .child(
@@ -777,7 +771,7 @@ impl LoomView {
                             .items_center()
                             .gap_2()
                             .border_b_1()
-                            .border_color(rgb(0x293244))
+                            .border_color(theme::active())
                             .when_some(self.command_palette_input.clone(), |row, input| {
                                 row.cursor_text()
                                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -787,7 +781,7 @@ impl LoomView {
                             .child(
                                 Icon::new(command_palette_icon())
                                     .size_4()
-                                    .text_color(rgb(0x64748b)),
+                                    .text_color(theme::muted()),
                             )
                             .child(div().flex_1().when_some(
                                 self.command_palette_input.as_ref(),

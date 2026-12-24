@@ -83,8 +83,8 @@ use crate::{
     },
     syntax::{self, Language},
     theme::{
-        BASE_FONT_SIZE, CONVERSATION_FONT_SIZE, ERROR_CARD_ACCENT, ERROR_CARD_FOREGROUND,
-        ERROR_CARD_SURFACE, WindowCorners as _, change_color, mono_font, mono_size, rgb,
+        self, BASE_FONT_SIZE, CONVERSATION_FONT_SIZE, ColorRole, WindowCorners as _, change_color,
+        mono_font, mono_size,
     },
     view::timeline_scroller::{TimelineScroller, TimelineScrollerState},
 };
@@ -1111,7 +1111,7 @@ impl ProjectPendingWork {
             ProjectPendingWorkKind::Archiving => "Archiving",
         };
         // Calm blue: the row is working, nothing is waiting on the user.
-        SessionStatusPill::new(label, 0x93c5fd, 0x263b58)
+        SessionStatusPill::new(label, ColorRole::Accent, ColorRole::Active)
     }
 }
 
@@ -1488,12 +1488,12 @@ fn nest_sub_projects(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct SessionStatusPill {
     label: &'static str,
-    foreground: u32,
-    background: u32,
+    foreground: ColorRole,
+    background: ColorRole,
 }
 
 impl SessionStatusPill {
-    const fn new(label: &'static str, foreground: u32, background: u32) -> Self {
+    const fn new(label: &'static str, foreground: ColorRole, background: ColorRole) -> Self {
         Self {
             label,
             foreground,
@@ -1524,37 +1524,67 @@ fn session_status_pill(
     use loom_core::DelegatedTaskStatus as Task;
     if let Some(task) = task {
         return match task {
-            Task::Queued => SessionStatusPill::new("Queued", 0xb7c0d0, 0x20242c),
-            Task::Running => SessionStatusPill::new("Running", 0x93c5fd, 0x263b58),
-            Task::Blocked => SessionStatusPill::new("Blocked", 0xfcd34d, 0x493b1a),
-            Task::Completed => SessionStatusPill::new("Done", 0x86efac, 0x24543d),
-            Task::Failed => SessionStatusPill::new("Failed", 0xfca5a5, 0x542936),
-            Task::Cancelled => SessionStatusPill::new("Cancelled", 0xb7c0d0, 0x20242c),
+            Task::Queued => {
+                SessionStatusPill::new("Queued", ColorRole::MutedForeground, ColorRole::Control)
+            }
+            Task::Running => {
+                SessionStatusPill::new("Running", ColorRole::Accent, ColorRole::Active)
+            }
+            Task::Blocked => {
+                SessionStatusPill::new("Blocked", ColorRole::Warning, ColorRole::WarningSurface)
+            }
+            Task::Completed => {
+                SessionStatusPill::new("Done", ColorRole::Success, ColorRole::SuccessSurface)
+            }
+            Task::Failed => {
+                SessionStatusPill::new("Failed", ColorRole::Danger, ColorRole::DangerSurface)
+            }
+            Task::Cancelled => {
+                SessionStatusPill::new("Cancelled", ColorRole::MutedForeground, ColorRole::Control)
+            }
         };
     }
     match state {
         AgentSessionState::Idle | AgentSessionState::Archived => {
-            SessionStatusPill::new("Ready", 0xb7c0d0, 0x20242c)
+            SessionStatusPill::new("Ready", ColorRole::MutedForeground, ColorRole::Control)
         }
-        AgentSessionState::Queued => SessionStatusPill::new("Queued", 0xb7c0d0, 0x20242c),
-        AgentSessionState::Planning => SessionStatusPill::new("Planning", 0x93c5fd, 0x263b58),
-        AgentSessionState::Executing => SessionStatusPill::new("Working", 0x93c5fd, 0x263b58),
-        AgentSessionState::Evaluating => SessionStatusPill::new("Reviewing", 0x93c5fd, 0x263b58),
+        AgentSessionState::Queued => {
+            SessionStatusPill::new("Queued", ColorRole::MutedForeground, ColorRole::Control)
+        }
+        AgentSessionState::Planning => {
+            SessionStatusPill::new("Planning", ColorRole::Accent, ColorRole::Active)
+        }
+        AgentSessionState::Executing => {
+            SessionStatusPill::new("Working", ColorRole::Accent, ColorRole::Active)
+        }
+        AgentSessionState::Evaluating => {
+            SessionStatusPill::new("Reviewing", ColorRole::Accent, ColorRole::Active)
+        }
         AgentSessionState::AwaitingApproval => {
-            SessionStatusPill::new("Approval", 0xfcd34d, 0x493b1a)
+            SessionStatusPill::new("Approval", ColorRole::Warning, ColorRole::WarningSurface)
         }
-        AgentSessionState::NeedsInput => SessionStatusPill::new("Input", 0xfcd34d, 0x493b1a),
-        AgentSessionState::Paused => SessionStatusPill::new("Paused", 0xb7c0d0, 0x20242c),
-        AgentSessionState::Completed => SessionStatusPill::new("Done", 0x86efac, 0x24543d),
-        AgentSessionState::Failed => SessionStatusPill::new("Failed", 0xfca5a5, 0x542936),
-        AgentSessionState::Cancelled => SessionStatusPill::new("Cancelled", 0xb7c0d0, 0x20242c),
+        AgentSessionState::NeedsInput => {
+            SessionStatusPill::new("Input", ColorRole::Warning, ColorRole::WarningSurface)
+        }
+        AgentSessionState::Paused => {
+            SessionStatusPill::new("Paused", ColorRole::MutedForeground, ColorRole::Control)
+        }
+        AgentSessionState::Completed => {
+            SessionStatusPill::new("Done", ColorRole::Success, ColorRole::SuccessSurface)
+        }
+        AgentSessionState::Failed => {
+            SessionStatusPill::new("Failed", ColorRole::Danger, ColorRole::DangerSurface)
+        }
+        AgentSessionState::Cancelled => {
+            SessionStatusPill::new("Cancelled", ColorRole::MutedForeground, ColorRole::Control)
+        }
     }
 }
 
 /// A typing-dots task activity light for a project sidebar row: three dots that
 /// bounce in sequence. It is only rendered while work is in flight.
 fn task_activity_indicator(index: usize, status: SessionStatusPill) -> gpui_kit::AnyElement {
-    let color = rgb(status.foreground);
+    let color = theme::color(status.foreground);
     let dot = |dot_index: usize, offset: f32| {
         div()
             .relative()
@@ -1772,16 +1802,16 @@ fn settings_section_heading(label: &str) -> impl IntoElement {
         .aria_level(2)
         .aria_label(label.to_owned())
         .text_xs()
-        .text_color(rgb(0x93c5fd))
+        .text_color(theme::accent())
         .child(label.to_owned())
 }
 
 /// A small rounded status chip used by provider and connection rows.
 fn settings_status_pill(label: impl Into<String>, positive: bool) -> impl IntoElement {
     let (foreground, background) = if positive {
-        (0x9ad7bd, 0x10291f)
+        (theme::success(), theme::success_surface())
     } else {
-        (0xfef3c7, 0x2a2313)
+        (theme::warning(), theme::warning_surface())
     };
     let label = label.into();
     div()
@@ -1791,9 +1821,9 @@ fn settings_status_pill(label: impl Into<String>, positive: bool) -> impl IntoEl
         .rounded_full()
         .px_2()
         .py_1()
-        .bg(rgb(background))
-        .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(rgb(foreground)))
-        .child(div().text_xs().text_color(rgb(foreground)).child(label))
+        .bg(background)
+        .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(foreground))
+        .child(div().text_xs().text_color(foreground).child(label))
 }
 
 /// The rounded surface that groups related settings rows.
@@ -1801,9 +1831,9 @@ fn settings_card() -> gpui_kit::Div {
     div()
         .w_full()
         .rounded_lg()
-        .bg(rgb(0x171c25))
+        .bg(theme::surface())
         .border_1()
-        .border_color(rgb(0x293244))
+        .border_color(theme::active())
         .overflow_hidden()
 }
 
@@ -1885,7 +1915,7 @@ fn settings_choice_container(children: Vec<gpui_kit::AnyElement>) -> impl IntoEl
         .gap_1()
         .p_1()
         .rounded_md()
-        .bg(rgb(0x20242c))
+        .bg(theme::control())
         .children(children)
 }
 
@@ -1905,15 +1935,15 @@ fn settings_choice_chip(
         .rounded_sm()
         .cursor_pointer()
         .bg(if selected {
-            rgb(0x263b58)
+            theme::active()
         } else {
-            rgb(0x20242c)
+            theme::control()
         })
         .text_xs()
         .text_color(if selected {
-            rgb(0xe5e7eb)
+            theme::foreground()
         } else {
-            rgb(0xb7c0d0)
+            theme::muted()
         })
         .child(label.to_owned())
         .on_click(on_click)
@@ -2462,11 +2492,11 @@ impl Render for LoomTooltip {
             .px_2()
             .py_1()
             .rounded_sm()
-            .bg(rgb(0x20242c))
+            .bg(theme::control())
             .border_1()
-            .border_color(rgb(0x3b4555))
+            .border_color(theme::border_strong())
             .text_sm()
-            .text_color(rgb(0xe5e7eb))
+            .text_color(theme::foreground())
             .child(
                 div()
                     .flex()

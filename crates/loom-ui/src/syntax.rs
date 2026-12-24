@@ -13,7 +13,7 @@ use std::ops::Range;
 
 use gpui_kit::{HighlightStyle, Rgba};
 
-use crate::theme::rgb as theme_rgb;
+use crate::theme;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Language {
@@ -434,15 +434,15 @@ fn identifier_end(code: &str, index: usize) -> usize {
 /// Maps a token kind to its theme color.
 pub(crate) fn token_color(kind: TokenKind) -> Rgba {
     match kind {
-        TokenKind::Keyword => theme_rgb(0xc4b5fd),
-        TokenKind::Literal => theme_rgb(0xfbbf24),
-        TokenKind::String => theme_rgb(0x86efac),
-        TokenKind::Comment => theme_rgb(0x64748b),
-        TokenKind::Number => theme_rgb(0xfbbf24),
-        TokenKind::Function => theme_rgb(0x93c5fd),
-        TokenKind::Type => theme_rgb(0xbfdbfe),
-        TokenKind::Property => theme_rgb(0x60a5fa),
-        TokenKind::Plain => theme_rgb(0xdbeafe),
+        TokenKind::Keyword => theme::info(),
+        TokenKind::Literal => theme::warning(),
+        TokenKind::String => theme::success(),
+        TokenKind::Comment => theme::muted(),
+        TokenKind::Number => theme::warning(),
+        TokenKind::Function => theme::accent(),
+        TokenKind::Type => theme::accent(),
+        TokenKind::Property => theme::accent(),
+        TokenKind::Plain => theme::foreground(),
     }
 }
 
@@ -499,11 +499,11 @@ pub(crate) fn classify_diff_line(line: &str) -> DiffLineKind {
 /// The surface and foreground colors for one diff line.
 pub(crate) fn diff_line_style(kind: DiffLineKind) -> (Option<Rgba>, Rgba) {
     match kind {
-        DiffLineKind::Added => (Some(theme_rgb(0x24543d)), theme_rgb(0xbbf7d0)),
-        DiffLineKind::Removed => (Some(theme_rgb(0x542936)), theme_rgb(0xfecaca)),
-        DiffLineKind::Context => (None, theme_rgb(0xcbd5e1)),
-        DiffLineKind::Hunk => (Some(theme_rgb(0x293244)), theme_rgb(0x93c5fd)),
-        DiffLineKind::Meta => (None, theme_rgb(0x64748b)),
+        DiffLineKind::Added => (Some(theme::success_surface()), theme::success()),
+        DiffLineKind::Removed => (Some(theme::danger_surface()), theme::danger()),
+        DiffLineKind::Context => (None, theme::foreground()),
+        DiffLineKind::Hunk => (Some(theme::active()), theme::accent()),
+        DiffLineKind::Meta => (None, theme::muted()),
     }
 }
 

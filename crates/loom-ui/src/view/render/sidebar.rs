@@ -237,11 +237,11 @@ fn render_worker_section_row(
     let name = header
         .map(|header| header.name.clone())
         .unwrap_or_else(|| node_id.to_owned());
-    let dot_color = header.map_or(rgb(0x64748b), |header| header.dot_color);
+    let dot_color = header.map_or(theme::muted(), |header| header.dot_color);
     let subtitle = header
         .map(|header| header.subtitle.clone())
         .unwrap_or_default();
-    let subtitle_color = header.map_or(rgb(0x64748b), |header| header.subtitle_color);
+    let subtitle_color = header.map_or(theme::muted(), |header| header.subtitle_color);
     div()
         .id(format!("{WORKER_SECTION_ID_PREFIX}{node_id}"))
         .test_support()
@@ -260,7 +260,7 @@ fn render_worker_section_row(
                 .w_full()
                 .pt_2()
                 .border_t_1()
-                .border_color(rgb(0x30343f))
+                .border_color(theme::border())
                 .flex()
                 .items_center()
                 .gap_2()
@@ -279,7 +279,7 @@ fn render_worker_section_row(
                         .truncate()
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(0x8f98a6))
+                        .text_color(theme::muted())
                         .child(name.to_uppercase()),
                 )
                 .child(
@@ -311,13 +311,13 @@ fn render_empty_project_list() -> impl IntoElement {
         .child(
             div()
                 .text_sm()
-                .text_color(rgb(0x8f98a6))
+                .text_color(theme::muted())
                 .child("No projects yet"),
         )
         .child(
             div()
                 .text_xs()
-                .text_color(rgb(0x64748b))
+                .text_color(theme::muted())
                 .child("Create a project to start the list"),
         )
 }
@@ -344,7 +344,7 @@ fn render_project_row(
             line.pl(px(12.)).child(
                 div()
                     .flex_shrink_0()
-                    .text_color(rgb(0x64748b))
+                    .text_color(theme::muted())
                     .child(Icon::new(AssetIconName::GitBranch).size_3()),
             )
         })
@@ -360,7 +360,7 @@ fn render_project_row(
                 .truncate()
                 .text_size(layout.project_row_font_size())
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(0xe5e7eb))
+                .text_color(theme::foreground())
                 .child(row.name.clone()),
         );
     // The activity dots cover the project and every agent it delegated to; the
@@ -392,9 +392,9 @@ fn render_project_row(
                 .px(px(7.))
                 .py(px(1.))
                 .rounded_full()
-                .bg(rgb(pill.background))
+                .bg(theme::color(pill.background))
                 .text_size(layout.nav_row_font_size())
-                .text_color(rgb(pill.foreground))
+                .text_color(theme::color(pill.foreground))
                 .child(pill.label),
         );
     }
@@ -418,7 +418,7 @@ fn render_project_row(
                 .min_w(px(0.))
                 .truncate()
                 .text_xs()
-                .text_color(rgb(0x8f98a6))
+                .text_color(theme::muted())
                 .child(row.detail.clone()),
         );
     // The row's right-hand controls share line two and shrink together, so a
@@ -442,7 +442,7 @@ fn render_project_row(
                 .flex_shrink_0()
                 .truncate()
                 .text_xs()
-                .text_color(rgb(0x8f98a6))
+                .text_color(theme::muted())
                 .child(summary),
         );
     }
@@ -604,8 +604,8 @@ fn project_agent_status_panel(
         .w(px(220.))
         .rounded_md()
         .border_1()
-        .border_color(rgb(0x242833))
-        .bg(rgb(0x171c25))
+        .border_color(theme::border())
+        .bg(theme::surface())
         // A click anywhere else closes the panel. The child-control menu is a
         // popup of its own, drawn beyond these bounds, so its items are excepted.
         .on_mouse_down_out(move |_, window, cx| {
@@ -646,7 +646,7 @@ fn project_agent_status_panel(
                         .py_0p5()
                         .rounded_sm()
                         .cursor_pointer()
-                        .hover(|row| row.bg(rgb(0x1b1d24)))
+                        .hover(|row| row.bg(theme::control()))
                         .on_click(move |_, window, cx| {
                             // The open button is the agent's transcript action;
                             // the panel has done its job once the agent is on
@@ -664,7 +664,7 @@ fn project_agent_status_panel(
                                 .h(px(8.))
                                 .flex_shrink_0()
                                 .rounded_full()
-                                .bg(rgb(pill.foreground)),
+                                .bg(theme::color(pill.foreground)),
                         )
                         .child(
                             div()
@@ -672,7 +672,7 @@ fn project_agent_status_panel(
                                 .min_w(px(0.))
                                 .truncate()
                                 .text_xs()
-                                .text_color(rgb(0xe5e7eb))
+                                .text_color(theme::foreground())
                                 .child(agent.name.clone()),
                         )
                         .child(
@@ -684,7 +684,7 @@ fn project_agent_status_panel(
                                 .aria_label(pill.label)
                                 .flex_shrink_0()
                                 .text_xs()
-                                .text_color(rgb(0x8f98a6))
+                                .text_color(theme::muted())
                                 .child(pill.label),
                         ),
                 )
@@ -1005,21 +1005,25 @@ impl LoomView {
         let online = node.is_some_and(|node| {
             matches!(node.connection_state, WorkerConnectionState::Connected) && node.status.online
         });
-        let dot_color = if online { rgb(0x34d399) } else { rgb(0x64748b) };
+        let dot_color = if online {
+            theme::success()
+        } else {
+            theme::muted()
+        };
         let load_error = self.node_session_load_errors.get(node_id);
         let (subtitle, subtitle_color) = if let Some(error) = load_error {
-            (error.clone(), rgb(0xfca5a5))
+            (error.clone(), theme::danger())
         } else if let Some(node) = node {
             if online {
                 (
                     format_worker_node_resources_compact(&node.status.resources),
-                    rgb(0x64748b),
+                    theme::muted(),
                 )
             } else {
-                ("offline".to_owned(), rgb(0x64748b))
+                ("offline".to_owned(), theme::muted())
             }
         } else {
-            ("No worker is connected".to_owned(), rgb(0x64748b))
+            ("No worker is connected".to_owned(), theme::muted())
         };
         WorkerSectionHeader {
             name,
@@ -1059,12 +1063,12 @@ impl LoomView {
                     .px_2()
                     .rounded_full()
                     .border_1()
-                    .border_color(rgb(0x30343f))
-                    .bg(rgb(0x1a1d23))
+                    .border_color(theme::border())
+                    .bg(theme::raised())
                     .cursor_pointer()
-                    .hover(|chip| chip.bg(rgb(0x20242c)))
+                    .hover(|chip| chip.bg(theme::control()))
                     .text_xs()
-                    .text_color(rgb(0xe5e7eb))
+                    .text_color(theme::foreground())
                     .child(
                         div()
                             .w(px(7.))
@@ -1106,7 +1110,7 @@ impl LoomView {
             .when(layout.phone, |element| {
                 element.window_rounded_bottom_right()
             })
-            .bg(rgb(0x17191f))
+            .bg(theme::surface())
             .child(
                 div()
                     .flex()
@@ -1149,7 +1153,7 @@ impl LoomView {
                                     .min_w(px(0.))
                                     .truncate()
                                     .text_xs()
-                                    .text_color(rgb(0x8f98a6))
+                                    .text_color(theme::muted())
                                     .child("Projects"),
                             )
                             .child(self.render_new_session_button(view, layout, cx)),

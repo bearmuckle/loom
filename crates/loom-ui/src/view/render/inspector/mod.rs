@@ -44,7 +44,7 @@ impl LoomView {
             .flex_col()
             .gap_2()
             .border_b_1()
-            .border_color(rgb(0x293244))
+            .border_color(theme::active())
             .child(
                 div()
                     .w_full()
@@ -73,7 +73,7 @@ impl LoomView {
                                 div()
                                     .truncate()
                                     .text_sm()
-                                    .text_color(rgb(0xe5e7eb))
+                                    .text_color(theme::foreground())
                                     .child(title),
                             )
                             .child({
@@ -84,7 +84,7 @@ impl LoomView {
                                     .aria_label(summary.clone())
                                     .truncate()
                                     .text_xs()
-                                    .text_color(rgb(0x8f98a6))
+                                    .text_color(theme::muted())
                                     .child(summary)
                             }),
                     )
@@ -121,7 +121,7 @@ impl LoomView {
             .flex()
             .flex_col()
             .window_rounded_bottom_right()
-            .bg(rgb(0x17191f))
+            .bg(theme::surface())
             .child(header)
             .child(
                 div()
@@ -180,9 +180,9 @@ impl LoomView {
                                 div()
                                     .px_1()
                                     .rounded_full()
-                                    .bg(rgb(0x293244))
+                                    .bg(theme::active())
                                     .text_xs()
-                                    .text_color(rgb(0x93c5fd))
+                                    .text_color(theme::accent())
                                     .child(count),
                             );
                         }
@@ -194,7 +194,7 @@ impl LoomView {
                                     .flex_shrink_0()
                                     .w(px(6.))
                                     .h(px(6.))
-                                    .child(Badge::new().dot().color(rgb(0xfcd34d))),
+                                    .child(Badge::new().dot().color(theme::warning())),
                             );
                         }
                         if unread {
@@ -290,11 +290,11 @@ pub(crate) fn git_status_glyph(kind: GitFileStatusKind) -> &'static str {
 /// The foreground color for a Git file status marker.
 pub(crate) fn git_status_color(kind: GitFileStatusKind) -> Rgba {
     match kind {
-        GitFileStatusKind::Added | GitFileStatusKind::Untracked => rgb(0x86efac),
-        GitFileStatusKind::Modified => rgb(0xfcd34d),
-        GitFileStatusKind::Deleted | GitFileStatusKind::Conflicted => rgb(0xfca5a5),
-        GitFileStatusKind::Renamed | GitFileStatusKind::Copied => rgb(0x93c5fd),
-        GitFileStatusKind::Ignored | GitFileStatusKind::Unknown => rgb(0x64748b),
+        GitFileStatusKind::Added | GitFileStatusKind::Untracked => theme::success(),
+        GitFileStatusKind::Modified => theme::warning(),
+        GitFileStatusKind::Deleted | GitFileStatusKind::Conflicted => theme::danger(),
+        GitFileStatusKind::Renamed | GitFileStatusKind::Copied => theme::accent(),
+        GitFileStatusKind::Ignored | GitFileStatusKind::Unknown => theme::muted(),
     }
 }
 
@@ -302,7 +302,7 @@ pub(crate) fn git_status_color(kind: GitFileStatusKind) -> Rgba {
 pub(crate) fn section_heading(label: &str) -> impl IntoElement {
     div()
         .text_size(card_title_font())
-        .text_color(rgb(0x93c5fd))
+        .text_color(theme::accent())
         .child(label.to_owned())
 }
 
@@ -311,7 +311,7 @@ pub(crate) fn empty_note(text: &str) -> impl IntoElement {
     div()
         .p_3()
         .text_size(card_value_font())
-        .text_color(rgb(0x8f98a6))
+        .text_color(theme::muted())
         .child(text.to_owned())
 }
 
@@ -330,9 +330,9 @@ pub(crate) fn card_with_action(
     div()
         .w_full()
         .rounded_md()
-        .bg(rgb(0x1b1d24))
+        .bg(theme::control())
         .border_1()
-        .border_color(rgb(0x293244))
+        .border_color(theme::active())
         .p_3()
         .flex()
         .flex_col()
@@ -363,14 +363,14 @@ pub(crate) fn metric(label: &str, value: impl IntoElement) -> impl IntoElement {
             div()
                 .truncate()
                 .text_size(card_label_font())
-                .text_color(rgb(0x8f98a6))
+                .text_color(theme::muted())
                 .child(label.to_owned()),
         )
         .child(
             div()
                 .truncate()
                 .text_size(card_value_font())
-                .text_color(rgb(0xe5e7eb))
+                .text_color(theme::foreground())
                 .child(value),
         )
 }
@@ -385,7 +385,7 @@ pub(crate) fn metric_caption(text: impl Into<String>) -> impl IntoElement {
     div()
         .w_full()
         .text_size(card_label_font())
-        .text_color(rgb(0x8f98a6))
+        .text_color(theme::muted())
         .child(text.into())
 }
 
@@ -394,7 +394,7 @@ pub(crate) fn mono_note(text: impl Into<String>) -> impl IntoElement {
     div()
         .font_family(mono_font())
         .text_size(card_label_font())
-        .text_color(rgb(0x8f98a6))
+        .text_color(theme::muted())
         .child(text.into())
 }
 
@@ -410,7 +410,7 @@ pub(crate) fn info_row(label: &str, value: impl IntoElement) -> impl IntoElement
                 .w(px(96.))
                 .flex_shrink_0()
                 .text_size(card_label_font())
-                .text_color(rgb(0x8f98a6))
+                .text_color(theme::muted())
                 .child(label.to_owned()),
         )
         .child(
@@ -418,7 +418,7 @@ pub(crate) fn info_row(label: &str, value: impl IntoElement) -> impl IntoElement
                 .flex_1()
                 .min_w(px(0.))
                 .text_size(card_value_font())
-                .text_color(rgb(0xe5e7eb))
+                .text_color(theme::foreground())
                 .child(value),
         )
 }

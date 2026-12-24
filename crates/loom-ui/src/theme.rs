@@ -5,10 +5,6 @@ use std::{cell::RefCell, rc::Rc};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, window_corner_radii};
 use gpui_kit::{App, Corners, Pixels, Rgba, SharedString, Styled, Window, WindowAppearance};
 
-pub(crate) const ERROR_CARD_SURFACE: u32 = 0x171c25;
-pub(crate) const ERROR_CARD_FOREGROUND: u32 = 0xe5e7eb;
-pub(crate) const ERROR_CARD_ACCENT: u32 = 0xfca5a5;
-
 /// The window rem base. GPUI's text, spacing, and sizing utilities are all
 /// rem-based, so this single value sets the UI's density. It stays close to
 /// Zed's compact feel while leaving room for the user's font-scale setting.
@@ -119,41 +115,6 @@ impl ColorRole {
     }
 }
 
-/// Maps a legacy dark-palette literal to the semantic role it represents.
-///
-/// A table rather than an inline match so a test can assert that every literal
-/// used by the view resolves to a role instead of falling through to a dark
-/// color that would break the light theme.
-const fn legacy_color_role(value: u32) -> Option<ColorRole> {
-    match value {
-        0x111318 | 0x10141b | 0x0f1115 => Some(ColorRole::Background),
-        0x1a1d23 => Some(ColorRole::Raised),
-        0x14161a | 0x17191f | 0x171c25 | 0x181c26 => Some(ColorRole::Surface),
-        0x191c22 | 0x1b1d24 | 0x20242c => Some(ColorRole::Control),
-        0x202b3b | 0x25334a | 0x263b58 | 0x293244 => Some(ColorRole::Active),
-        0x293b56 => Some(ColorRole::ControlHover),
-        0x242833 | 0x30343f | 0x232c39 => Some(ColorRole::Border),
-        0x3b4555 | 0x3b5d85 => Some(ColorRole::BorderStrong),
-        0xe5e7eb | 0xf3f4f6 | 0xcbd5e1 | 0xdbeafe => Some(ColorRole::Foreground),
-        0xffffff => Some(ColorRole::AccentForeground),
-        0x5c6572 | 0x64748b | 0x7f8b9c | 0x8f98a6 | 0x94a3b8 | 0xb7c0d0 => {
-            Some(ColorRole::MutedForeground)
-        }
-        0x93c5fd | 0xbfdbfe | 0x60a5fa | 0x2563eb => Some(ColorRole::Accent),
-        0x1d4ed8 => Some(ColorRole::AccentHover),
-        0x34d399 | 0x86efac | 0x9ad7bd | 0xd1fae5 | 0xbbf7d0 | 0x4ade80 => Some(ColorRole::Success),
-        0x1f6b4d => Some(ColorRole::Success),
-        0x064e3b | 0x24543d | 0x10291f => Some(ColorRole::SuccessSurface),
-        0xef4444 | 0xfca5a5 | 0xfda4af | 0xfecaca | 0xfecdd3 => Some(ColorRole::Danger),
-        0x3a1f24 | 0x542936 | 0x7f1d1d => Some(ColorRole::DangerSurface),
-        0xfbbf24 | 0xfcd34d | 0xfef3c7 => Some(ColorRole::Warning),
-        0x493b1a => Some(ColorRole::WarningSurface),
-        0xc4b5fd | 0xcba6f7 | 0xe9d5ff => Some(ColorRole::Info),
-        0x241f3b | 0x3b2f66 => Some(ColorRole::InfoSurface),
-        _ => None,
-    }
-}
-
 impl ThemePalette {
     fn from_theme(theme: &Theme) -> Self {
         let colors = &theme.colors;
@@ -217,13 +178,6 @@ impl ThemePalette {
             ColorRole::WarningSurface => self.warning_surface,
             ColorRole::Info => self.info,
             ColorRole::InfoSurface => self.info_surface,
-        }
-    }
-
-    fn color(self, value: u32) -> Rgba {
-        match legacy_color_role(value) {
-            Some(role) => self.role(role),
-            None => gpui_kit::rgb(value),
         }
     }
 }
@@ -585,12 +539,28 @@ pub(crate) fn color(role: ColorRole) -> Rgba {
     })
 }
 
+pub(crate) fn background() -> Rgba {
+    color(ColorRole::Background)
+}
+
+pub(crate) fn raised() -> Rgba {
+    color(ColorRole::Raised)
+}
+
 pub(crate) fn surface() -> Rgba {
     color(ColorRole::Surface)
 }
 
 pub(crate) fn control() -> Rgba {
     color(ColorRole::Control)
+}
+
+pub(crate) fn control_hover() -> Rgba {
+    color(ColorRole::ControlHover)
+}
+
+pub(crate) fn active() -> Rgba {
+    color(ColorRole::Active)
 }
 
 pub(crate) fn border() -> Rgba {
@@ -605,6 +575,10 @@ pub(crate) fn foreground() -> Rgba {
     color(ColorRole::Foreground)
 }
 
+pub(crate) fn accent_foreground() -> Rgba {
+    color(ColorRole::AccentForeground)
+}
+
 pub(crate) fn muted() -> Rgba {
     color(ColorRole::MutedForeground)
 }
@@ -613,8 +587,16 @@ pub(crate) fn accent() -> Rgba {
     color(ColorRole::Accent)
 }
 
+pub(crate) fn accent_hover() -> Rgba {
+    color(ColorRole::AccentHover)
+}
+
 pub(crate) fn success() -> Rgba {
     color(ColorRole::Success)
+}
+
+pub(crate) fn success_surface() -> Rgba {
+    color(ColorRole::SuccessSurface)
 }
 
 pub(crate) fn danger() -> Rgba {
@@ -633,18 +615,12 @@ pub(crate) fn warning_surface() -> Rgba {
     color(ColorRole::WarningSurface)
 }
 
-/// Resolves a legacy color role through the active component theme.
-///
-/// New views should prefer the semantic helpers above (`theme::foreground()`,
-/// `theme::muted()`, `theme::danger_surface()`, etc.). The legacy numeric
-/// aliases are retained for existing call sites and verified by test so none
-/// can fall through unmapped in light mode.
-pub(crate) fn rgb(value: u32) -> Rgba {
-    ACTIVE_THEME.with(|active| {
-        active
-            .borrow()
-            .map_or_else(|| gpui_kit::rgb(value), |palette| palette.color(value))
-    })
+pub(crate) fn info() -> Rgba {
+    color(ColorRole::Info)
+}
+
+pub(crate) fn info_surface() -> Rgba {
+    color(ColorRole::InfoSurface)
 }
 
 pub(crate) fn apply_theme(appearance: WindowAppearance, cx: &mut App) {
@@ -663,17 +639,17 @@ pub(crate) fn apply_theme(appearance: WindowAppearance, cx: &mut App) {
 
 pub(crate) fn change_color(kind: loom_protocol::WorkspaceChangeKind) -> Rgba {
     match kind {
-        loom_protocol::WorkspaceChangeKind::Created => rgb(0x9ad7bd),
-        loom_protocol::WorkspaceChangeKind::Deleted => rgb(0xfca5a5),
-        loom_protocol::WorkspaceChangeKind::Modified => rgb(0xfef3c7),
+        loom_protocol::WorkspaceChangeKind::Created => success(),
+        loom_protocol::WorkspaceChangeKind::Deleted => danger(),
+        loom_protocol::WorkspaceChangeKind::Modified => warning(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        WINDOW_CORNERS, WindowCorners as _, change_color, ink_theme, legacy_color_role,
-        paper_theme, sync_conversation_corners,
+        ColorRole, WINDOW_CORNERS, WindowCorners as _, change_color, color, ink_theme, paper_theme,
+        sync_conversation_corners,
     };
     use gpui_kit::{Corners, Styled as _, div, px};
 
@@ -711,7 +687,7 @@ mod tests {
     }
 
     #[test]
-    fn every_legacy_color_literal_used_by_the_view_is_mapped() {
+    fn no_view_file_uses_legacy_rgb_literals() {
         fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
@@ -744,17 +720,9 @@ mod tests {
                 let before = &source[..abs];
                 let explicit_kit = before.ends_with("gpui_kit::");
                 let after = &rest[index + "rgb(0x".len()..];
-                let digits = after
-                    .chars()
-                    .take_while(|character| character.is_ascii_hexdigit())
-                    .take(6)
-                    .collect::<String>();
-                if !explicit_kit
-                    && let Ok(value) = u32::from_str_radix(&digits, 16)
-                    && legacy_color_role(value).is_none()
-                {
+                if !explicit_kit {
                     let line = before.bytes().filter(|&b| b == b'\n').count() + 1;
-                    failures.push(format!("{}:{line}: 0x{value:06x}", path.display()));
+                    failures.push(format!("{}:{line}", path.display()));
                 }
                 offset = abs + "rgb(0x".len();
                 rest = after;
@@ -762,7 +730,7 @@ mod tests {
         }
         assert!(
             failures.is_empty(),
-            "ui source uses colors that are not mapped to a theme role:\n{}",
+            "ui source should use semantic theme helpers instead of raw rgb(0x...) literals:\n{}",
             failures.join("\n")
         );
     }
@@ -786,15 +754,15 @@ mod tests {
     fn workspace_change_colors_keep_their_semantic_defaults() {
         assert_eq!(
             change_color(loom_protocol::WorkspaceChangeKind::Created),
-            gpui_kit::rgb(0x9ad7bd)
+            color(ColorRole::Success)
         );
         assert_eq!(
             change_color(loom_protocol::WorkspaceChangeKind::Deleted),
-            gpui_kit::rgb(0xfca5a5)
+            color(ColorRole::Danger)
         );
         assert_eq!(
             change_color(loom_protocol::WorkspaceChangeKind::Modified),
-            gpui_kit::rgb(0xfef3c7)
+            color(ColorRole::Warning)
         );
     }
 }
