@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 
 use super::*;
+use crate::theme;
 
 /// What the sidebar says about a newer release.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -98,7 +99,7 @@ impl LoomView {
                 .into_any_element(),
             UpdateNotice::Available { tag } => div()
                 .text_xs()
-                .text_color(rgb(0x8f98a6))
+                .text_color(theme::muted())
                 .child(format!(
                     "Loom {tag} is available. Update it with your package manager."
                 ))

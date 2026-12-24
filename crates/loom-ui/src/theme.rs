@@ -65,7 +65,7 @@ struct ThemePalette {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ColorRole {
+pub(crate) enum ColorRole {
     Background,
     Raised,
     Surface,
@@ -87,6 +87,36 @@ enum ColorRole {
     WarningSurface,
     Info,
     InfoSurface,
+}
+
+impl ColorRole {
+    /// Representative fallback color when rendered in headless unit tests
+    /// before a component theme has been synchronized.
+    const fn default_hex(self) -> u32 {
+        match self {
+            Self::Background => 0x111318,
+            Self::Raised => 0x1a1d23,
+            Self::Surface => 0x171c25,
+            Self::Control => 0x1b1d24,
+            Self::ControlHover => 0x293b56,
+            Self::Active => 0x202b3b,
+            Self::Border => 0x242833,
+            Self::BorderStrong => 0x3b4555,
+            Self::Foreground => 0xf3f4f6,
+            Self::AccentForeground => 0xffffff,
+            Self::MutedForeground => 0x8f98a6,
+            Self::Accent => 0x93c5fd,
+            Self::AccentHover => 0x1d4ed8,
+            Self::Success => 0x4ade80,
+            Self::SuccessSurface => 0x10291f,
+            Self::Danger => 0xfca5a5,
+            Self::DangerSurface => 0x3a1f24,
+            Self::Warning => 0xfcd34d,
+            Self::WarningSurface => 0x493b1a,
+            Self::Info => 0xc4b5fd,
+            Self::InfoSurface => 0x241f3b,
+        }
+    }
 }
 
 /// Maps a legacy dark-palette literal to the semantic role it represents.
@@ -545,11 +575,70 @@ pub(crate) fn mono_size() -> f32 {
     MONO_SIZE.with(std::cell::Cell::get)
 }
 
+/// Resolves a semantic [`ColorRole`] through the active component theme.
+pub(crate) fn color(role: ColorRole) -> Rgba {
+    ACTIVE_THEME.with(|active| {
+        active.borrow().map_or_else(
+            || gpui_kit::rgb(role.default_hex()),
+            |palette| palette.role(role),
+        )
+    })
+}
+
+pub(crate) fn surface() -> Rgba {
+    color(ColorRole::Surface)
+}
+
+pub(crate) fn control() -> Rgba {
+    color(ColorRole::Control)
+}
+
+pub(crate) fn border() -> Rgba {
+    color(ColorRole::Border)
+}
+
+pub(crate) fn border_strong() -> Rgba {
+    color(ColorRole::BorderStrong)
+}
+
+pub(crate) fn foreground() -> Rgba {
+    color(ColorRole::Foreground)
+}
+
+pub(crate) fn muted() -> Rgba {
+    color(ColorRole::MutedForeground)
+}
+
+pub(crate) fn accent() -> Rgba {
+    color(ColorRole::Accent)
+}
+
+pub(crate) fn success() -> Rgba {
+    color(ColorRole::Success)
+}
+
+pub(crate) fn danger() -> Rgba {
+    color(ColorRole::Danger)
+}
+
+pub(crate) fn danger_surface() -> Rgba {
+    color(ColorRole::DangerSurface)
+}
+
+pub(crate) fn warning() -> Rgba {
+    color(ColorRole::Warning)
+}
+
+pub(crate) fn warning_surface() -> Rgba {
+    color(ColorRole::WarningSurface)
+}
+
 /// Resolves a legacy color role through the active component theme.
 ///
-/// The numeric values are retained at call sites to keep the dense view code
-/// readable; they are aliases for semantic component-theme roles, not a second
-/// light/dark palette.
+/// New views should prefer the semantic helpers above (`theme::foreground()`,
+/// `theme::muted()`, `theme::danger_surface()`, etc.). The legacy numeric
+/// aliases are retained for existing call sites and verified by test so none
+/// can fall through unmapped in light mode.
 pub(crate) fn rgb(value: u32) -> Rgba {
     ACTIVE_THEME.with(|active| {
         active
@@ -623,46 +712,59 @@ mod tests {
 
     #[test]
     fn every_legacy_color_literal_used_by_the_view_is_mapped() {
-        let sources = [
-            include_str!("view.rs"),
-            include_str!("syntax.rs"),
-            include_str!("view/helpers.rs"),
-            include_str!("view/timeline.rs"),
-            include_str!("view/render/composer.rs"),
-            include_str!("view/render/dialogs.rs"),
-            include_str!("view/render/pickers.rs"),
-            include_str!("view/render/inspector/mod.rs"),
-            include_str!("view/render/inspector/changes.rs"),
-            include_str!("view/render/inspector/people.rs"),
-            include_str!("view/render/inspector/run.rs"),
-            include_str!("view/render/root.rs"),
-            include_str!("view/render/sidebar.rs"),
-            include_str!("view/render/tool.rs"),
-        ];
-        for source in sources {
-            let mut unmapped = Vec::new();
-            let mut rest = source;
+        fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    if path.file_name().and_then(|name| name.to_str()) == Some("tests") {
+                        continue;
+                    }
+                    collect_rs_files(&path, out);
+                } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs")
+                    && path.file_name().and_then(|name| name.to_str()) != Some("theme.rs")
+                {
+                    out.push(path);
+                }
+            }
+        }
+
+        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        collect_rs_files(&src_dir, &mut files);
+        files.sort();
+        assert!(!files.is_empty());
+
+        let mut failures = Vec::new();
+        for path in files {
+            let source = std::fs::read_to_string(&path).unwrap();
+            let mut rest = source.as_str();
+            let mut offset = 0usize;
             while let Some(index) = rest.find("rgb(0x") {
+                let abs = offset + index;
+                let before = &source[..abs];
+                let explicit_kit = before.ends_with("gpui_kit::");
                 let after = &rest[index + "rgb(0x".len()..];
                 let digits = after
                     .chars()
                     .take_while(|character| character.is_ascii_hexdigit())
                     .take(6)
                     .collect::<String>();
-                if let Ok(value) = u32::from_str_radix(&digits, 16)
+                if !explicit_kit
+                    && let Ok(value) = u32::from_str_radix(&digits, 16)
                     && legacy_color_role(value).is_none()
                 {
-                    unmapped.push(value);
+                    let line = before.bytes().filter(|&b| b == b'\n').count() + 1;
+                    failures.push(format!("{}:{line}: 0x{value:06x}", path.display()));
                 }
+                offset = abs + "rgb(0x".len();
                 rest = after;
             }
-            unmapped.sort_unstable();
-            unmapped.dedup();
-            assert!(
-                unmapped.is_empty(),
-                "ui source uses colors that are not mapped to a theme role: {unmapped:06x?}"
-            );
         }
+        assert!(
+            failures.is_empty(),
+            "ui source uses colors that are not mapped to a theme role:\n{}",
+            failures.join("\n")
+        );
     }
 
     #[test]

@@ -98,13 +98,13 @@ impl LoomView {
             };
             (label, run_state_color(state))
         } else if self.sending_message {
-            ("Sending", rgb(0x93c5fd))
+            ("Sending", crate::theme::accent())
         } else if has_pending_input {
-            ("Waiting for your answer", rgb(0xfbbf24))
+            ("Waiting for your answer", crate::theme::warning())
         } else if session_state == AgentSessionState::Queued {
-            ("Queued", rgb(0x94a3b8))
+            ("Queued", crate::theme::muted())
         } else {
-            ("Ready", rgb(0x64748b))
+            ("Ready", crate::theme::muted())
         };
         let has_controllable_run = self.session_state != AgentSessionState::Archived
             && self.active_run_id.is_some()

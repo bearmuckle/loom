@@ -2,6 +2,7 @@
 
 use super::dialogs::{dialog_card, dialog_surface};
 use super::*;
+use crate::theme;
 use crate::view::migration::{MigrationPhase, MigrationPreflightState, describe_migration_warning};
 use gpui_kit::component::checkbox::Checkbox;
 
@@ -27,13 +28,13 @@ impl LoomView {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0xf3f4f6))
+                    .text_color(theme::foreground())
                     .child("Move project to another worker"),
             )
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0x8f98a6))
+                    .text_color(theme::muted())
                     .child(format!("{} · now on {source_name}", dialog.name)),
             );
 
@@ -58,7 +59,7 @@ impl LoomView {
                         .role(Role::Status)
                         .aria_label(text.clone())
                         .text_sm()
-                        .text_color(rgb(0xb7c0d0))
+                        .text_color(theme::muted())
                         .child(text),
                 );
             }
@@ -77,7 +78,7 @@ impl LoomView {
                         .role(Role::Status)
                         .aria_label(text.clone())
                         .text_sm()
-                        .text_color(rgb(0xb7c0d0))
+                        .text_color(theme::muted())
                         .child(text),
                 );
             }
@@ -89,7 +90,7 @@ impl LoomView {
                             .test_support()
                             .role(Role::Status)
                             .text_sm()
-                            .text_color(rgb(0xf3f4f6))
+                            .text_color(theme::foreground())
                             .child(format!(
                                 "Moved to {} · {} session(s). The project is archived on {source_name}.",
                                 outcome.target_name, outcome.sessions
@@ -101,7 +102,7 @@ impl LoomView {
                                 .id("project-migration-not-archived")
                                 .test_support()
                                 .text_xs()
-                                .text_color(rgb(0xfcd34d))
+                                .text_color(theme::warning())
                                 .child(format!(
                                     "The copy is safe, but {source_name} could not archive its own: {reason} Archive it there yourself so it exists once."
                                 )),
@@ -112,7 +113,7 @@ impl LoomView {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(0x8f98a6))
+                                .text_color(theme::muted())
                                 .child(format!("Cloned on {}:", outcome.target_name)),
                         )
                         .children(
@@ -125,14 +126,14 @@ impl LoomView {
                                         .id(("project-migration-reattached", index))
                                         .test_support()
                                         .text_xs()
-                                        .text_color(rgb(0xe5e7eb))
+                                        .text_color(theme::foreground())
                                         .child(format!("{} · {}", source.path, source.source))
                                 }),
                         );
                 }
                 if !outcome.reattach_failures.is_empty() {
                     card = card
-                        .child(div().text_xs().text_color(rgb(0xfcd34d)).child(format!(
+                        .child(div().text_xs().text_color(theme::warning()).child(format!(
                             "Could not clone automatically (attach again on {}):",
                             outcome.target_name
                         )))
@@ -142,7 +143,7 @@ impl LoomView {
                                     .id(("project-migration-reattach-failed", index))
                                     .test_support()
                                     .text_xs()
-                                    .text_color(rgb(0xfcd34d))
+                                    .text_color(theme::warning())
                                     .child(format!(
                                         "{} · {} ({})",
                                         failure.source.path, failure.source.source, failure.reason
@@ -152,7 +153,7 @@ impl LoomView {
                 }
                 if !outcome.detached.is_empty() {
                     card = card
-                        .child(div().text_xs().text_color(rgb(0x8f98a6)).child(
+                        .child(div().text_xs().text_color(theme::muted()).child(
                             "Attach again on the new worker, these local sources did not move:",
                         ))
                         .children(outcome.detached.iter().enumerate().map(|(index, source)| {
@@ -160,7 +161,7 @@ impl LoomView {
                                 .id(("project-migration-detached", index))
                                 .test_support()
                                 .text_xs()
-                                .text_color(rgb(0xe5e7eb))
+                                .text_color(theme::foreground())
                                 .child(format!("{} · {}", source.path, source.source))
                         }));
                 }
@@ -173,10 +174,10 @@ impl LoomView {
                             .test_support()
                             .role(Role::Alert)
                             .text_sm()
-                            .text_color(rgb(0xfca5a5))
+                            .text_color(theme::danger())
                             .child(message.clone()),
                     )
-                    .child(div().text_xs().text_color(rgb(0x8f98a6)).child(format!(
+                    .child(div().text_xs().text_color(theme::muted()).child(format!(
                         "Nothing was archived; the project is still on {source_name}."
                     )));
             }
@@ -245,7 +246,7 @@ impl LoomView {
                     .id("project-migration-no-target")
                     .test_support()
                     .text_sm()
-                    .text_color(rgb(0xb7c0d0))
+                    .text_color(theme::muted())
                     .child(
                         "There is no other connected worker to move it to. Connect one under Settings, on the Workers page.",
                     ),
@@ -253,7 +254,7 @@ impl LoomView {
         }
         let selected = dialog.target_node_id.clone();
         card = card
-            .child(div().text_xs().text_color(rgb(0x8f98a6)).child("Move to"))
+            .child(div().text_xs().text_color(theme::muted()).child("Move to"))
             .child(
                 div()
                     .flex()
@@ -279,7 +280,7 @@ impl LoomView {
                     .test_support()
                     .role(Role::Status)
                     .text_xs()
-                    .text_color(rgb(0x8f98a6))
+                    .text_color(theme::muted())
                     .child("Checking what the move leaves behind…"),
             ),
             MigrationPreflightState::Failed(message) => card.child(
@@ -288,14 +289,14 @@ impl LoomView {
                     .test_support()
                     .role(Role::Alert)
                     .text_sm()
-                    .text_color(rgb(0xfca5a5))
+                    .text_color(theme::danger())
                     .child(message.clone()),
             ),
             MigrationPreflightState::Ready(preflight) => {
                 let mut card = card.child(
                     div()
                         .text_xs()
-                        .text_color(rgb(0x8f98a6))
+                        .text_color(theme::muted())
                         .child(format!(
                             "{} session(s). Conversations and project state move. Remote Git repositories are cloned fresh on the new worker; uncommitted files, unpushed commits, and mounted folders stay here. The project is archived here once the copy is verified.",
                             preflight.session_count
@@ -307,7 +308,7 @@ impl LoomView {
                             .id(("project-migration-blocker", index))
                             .test_support()
                             .text_sm()
-                            .text_color(rgb(0xfca5a5))
+                            .text_color(theme::danger())
                             .child(format!("Can't move yet: {blocker}")),
                     );
                 }
@@ -317,7 +318,7 @@ impl LoomView {
                             .id(("project-migration-warning", index))
                             .test_support()
                             .text_xs()
-                            .text_color(rgb(0xfcd34d))
+                            .text_color(theme::warning())
                             .child(describe_migration_warning(warning)),
                     );
                 }

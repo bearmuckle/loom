@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme;
 use qrcodegen::{QrCode, QrCodeEcc};
 
 /// The hosted browser client a scanned code opens.
@@ -150,21 +151,21 @@ impl LoomView {
             .max_w_full()
             .p_4()
             .rounded_lg()
-            .bg(rgb(0x1b1d24))
+            .bg(theme::control())
             .border_1()
-            .border_color(rgb(0x3b4555))
+            .border_color(theme::border_strong())
             .shadow_lg()
             .flex()
             .flex_col()
             .gap_3()
-            .text_color(rgb(0xe5e7eb))
+            .text_color(theme::foreground())
             .child(
                 div()
                     .id("phone-pairing-title")
                     .test_support()
                     .aria_label(title.clone())
                     .text_sm()
-                    .text_color(rgb(0xf3f4f6))
+                    .text_color(theme::foreground())
                     .child(title),
             );
         let mut actions = div().flex().justify_end().gap_1();
@@ -180,7 +181,9 @@ impl LoomView {
                     .h(px(side))
                     .p(px(QR_QUIET_PX))
                     .flex_shrink_0()
-                    .bg(rgb(0xffffff))
+                    // QR codes must always render literal black modules on a
+                    // white quiet zone regardless of dark/light theme.
+                    .bg(gpui_kit::rgb(0xffffff))
                     .flex()
                     .flex_col();
                 for row in runs {
@@ -193,7 +196,7 @@ impl LoomView {
                                 .left(px(*start as f32 * QR_MODULE_PX))
                                 .w(px(*length as f32 * QR_MODULE_PX))
                                 .h(px(QR_MODULE_PX))
-                                .bg(rgb(0x000000)),
+                                .bg(gpui_kit::rgb(0x000000)),
                         );
                     }
                     code = code.child(line);
@@ -203,7 +206,7 @@ impl LoomView {
                         .id("phone-pairing-note")
                         .test_support()
                         .text_xs()
-                        .text_color(rgb(0x8f98a6))
+                        .text_color(theme::muted())
                         .child(
                             "Scan with a phone or browser camera. The single-use code expires \
                                  in 10 minutes and pairs the device with your fleet.",
@@ -225,7 +228,7 @@ impl LoomView {
                         .role(Role::Alert)
                         .aria_label(reason.clone())
                         .text_sm()
-                        .text_color(rgb(0xfcd34d))
+                        .text_color(theme::warning())
                         .child(reason.clone()),
                 );
             }

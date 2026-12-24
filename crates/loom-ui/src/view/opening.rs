@@ -8,6 +8,7 @@
 use gpui_kit::component::spinner::Spinner;
 
 use super::*;
+use crate::theme;
 
 /// The steps of an open, in the order they run.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
@@ -156,20 +157,24 @@ impl LoomView {
                 let (state, color, mark) = if stage < current {
                     (
                         "done",
-                        0x8f98a6,
+                        theme::muted(),
                         div()
-                            .text_color(rgb(0x4ade80))
+                            .text_color(theme::success())
                             .child("✓")
                             .into_any_element(),
                     )
                 } else if stage == current {
-                    ("in progress", 0xf3f4f6, Spinner::new().into_any_element())
+                    (
+                        "in progress",
+                        theme::foreground(),
+                        Spinner::new().into_any_element(),
+                    )
                 } else {
                     (
                         "waiting",
-                        0x5b6473,
+                        theme::muted(),
                         div()
-                            .text_color(rgb(0x5b6473))
+                            .text_color(theme::muted())
                             .child("○")
                             .into_any_element(),
                     )
@@ -188,9 +193,9 @@ impl LoomView {
                     .items_center()
                     .gap_2()
                     .child(div().w(px(16.)).flex().justify_center().child(mark))
-                    .child(div().text_color(rgb(color)).child(stage.label()))
+                    .child(div().text_color(color).child(stage.label()))
                     .when_some(detail, |row, detail| {
-                        row.child(div().text_color(rgb(0x8f98a6)).child(detail))
+                        row.child(div().text_color(theme::muted()).child(detail))
                     })
             })
             .collect::<Vec<_>>();
@@ -210,7 +215,7 @@ impl LoomView {
                             .role(Role::Label)
                             .aria_label(note.clone())
                             .mt_1()
-                            .text_color(rgb(0x8f98a6))
+                            .text_color(theme::muted())
                             .child(note),
                     )
                 },

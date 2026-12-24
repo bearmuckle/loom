@@ -54,11 +54,11 @@ impl LoomView {
                     .px_3()
                     .py_2()
                     .rounded_lg()
-                    .bg(rgb(0x2a1c22))
+                    .bg(crate::theme::danger_surface())
                     .border_1()
-                    .border_color(rgb(0x7f1d1d))
+                    .border_color(crate::theme::danger())
                     .text_sm()
-                    .text_color(rgb(0xfca5a5))
+                    .text_color(crate::theme::danger())
                     .child(format!("Delete refused: {refusal}")),
             );
         }
@@ -71,11 +71,11 @@ impl LoomView {
                     .px_3()
                     .py_2()
                     .rounded_lg()
-                    .bg(rgb(0x2a1c22))
+                    .bg(crate::theme::danger_surface())
                     .border_1()
-                    .border_color(rgb(0x7f1d1d))
+                    .border_color(crate::theme::danger())
                     .text_sm()
-                    .text_color(rgb(0xfca5a5))
+                    .text_color(crate::theme::danger())
                     .child(format!("Restore refused: {refusal}")),
             );
         }
@@ -88,11 +88,11 @@ impl LoomView {
                     .px_3()
                     .py_2()
                     .rounded_lg()
-                    .bg(rgb(0x2a241a))
+                    .bg(crate::theme::warning_surface())
                     .border_1()
-                    .border_color(rgb(0x78350f))
+                    .border_color(crate::theme::warning())
                     .text_sm()
-                    .text_color(rgb(0xfcd34d))
+                    .text_color(crate::theme::warning())
                     .child(format!(
                         "Some archived sessions could not be listed: {error}"
                     )),
@@ -452,11 +452,11 @@ impl LoomView {
                     .px_3()
                     .py_2()
                     .rounded_lg()
-                    .bg(rgb(0x2a1c22))
+                    .bg(crate::theme::danger_surface())
                     .border_1()
-                    .border_color(rgb(0x7f1d1d))
+                    .border_color(crate::theme::danger())
                     .text_sm()
-                    .text_color(rgb(0xfca5a5))
+                    .text_color(crate::theme::danger())
                     .child(format!("Change refused: {refusal}")),
             );
         }
