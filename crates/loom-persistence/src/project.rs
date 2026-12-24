@@ -1834,12 +1834,44 @@ impl FilePersistence {
         &self,
         session_id: AgentSessionId,
     ) -> Result<DurableSessionProjectionRead> {
-        self.load_session_projection_read_between(session_id, || Ok(()))
+        self.load_session_projection_read_with_activity_limit_between(session_id, None, || Ok(()))
     }
 
+    /// Like [`Self::load_session_projection_read`], but when `activity_limit`
+    /// is `Some(limit)` loads only the newest page of activities directly in
+    /// SQLite instead of hydrating every historical tool call of the run.
+    pub fn load_session_projection_read_with_activity_limit(
+        &self,
+        session_id: AgentSessionId,
+        activity_limit: Option<usize>,
+    ) -> Result<DurableSessionProjectionRead> {
+        self.load_session_projection_read_with_activity_limit_between(
+            session_id,
+            activity_limit,
+            || Ok(()),
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn load_session_projection_read_between<F>(
         &self,
         session_id: AgentSessionId,
+        between_reads: F,
+    ) -> Result<DurableSessionProjectionRead>
+    where
+        F: FnOnce() -> Result<()>,
+    {
+        self.load_session_projection_read_with_activity_limit_between(
+            session_id,
+            None,
+            between_reads,
+        )
+    }
+
+    fn load_session_projection_read_with_activity_limit_between<F>(
+        &self,
+        session_id: AgentSessionId,
+        activity_limit: Option<usize>,
         between_reads: F,
     ) -> Result<DurableSessionProjectionRead>
     where
@@ -1856,6 +1888,7 @@ impl FilePersistence {
                 },
                 context_checkpoint: None,
                 activities: Vec::new(),
+                older_activities_before: None,
                 attempts: Vec::new(),
                 interactions: Vec::new(),
                 latest_sequence: None,
@@ -1889,15 +1922,29 @@ impl FilePersistence {
             plan,
             context_checkpoint,
             activities,
+            older_activities_before,
             attempts,
             interactions,
         ) = if let Some(summary) = latest_run.as_ref() {
+            let (activities, older_activities_before) = match activity_limit {
+                Some(limit) => Self::load_run_activities_page_on(
+                    &transaction,
+                    summary.snapshot.id,
+                    None,
+                    limit,
+                )?,
+                None => (
+                    Self::load_run_activities_on(&transaction, summary.snapshot.id)?,
+                    None,
+                ),
+            };
             (
                 Self::load_run_runtime_config_on(&transaction, summary.snapshot.id)?,
                 Self::load_run_execution_state_on(&transaction, summary.snapshot.id)?,
                 Self::load_run_plan_on(&transaction, summary.snapshot.id)?,
                 Self::load_run_context_checkpoint_on(&transaction, summary.snapshot.id)?,
-                Self::load_run_activities_on(&transaction, summary.snapshot.id)?,
+                activities,
+                older_activities_before,
                 Self::load_run_attempts_on(&transaction, summary.snapshot.id)?,
                 Self::load_run_interactions_on(&transaction, summary.snapshot.id)?,
             )
@@ -1911,6 +1958,7 @@ impl FilePersistence {
                 },
                 None,
                 Vec::new(),
+                None,
                 Vec::new(),
                 Vec::new(),
             )
@@ -1930,6 +1978,7 @@ impl FilePersistence {
             plan,
             context_checkpoint,
             activities,
+            older_activities_before,
             attempts,
             interactions,
             latest_sequence,

@@ -8,13 +8,23 @@ impl InProcessConnection {
     ) -> Result<AgentSessionInitialState> {
         for _ in 0..4 {
             let before = self.latest_session_event_sequence(session_id)?;
-            let mut projection =
-                self.session_snapshot_projection(session_id, false, activity_detail)?;
+            let mut projection = self.session_snapshot_projection_with_activity_limit(
+                session_id,
+                false,
+                activity_detail,
+                Some(MAX_AGENT_RUN_ACTIVITY_PAGE_SIZE as usize),
+            )?;
             let after = self.latest_session_event_sequence(session_id)?;
             if before == after {
                 // An opened session shows its newest work first; the rest is
-                // paged as the reader goes back.
-                if let Some(run) = projection.active_run.as_mut() {
+                // paged as the reader goes back. Persisted runs already sliced
+                // their newest page in SQLite and populated
+                // `older_activities_before`; live in-memory runs still slice
+                // here.
+                if let Some(run) = projection.active_run.as_mut()
+                    && run.older_activities_before.is_none()
+                    && run.activities.len() > MAX_AGENT_RUN_ACTIVITY_PAGE_SIZE as usize
+                {
                     let (activities, older_before) = newest_activities(
                         std::mem::take(&mut run.activities),
                         None,
@@ -327,6 +337,21 @@ impl InProcessConnection {
         include_messages: bool,
         activity_detail: ActivityDetail,
     ) -> Result<AgentSessionSnapshotProjection> {
+        self.session_snapshot_projection_with_activity_limit(
+            session_id,
+            include_messages,
+            activity_detail,
+            None,
+        )
+    }
+
+    pub(crate) fn session_snapshot_projection_with_activity_limit(
+        &self,
+        session_id: AgentSessionId,
+        include_messages: bool,
+        activity_detail: ActivityDetail,
+        activity_limit: Option<usize>,
+    ) -> Result<AgentSessionSnapshotProjection> {
         let session = self.backend.sessions()?.get(session_id)?;
         let (loaded_ids, latest_loaded) = {
             let runs = self.backend.runs()?;
@@ -339,9 +364,10 @@ impl InProcessConnection {
             (loaded_ids, latest)
         };
         let persisted_projection = match &self.backend.persistence {
-            Some(persistence) if !include_messages => {
-                Some(persistence.load_session_projection_read(session_id)?)
-            }
+            Some(persistence) if !include_messages => Some(
+                persistence
+                    .load_session_projection_read_with_activity_limit(session_id, activity_limit)?,
+            ),
             _ => None,
         };
         let latest_persisted = if let Some(projection) = &persisted_projection {
@@ -365,26 +391,31 @@ impl InProcessConnection {
                 None => None,
             }
         };
-        let load_selected_persisted = |summary: &PersistedRunSummary| {
-            if let Some(projection) = &persisted_projection {
-                self.load_persisted_run_state_from_projection(summary, projection)
-            } else {
-                self.load_persisted_run_state(summary, include_messages)
-            }
-        };
+        let load_selected_persisted =
+            |summary: &PersistedRunSummary| -> Result<AgentRunSnapshotProjection> {
+                if let Some(projection) = &persisted_projection {
+                    let mut run_projection = run_snapshot_projection(
+                        &self.load_persisted_run_state_from_projection(summary, projection)?,
+                    );
+                    run_projection.older_activities_before = projection.older_activities_before;
+                    Ok(run_projection)
+                } else {
+                    Ok(run_snapshot_projection(
+                        &self.load_persisted_run_state(summary, include_messages)?,
+                    ))
+                }
+            };
         let mut active_run = match (latest_loaded, latest_persisted) {
             (Some(handle), Some(summary)) => {
                 let projection = handle.snapshot_projection(include_messages);
                 if projection.run.updated_at >= summary.snapshot.updated_at {
                     Some(projection)
                 } else {
-                    Some(run_snapshot_projection(&load_selected_persisted(&summary)?))
+                    Some(load_selected_persisted(&summary)?)
                 }
             }
             (Some(handle), None) => Some(handle.snapshot_projection(include_messages)),
-            (None, Some(summary)) => {
-                Some(run_snapshot_projection(&load_selected_persisted(&summary)?))
-            }
+            (None, Some(summary)) => Some(load_selected_persisted(&summary)?),
             (None, None) => None,
         };
         let latest_sequence = persisted_projection

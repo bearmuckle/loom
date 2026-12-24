@@ -351,6 +351,9 @@ pub struct DurableSessionProjectionRead {
     pub plan: AgentPlan,
     pub context_checkpoint: Option<DurableRunContextCheckpoint>,
     pub activities: Vec<AgentActivityRecord>,
+    /// Present when activities were loaded with a page limit and older
+    /// activities remain in storage before this timeline ordinal.
+    pub older_activities_before: Option<u64>,
     pub attempts: Vec<AgentRunAttemptRecord>,
     pub interactions: Vec<AgentInteractionRecord>,
     pub latest_sequence: Option<EventSequence>,

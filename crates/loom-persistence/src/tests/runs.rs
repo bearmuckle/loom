@@ -1739,3 +1739,131 @@ fn a_stale_state_save_keeps_the_streamed_message_the_fragment_writer_committed()
     drop(persistence);
     fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn paged_run_activities_and_single_tool_lookup_skip_decoding_older_blobs() {
+    let path = std::env::temp_dir().join(format!("loom-persistence-page-{}.db", Uuid::new_v4()));
+    let persistence = FilePersistence::open(&path).unwrap();
+    let mut sessions = SessionManager::default();
+    let (session, _) = sessions
+        .create_in_workspace(WorkspaceId::new(), "Paged activities")
+        .unwrap();
+    let run_id = RunId::new();
+    let attempt_id = RunAttemptId::new();
+    let started_at = Timestamp::from_unix_millis(1000);
+    let summary = DurableRunSummary {
+        snapshot: AgentRunSnapshot {
+            id: run_id,
+            attempt_id,
+            control_revision: 0,
+            session_id: session.id,
+            task: "paged activities".to_owned(),
+            jev: None,
+            model: ModelId::new("deterministic/demo"),
+            state: AgentRunState::Completed,
+            started_at,
+            updated_at: started_at,
+            completed_at: Some(started_at),
+            summary: None,
+            evidence: Vec::new(),
+            approval_policy: None,
+        },
+        usage: UsageSnapshot::default(),
+        attempts: None,
+        execution_state: None,
+        interactions: None,
+    };
+
+    let mut activities = Vec::new();
+    let mut call_ids = Vec::new();
+    for index in 0..10_u64 {
+        let call_id = loom_core::ToolCallId::new();
+        call_ids.push(call_id);
+        let call = loom_model::ToolCall {
+            id: call_id,
+            name: "read_file".to_owned(),
+            arguments: serde_json::json!({ "path": format!("file-{index}.rs") }),
+        };
+        activities.push(AgentActivityRecord {
+            id: ActivityId::new(),
+            run_id,
+            timeline_ordinal: index,
+            parent_id: None,
+            step_id: None,
+            kind: AgentActivityKind::ToolCall,
+            status: AgentActivityStatus::Completed,
+            started_at: Timestamp::from_unix_millis(1000 + index),
+            completed_at: Some(Timestamp::from_unix_millis(1001 + index)),
+            elapsed_ms: Some(1),
+            data: AgentActivityData::ToolCall {
+                call: call.clone(),
+                result: Some(ToolResult::success(&call, format!("contents-{index}"))),
+            },
+        });
+    }
+
+    let run_summaries = BTreeMap::from([(run_id, summary)]);
+    let run_activities = BTreeMap::from([(run_id, activities.clone())]);
+    persistence
+        .save_state(DurableStateWrite {
+            sessions: &sessions.export_state(),
+            workspaces: None,
+            settings: None,
+            workspace_configs: None,
+            providers: None,
+            usage: None,
+            idempotency: None,
+            run_summaries: Some(&run_summaries),
+            run_runtime_configs: None,
+            run_context_checkpoints: None,
+            run_plans: None,
+            run_messages: None,
+            run_activities: Some(&run_activities),
+            filesystem_records: None,
+            feed: None,
+        })
+        .unwrap();
+
+    // Newest page of 3 decodes only those 3 activities and their 3 tool calls
+    // (6 content decodes total, not 20).
+    reset_decoded_content_calls();
+    let (newest, older_before) = persistence
+        .load_run_activities_page(run_id, None, 3)
+        .unwrap();
+    assert_eq!(newest.len(), 3);
+    assert_eq!(
+        newest
+            .iter()
+            .map(|a| a.timeline_ordinal)
+            .collect::<Vec<_>>(),
+        vec![7, 8, 9]
+    );
+    assert_eq!(older_before, Some(7));
+    assert_eq!(
+        decoded_content_calls(),
+        6,
+        "only the 3 newest activities and their 3 tool-call argument blobs should be decoded"
+    );
+
+    // Paging older from cursor 7 returns 4, 5, 6 with older_before = Some(4).
+    let (older, next_cursor) = persistence
+        .load_run_activities_page(run_id, older_before, 3)
+        .unwrap();
+    assert_eq!(
+        older.iter().map(|a| a.timeline_ordinal).collect::<Vec<_>>(),
+        vec![4, 5, 6]
+    );
+    assert_eq!(next_cursor, Some(4));
+
+    // O(1) single tool-call lookup decodes only 2 blobs (activity + arguments).
+    reset_decoded_content_calls();
+    let looked_up = persistence
+        .load_run_tool_activity(run_id, call_ids[2])
+        .unwrap()
+        .expect("tool call 2 should be found");
+    assert_eq!(looked_up.timeline_ordinal, 2);
+    assert_eq!(decoded_content_calls(), 2);
+
+    drop(persistence);
+    fs::remove_file(path).unwrap();
+}

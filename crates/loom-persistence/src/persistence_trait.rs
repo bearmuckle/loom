@@ -844,6 +844,22 @@ pub trait ProjectRepository: Send + Sync {
         &self,
         session_id: AgentSessionId,
     ) -> Result<DurableSessionProjectionRead>;
+    fn load_session_projection_read_with_activity_limit(
+        &self,
+        session_id: AgentSessionId,
+        activity_limit: Option<usize>,
+    ) -> Result<DurableSessionProjectionRead>;
+    fn load_run_activities_page(
+        &self,
+        run_id: RunId,
+        before_timeline_ordinal: Option<u64>,
+        limit: usize,
+    ) -> Result<(Vec<AgentActivityRecord>, Option<u64>)>;
+    fn load_run_tool_activity(
+        &self,
+        run_id: RunId,
+        tool_call_id: loom_core::ToolCallId,
+    ) -> Result<Option<AgentActivityRecord>>;
     fn save_project_worktree(&self, worktree: &ProjectWorktreeRecord) -> Result<()>;
     fn transition_project_manager_wait(
         &self,
@@ -1068,6 +1084,32 @@ impl ProjectRepository for FilePersistence {
         session_id: AgentSessionId,
     ) -> Result<DurableSessionProjectionRead> {
         FilePersistence::load_session_projection_read(self, session_id)
+    }
+    fn load_session_projection_read_with_activity_limit(
+        &self,
+        session_id: AgentSessionId,
+        activity_limit: Option<usize>,
+    ) -> Result<DurableSessionProjectionRead> {
+        FilePersistence::load_session_projection_read_with_activity_limit(
+            self,
+            session_id,
+            activity_limit,
+        )
+    }
+    fn load_run_activities_page(
+        &self,
+        run_id: RunId,
+        before_timeline_ordinal: Option<u64>,
+        limit: usize,
+    ) -> Result<(Vec<AgentActivityRecord>, Option<u64>)> {
+        FilePersistence::load_run_activities_page(self, run_id, before_timeline_ordinal, limit)
+    }
+    fn load_run_tool_activity(
+        &self,
+        run_id: RunId,
+        tool_call_id: loom_core::ToolCallId,
+    ) -> Result<Option<AgentActivityRecord>> {
+        FilePersistence::load_run_tool_activity(self, run_id, tool_call_id)
     }
     fn save_project_worktree(&self, worktree: &ProjectWorktreeRecord) -> Result<()> {
         FilePersistence::save_project_worktree(self, worktree)
@@ -1300,6 +1342,28 @@ impl<T: ProjectRepository + ?Sized> ProjectRepository for Arc<T> {
         session_id: AgentSessionId,
     ) -> Result<DurableSessionProjectionRead> {
         (**self).load_session_projection_read(session_id)
+    }
+    fn load_session_projection_read_with_activity_limit(
+        &self,
+        session_id: AgentSessionId,
+        activity_limit: Option<usize>,
+    ) -> Result<DurableSessionProjectionRead> {
+        (**self).load_session_projection_read_with_activity_limit(session_id, activity_limit)
+    }
+    fn load_run_activities_page(
+        &self,
+        run_id: RunId,
+        before_timeline_ordinal: Option<u64>,
+        limit: usize,
+    ) -> Result<(Vec<AgentActivityRecord>, Option<u64>)> {
+        (**self).load_run_activities_page(run_id, before_timeline_ordinal, limit)
+    }
+    fn load_run_tool_activity(
+        &self,
+        run_id: RunId,
+        tool_call_id: loom_core::ToolCallId,
+    ) -> Result<Option<AgentActivityRecord>> {
+        (**self).load_run_tool_activity(run_id, tool_call_id)
     }
     fn save_project_worktree(&self, worktree: &ProjectWorktreeRecord) -> Result<()> {
         (**self).save_project_worktree(worktree)

@@ -45,12 +45,29 @@ impl InProcessConnection {
                         "activity page size must be between 1 and {MAX_AGENT_RUN_ACTIVITY_PAGE_SIZE}"
                     )));
                 }
-                let projection = self.run_snapshot_projection(run_id)?;
-                let (mut activities, older_before) = newest_activities(
-                    projection.activities,
-                    Some(before_timeline_ordinal),
-                    limit as usize,
-                );
+                let live_handle = self.backend.runs()?.get(&run_id).cloned();
+                let (mut activities, older_before) = if let Some(handle) = live_handle {
+                    newest_activities(
+                        handle.snapshot_projection(false).activities,
+                        Some(before_timeline_ordinal),
+                        limit as usize,
+                    )
+                } else if let Some(persistence) = &self.backend.persistence {
+                    // Verify the run exists and belongs to a readable session before reading.
+                    let _ = self.run_summary(run_id)?;
+                    persistence.load_run_activities_page(
+                        run_id,
+                        Some(before_timeline_ordinal),
+                        limit as usize,
+                    )?
+                } else {
+                    let projection = self.run_snapshot_projection(run_id)?;
+                    newest_activities(
+                        projection.activities,
+                        Some(before_timeline_ordinal),
+                        limit as usize,
+                    )
+                };
                 project_activities(&mut activities, activity_detail);
                 Ok(ServerResponse::Run(RunResponse::AgentRunActivityPage {
                     run_id,
@@ -62,13 +79,28 @@ impl InProcessConnection {
                 run_id,
                 tool_call_id,
             }) => {
-                let activity = self
-                    .run_snapshot_projection(run_id)?
-                    .activities
-                    .into_iter()
-                    .rev()
-                    .find(|activity| activity_tool_call(activity) == Some(tool_call_id))
-                    .map(Box::new);
+                let live_handle = self.backend.runs()?.get(&run_id).cloned();
+                let activity = if let Some(handle) = live_handle {
+                    handle
+                        .snapshot_projection(false)
+                        .activities
+                        .into_iter()
+                        .rev()
+                        .find(|activity| activity_tool_call(activity) == Some(tool_call_id))
+                        .map(Box::new)
+                } else if let Some(persistence) = &self.backend.persistence {
+                    let _ = self.run_summary(run_id)?;
+                    persistence
+                        .load_run_tool_activity(run_id, tool_call_id)?
+                        .map(Box::new)
+                } else {
+                    self.run_snapshot_projection(run_id)?
+                        .activities
+                        .into_iter()
+                        .rev()
+                        .find(|activity| activity_tool_call(activity) == Some(tool_call_id))
+                        .map(Box::new)
+                };
                 Ok(ServerResponse::Run(RunResponse::AgentRunToolActivity {
                     run_id,
                     tool_call_id,
