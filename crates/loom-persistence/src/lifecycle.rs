@@ -116,6 +116,12 @@ impl FilePersistence {
     /// Releases exclusive writer ownership after the backend has stopped and
     /// joined every worker. Cloned store handles share this ownership slot.
     pub fn release_exclusive_writer(&self) -> Result<()> {
+        // Close the cached SQLite connection before releasing the owner lock
+        // so WAL checkpointing and FD teardown complete before a restarted
+        // backend reopens the database.
+        if let Ok(mut guard) = self.connection.lock() {
+            let _ = guard.take();
+        }
         let lock_file = self
             .owner_lock
             .lock()
