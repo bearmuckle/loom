@@ -232,7 +232,7 @@ mod tests {
         let gone_request = ordinary();
         let next_request = ordinary();
         {
-            let mut gone = Box::pin(gate.admit(&gone_request));
+            let mut gone = pin!(gate.admit(&gone_request));
             assert!(poll_once(gone.as_mut()).is_pending());
         }
         let mut next = pin!(gate.admit(&next_request));
