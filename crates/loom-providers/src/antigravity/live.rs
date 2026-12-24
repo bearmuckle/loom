@@ -160,3 +160,9 @@ pub(super) fn put(key: PathBuf, mut kept: Live) {
     }
     drop(ended);
 }
+
+/// Drops and terminates every kept Antigravity ACP subprocess on worker shutdown.
+pub fn shutdown_all() {
+    let drained: Vec<Live> = locked().drain().map(|(_, live)| live).collect();
+    drop(drained);
+}

@@ -3,7 +3,7 @@
 use super::*;
 
 mod collaboration;
-mod events;
+pub(crate) mod events;
 mod filesystem;
 mod identity;
 pub(crate) mod project;

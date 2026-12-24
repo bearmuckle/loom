@@ -8,6 +8,10 @@ use super::*;
 
 pub(crate) const IDEMPOTENCY_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 pub(crate) const LEGACY_IDEMPOTENCY_RETENTION: usize = 1024;
+/// Upper bound on total retained idempotency records (including UUIDv7
+/// timestamped entries) so 7-day retention cannot grow RAM and full-state
+/// persistence time without bound.
+pub(crate) const MAX_IDEMPOTENCY_RECORDS: usize = 2048;
 pub(crate) const REQUEST_ID_FUTURE_SKEW: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -77,6 +81,18 @@ pub(crate) fn trim_idempotency_cache(cache: &mut BTreeMap<RequestId, Idempotency
         let expired_count = legacy.len() - LEGACY_IDEMPOTENCY_RETENTION;
         legacy.sort_by_key(|(_, created_at)| *created_at);
         for (request_id, _) in legacy.into_iter().take(expired_count) {
+            cache.remove(&request_id);
+        }
+    }
+
+    if cache.len() > MAX_IDEMPOTENCY_RECORDS {
+        let excess = cache.len() - MAX_IDEMPOTENCY_RECORDS;
+        let mut by_age = cache
+            .iter()
+            .map(|(request_id, record)| (*request_id, record.created_at))
+            .collect::<Vec<_>>();
+        by_age.sort_by_key(|(_, created_at)| *created_at);
+        for (request_id, _) in by_age.into_iter().take(excess) {
             cache.remove(&request_id);
         }
     }
@@ -215,4 +231,49 @@ fn durable_record_from(record: &IdempotencyRecord) -> Result<DurableIdempotencyR
         request: json_value(&record.request)?,
         response: json_value(&record.response)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trim_idempotency_cache_caps_uuidv7_records_at_max_and_evicts_oldest() {
+        let mut cache = BTreeMap::new();
+        let total = MAX_IDEMPOTENCY_RECORDS + 25;
+        let mut ids = Vec::with_capacity(total);
+        for index in 0..total {
+            let request_id = RequestId::new();
+            let created_at = Timestamp::from_unix_millis(1_700_000_000_000 + index as u64);
+            let mut record = IdempotencyRecord::new(
+                request_id,
+                ClientRequest::Workspace(WorkspaceRequest::ListWorkspaces),
+                ResponseEnvelope::success(
+                    request_id,
+                    ServerResponse::Workspace(WorkspaceResponse::Workspaces {
+                        workspaces: Vec::new(),
+                    }),
+                ),
+            );
+            record.created_at = created_at;
+            cache.insert(request_id, record);
+            ids.push(request_id);
+        }
+
+        trim_idempotency_cache(&mut cache);
+
+        assert_eq!(cache.len(), MAX_IDEMPOTENCY_RECORDS);
+        for evicted in &ids[..25] {
+            assert!(
+                !cache.contains_key(evicted),
+                "oldest record {evicted} should have been evicted"
+            );
+        }
+        for retained in &ids[25..] {
+            assert!(
+                cache.contains_key(retained),
+                "newer record {retained} should remain cached"
+            );
+        }
+    }
 }

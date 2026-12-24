@@ -217,6 +217,12 @@ pub(super) fn put(key: PathBuf, mut live: Live) {
     drop(ended);
 }
 
+/// Drops and terminates every kept Claude Code subprocess on worker shutdown.
+pub fn shutdown_all() {
+    let drained: Vec<Live> = locked().drain().map(|(_, live)| live).collect();
+    drop(drained);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

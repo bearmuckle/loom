@@ -499,6 +499,18 @@ impl FilePersistence {
         self.load_feed_events_query(session_id, after_sequence, None, false)
     }
 
+    /// Loads at most `limit` retained events after `after_sequence` in
+    /// ascending sequence order, avoiding O(N^2) deserialization when paging
+    /// through a long session journal.
+    pub fn load_feed_events_since_limited(
+        &self,
+        session_id: Option<AgentSessionId>,
+        after_sequence: Option<EventSequence>,
+        limit: usize,
+    ) -> Result<Vec<ServerEventEnvelope>> {
+        self.load_feed_events_query(session_id, after_sequence, Some(limit), false)
+    }
+
     /// Loads a bounded tail of one session's retained events.
     pub fn load_recent_feed_events(
         &self,

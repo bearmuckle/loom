@@ -17,7 +17,7 @@
 //! `agy` conversation the parked call recorded and tells it the decision; a
 //! decision lives in the transcript.
 
-mod live;
+pub(crate) mod live;
 
 use std::{
     process::{Command, Stdio},

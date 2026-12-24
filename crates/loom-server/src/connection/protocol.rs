@@ -56,14 +56,27 @@ impl InProcessConnection {
             presence.touch_request();
         }
         let durable_mutation = request.request.is_retryable_mutation();
-        // Child controls can wait for an in-flight model call to observe its
-        // stop flag. Keep them out of the global mutation gate, as the direct
-        // run controls are, so the request that stops a child is never queued
-        // behind unrelated durable writes.
+        // Keep stop/interrupt controls and long-running source transfers out of
+        // the global mutation gate so an in-flight `git clone` or directory
+        // copy never stalls unrelated writes or run interrupts. Per-request-id
+        // deduplication still runs via `in_flight_slot`.
         let serialize_durable_request = durable_mutation
             && !matches!(
                 &request.request,
-                ClientRequest::Project(ProjectRequest::ControlProjectChild { .. })
+                ClientRequest::Project(
+                    ProjectRequest::ControlProjectChild { .. }
+                        | ProjectRequest::CreateSubProject { .. }
+                ) | ClientRequest::Run(
+                    RunRequest::InterruptAgentRun { .. } | RunRequest::PauseAgentRun { .. }
+                ) | ClientRequest::Collaboration(
+                    loom_protocol::CollaborationRequest::ControlRun { .. }
+                ) | ClientRequest::Terminal(TerminalRequest::CancelSessionTerminal { .. })
+                    | ClientRequest::Task(TaskRequest::CancelSessionTask { .. })
+                    | ClientRequest::Repository(RepositoryRequest::AttachSessionRepository { .. })
+                    | ClientRequest::Filesystem(
+                        FilesystemRequest::AttachSessionDirectory { .. }
+                            | FilesystemRequest::ImportSessionDirectory { .. }
+                    )
             );
         let _durable_request_guard = if serialize_durable_request {
             match self.backend.idempotency_store.durable_gate() {

@@ -323,6 +323,26 @@ impl InProcessBackend {
             .retain(|_, handle| !deleted_ids.contains(&handle.session_id));
         self.persisted_runs()?
             .retain(|_, summary| !deleted_ids.contains(&summary.snapshot.session_id));
+        // Cancel and drop any terminals and task supervisors belonging to the
+        // deleted sessions so their PTY FDs and process groups are reclaimed.
+        if let Ok(mut session_terminals) = self.session_terminals() {
+            let terminal_ids = session_terminals
+                .iter()
+                .filter(|(_, owner)| deleted_ids.contains(owner))
+                .map(|(terminal_id, _)| *terminal_id)
+                .collect::<Vec<_>>();
+            for terminal_id in terminal_ids {
+                session_terminals.remove(&terminal_id);
+                self.terminals.remove(terminal_id);
+            }
+        }
+        if let Ok(mut supervisors) = self.session_task_supervisors() {
+            for id in &deleted_ids {
+                if let Some(supervisor) = supervisors.remove(id) {
+                    supervisor.shutdown();
+                }
+            }
+        }
         {
             let mut journal = self.journal()?;
             // A reconnecting client must never receive events for a session that

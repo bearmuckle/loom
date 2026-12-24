@@ -39,9 +39,32 @@ struct TerminalHandle {
     child: Mutex<Option<Box<dyn PtyChild + Send + Sync>>>,
     killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
     stdin: Mutex<Option<Box<dyn Write + Send>>>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
+    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     cancel_requested: AtomicBool,
 }
+
+const MAX_RETAINED_EXITED_TERMINALS: usize = 32;
+const MAX_RETAINED_FINISHED_TASKS: usize = 64;
+
+#[cfg(unix)]
+fn kill_process_group(pid: u32) {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const SIGKILL: i32 = 9;
+    if let Ok(pgid) = i32::try_from(pid)
+        && pgid > 0
+    {
+        // SAFETY: POSIX `kill(2)` targeting the negative process group id
+        // created via `CommandExt::process_group(0)` for this child.
+        unsafe {
+            let _ = kill(-pgid, SIGKILL);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_process_group(_pid: u32) {}
 
 impl std::fmt::Debug for TerminalHandle {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -176,13 +199,17 @@ impl TerminalManager {
             child: Mutex::new(Some(child)),
             killer: Mutex::new(Some(killer)),
             stdin: Mutex::new(Some(stdin)),
-            master: Mutex::new(pty.master),
+            master: Mutex::new(Some(pty.master)),
             cancel_requested: AtomicBool::new(false),
         });
-        self.sessions
-            .lock()
-            .map_err(|_| internal_lock_error("terminal manager"))?
-            .insert(id, Arc::clone(&handle));
+        {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .map_err(|_| internal_lock_error("terminal manager"))?;
+            sessions.insert(id, Arc::clone(&handle));
+            evict_exited_terminals(&mut sessions);
+        }
         append_terminal_event(
             &handle,
             self.event_limit,
@@ -247,10 +274,18 @@ impl TerminalManager {
             ));
         }
         let handle = self.handle(id)?;
-        handle
+        let mut master = handle
             .master
             .lock()
-            .map_err(|_| internal_lock_error("terminal master"))?
+            .map_err(|_| internal_lock_error("terminal master"))?;
+        let Some(master) = master.as_mut() else {
+            return Err(LoomError::new(
+                ErrorCode::InvalidState,
+                "terminal has already exited",
+                false,
+            ));
+        };
+        master
             .resize(PtySize {
                 rows,
                 cols: columns,
@@ -323,6 +358,37 @@ impl TerminalManager {
             .collect())
     }
 
+    /// Cancels and drops a specific terminal session (for example when its
+    /// owning agent session is deleted).
+    pub fn remove(&self, id: TerminalId) {
+        let removed = self
+            .sessions
+            .lock()
+            .ok()
+            .and_then(|mut sessions| sessions.remove(&id));
+        if let Some(handle) = removed {
+            terminate_terminal_handle(&handle);
+        }
+    }
+
+    /// Cancels all active terminals and releases all PTY file descriptors and
+    /// buffers on worker shutdown.
+    pub fn shutdown(&self) {
+        let handles = self
+            .sessions
+            .lock()
+            .ok()
+            .map(|mut sessions| {
+                let all = sessions.values().cloned().collect::<Vec<_>>();
+                sessions.clear();
+                all
+            })
+            .unwrap_or_default();
+        for handle in handles {
+            terminate_terminal_handle(&handle);
+        }
+    }
+
     fn handle(&self, id: TerminalId) -> Result<Arc<TerminalHandle>> {
         self.sessions
             .lock()
@@ -370,11 +436,68 @@ fn spawn_reader<R: Read + Send + 'static>(
     });
 }
 
+fn release_terminal_resources(handle: &TerminalHandle) {
+    if let Ok(mut stdin) = handle.stdin.lock() {
+        *stdin = None;
+    }
+    if let Ok(mut killer) = handle.killer.lock() {
+        *killer = None;
+    }
+    if let Ok(mut child) = handle.child.lock() {
+        *child = None;
+    }
+    if let Ok(mut master) = handle.master.lock() {
+        *master = None;
+    }
+}
+
+fn terminate_terminal_handle(handle: &TerminalHandle) {
+    handle.cancel_requested.store(true, Ordering::SeqCst);
+    if let Ok(mut killer) = handle.killer.lock()
+        && let Some(killer) = killer.as_mut()
+    {
+        let _ = killer.kill();
+    }
+    release_terminal_resources(handle);
+}
+
+fn evict_exited_terminals(sessions: &mut BTreeMap<TerminalId, Arc<TerminalHandle>>) {
+    let mut exited = sessions
+        .iter()
+        .filter_map(|(id, handle)| {
+            let state = handle.state.lock().ok()?;
+            matches!(
+                state.snapshot.status,
+                TerminalStatus::Exited | TerminalStatus::Cancelled | TerminalStatus::Failed
+            )
+            .then_some((
+                *id,
+                state
+                    .snapshot
+                    .exited_at
+                    .unwrap_or(state.snapshot.updated_at),
+            ))
+        })
+        .collect::<Vec<_>>();
+    if exited.len() <= MAX_RETAINED_EXITED_TERMINALS {
+        return;
+    }
+    exited.sort_by_key(|(_, exited_at)| *exited_at);
+    let drop_count = exited.len() - MAX_RETAINED_EXITED_TERMINALS;
+    for (id, _) in exited.into_iter().take(drop_count) {
+        sessions.remove(&id);
+    }
+}
+
 fn wait_for_terminal(handle: Arc<TerminalHandle>, event_limit: usize) {
     let status = match handle.child.lock() {
         Ok(mut child) => child.as_mut().and_then(|child| child.wait().ok()),
         Err(_) => None,
     };
+    // Release PTY master FD, stdin writer, and child handles immediately upon
+    // process exit so `/dev/ptmx` FDs do not leak for the lifetime of the
+    // worker.
+    release_terminal_resources(&handle);
     let cancelled = handle.cancel_requested.load(Ordering::SeqCst);
     let exit_code = status
         .as_ref()
@@ -541,6 +664,11 @@ impl TaskSupervisor {
         if let Some(path) = loom_core::child_path() {
             command.env("PATH", path);
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
         let mut child = command.spawn().map_err(|error| {
             LoomError::new(
                 ErrorCode::ToolExecution,
@@ -581,10 +709,14 @@ impl TaskSupervisor {
                 .map_err(|_| internal_lock_error("task allowed roots"))?
                 .clone(),
         });
-        self.tasks
-            .lock()
-            .map_err(|_| internal_lock_error("task supervisor"))?
-            .insert(id, Arc::clone(&handle));
+        {
+            let mut tasks = self
+                .tasks
+                .lock()
+                .map_err(|_| internal_lock_error("task supervisor"))?;
+            tasks.insert(id, Arc::clone(&handle));
+            evict_finished_tasks(&mut tasks);
+        }
         append_task_event(
             &handle,
             self.event_limit,
@@ -649,15 +781,34 @@ impl TaskSupervisor {
             .lock()
             .map_err(|_| internal_lock_error("task child"))?;
         if let Some(child) = child.as_mut() {
-            child.kill().map_err(|error| {
-                LoomError::new(
-                    ErrorCode::ToolExecution,
-                    format!("could not cancel task: {error}"),
-                    false,
-                )
-            })?;
+            kill_process_group(child.id());
+            let _ = child.kill();
         }
         snapshot_after_task(&handle)
+    }
+
+    /// Cancels all running tasks (including their process groups) and clears
+    /// retained handles on session deletion or worker shutdown.
+    pub fn shutdown(&self) {
+        let handles = self
+            .tasks
+            .lock()
+            .ok()
+            .map(|mut tasks| {
+                let all = tasks.values().cloned().collect::<Vec<_>>();
+                tasks.clear();
+                all
+            })
+            .unwrap_or_default();
+        for handle in handles {
+            handle.cancel_requested.store(true, Ordering::SeqCst);
+            if let Ok(mut child) = handle.child.lock()
+                && let Some(child) = child.as_mut()
+            {
+                kill_process_group(child.id());
+                let _ = child.kill();
+            }
+        }
     }
 
     pub fn events_since(
@@ -711,6 +862,28 @@ impl TaskSupervisor {
         }
 
         Ok(resolved)
+    }
+}
+
+fn evict_finished_tasks(tasks: &mut BTreeMap<TaskId, Arc<TaskHandle>>) {
+    let mut finished = tasks
+        .iter()
+        .filter_map(|(id, handle)| {
+            let state = handle.state.lock().ok()?;
+            matches!(
+                state.snapshot.status,
+                TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled
+            )
+            .then_some((*id, state.snapshot.updated_at))
+        })
+        .collect::<Vec<_>>();
+    if finished.len() <= MAX_RETAINED_FINISHED_TASKS {
+        return;
+    }
+    finished.sort_by_key(|(_, updated_at)| *updated_at);
+    let drop_count = finished.len() - MAX_RETAINED_FINISHED_TASKS;
+    for (id, _) in finished.into_iter().take(drop_count) {
+        tasks.remove(&id);
     }
 }
 
@@ -1283,5 +1456,76 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         panic!("task did not finish");
+    }
+
+    #[test]
+    fn exited_terminal_releases_pty_master_handle() {
+        let root = std::env::temp_dir().join(format!("loom-pty-fd-{}", AgentSessionId::new()));
+        fs::create_dir_all(&root).unwrap();
+        let (program, args) = command("echo done");
+        let manager = TerminalManager::new();
+        let terminal = manager.open(program, args, &root).unwrap();
+        let finished = wait_terminal(&manager, terminal.id);
+        assert_eq!(finished.status, TerminalStatus::Exited);
+        let handle = manager.handle(terminal.id).unwrap();
+        assert!(
+            handle.master.lock().unwrap().is_none(),
+            "PTY master FD must be released once the terminal exits"
+        );
+        assert!(handle.stdin.lock().unwrap().is_none());
+        assert!(handle.child.lock().unwrap().is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelling_task_terminates_its_process_group() {
+        let root = std::env::temp_dir().join(format!("loom-pgid-{}", AgentSessionId::new()));
+        fs::create_dir_all(&root).unwrap();
+        let supervisor = TaskSupervisor::new(&root).unwrap();
+        let (program, args) = command("sleep 60 & echo CHILD=$!; wait");
+        let task = supervisor
+            .start(TaskSpec {
+                kind: TaskKind::Command,
+                label: "pgid-test".to_owned(),
+                command: program,
+                args,
+                cwd: None,
+                output_limit_bytes: None,
+                artifact_paths: Vec::new(),
+            })
+            .unwrap();
+        let mut child_pid: Option<i32> = None;
+        for _ in 0..100 {
+            let current = supervisor.get(task.id).unwrap();
+            if let Some(rest) = current.output.split("CHILD=").nth(1)
+                && let Some(line) = rest.lines().next()
+                && let Ok(pid) = line.trim().parse::<i32>()
+            {
+                child_pid = Some(pid);
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let child_pid = child_pid.expect("task should report grandchild pid");
+        supervisor.cancel(task.id).unwrap();
+
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        let mut reaped = false;
+        for _ in 0..100 {
+            let alive = unsafe { kill(child_pid, 0) == 0 };
+            if !alive {
+                reaped = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            reaped,
+            "grandchild pid {child_pid} should be terminated with the task's process group"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }

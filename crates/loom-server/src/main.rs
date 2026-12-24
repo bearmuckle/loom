@@ -842,6 +842,7 @@ async fn serve_in(
         backend.adopt_joined_fleet(joined)?;
         if options.join_only {
             backend.shutdown()?;
+            loom_providers::shutdown_live_harness_pools();
             return Ok(());
         }
     } else if !advertised_endpoints.is_empty() {

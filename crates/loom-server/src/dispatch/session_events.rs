@@ -161,58 +161,49 @@ impl InProcessConnection {
                         next_after_sequence: page.next_after_sequence,
                     }));
                 }
-                let (events, session_latest_sequence) = match session_id {
-                    Some(session_id) => {
-                        let (events, latest) =
-                            self.session_events_with_safe_cursor(session_id, after_sequence)?;
-                        (events, Some(latest))
-                    }
-                    None => (self.session_events_since(None, after_sequence)?, None),
-                };
-                let journal = self.backend.journal()?;
-                let history_missing = session_id.is_some()
-                    && after_sequence.is_none()
-                    && !events.iter().any(|event| {
-                        matches!(
-                            &event.event,
-                            loom_protocol::ServerEvent::AgentSessionCreated { .. }
-                                | loom_protocol::ServerEvent::AgentSessionForked { .. }
-                        )
-                    });
                 if let Some(session_id) = session_id {
                     let durable_cursor = self.feed_session_cursor(session_id)?;
-                    let cursor_stale = stream_epoch_changed
-                        || match (durable_cursor, after_sequence) {
-                            (Some(cursor), Some(after)) => {
-                                after < cursor.pruned_through
-                                    || after > cursor.latest_sequence
-                                        && journal.is_cursor_stale(Some(session_id), after_sequence)
-                            }
-                            (None, _) => journal.is_cursor_stale(Some(session_id), after_sequence),
-                            (_, None) => false,
-                        };
-                    if cursor_stale || history_missing {
+                    let (cursor_stale, journal_oldest) = {
+                        let journal = self.backend.journal()?;
+                        let stale = stream_epoch_changed
+                            || match (durable_cursor, after_sequence) {
+                                (Some(cursor), Some(after)) => {
+                                    after < cursor.pruned_through
+                                        || after > cursor.latest_sequence
+                                            && journal
+                                                .is_cursor_stale(Some(session_id), after_sequence)
+                                }
+                                (None, _) => {
+                                    journal.is_cursor_stale(Some(session_id), after_sequence)
+                                }
+                                (_, None) => false,
+                            };
+                        (stale, journal.oldest_sequence(Some(session_id)))
+                    };
+                    let load_snapshot_window = || -> Result<ServerResponse> {
+                        let cursor_before = self.latest_session_event_sequence(session_id)?;
+                        let events = self.recent_session_events(
+                            session_id,
+                            crate::connection::events::FEED_PAGE_QUERY_LIMIT,
+                        )?;
+                        let latest_in_batch = events
+                            .iter()
+                            .map(|event| event.sequence)
+                            .max()
+                            .unwrap_or_default();
+                        let session_latest_sequence = cursor_before.max(latest_in_batch);
                         let oldest_sequence = durable_cursor
                             .and_then(|cursor| cursor.oldest_retained_sequence)
-                            .or_else(|| journal.oldest_sequence(Some(session_id)))
+                            .or(journal_oldest)
                             .or_else(|| {
                                 durable_cursor
                                     .filter(|cursor| cursor.pruned_through.value() > 0)
                                     .map(|cursor| cursor.pruned_through.next())
                             })
-                            .unwrap_or_else(|| {
-                                session_latest_sequence
-                                    .unwrap_or(journal.next_sequence)
-                                    .next()
-                            });
-                        // A snapshot cannot page, so the window it carries is
-                        // bounded to its newest events: the caller resumes into
-                        // that state, and the durable rebuild the same snapshot
-                        // triggers recovers everything older than
-                        // `oldest_sequence`.
+                            .unwrap_or_else(|| session_latest_sequence.next());
                         let window = self.bound_event_snapshot(events)?;
                         let oldest_sequence = window.oldest_sequence.unwrap_or(oldest_sequence);
-                        return Ok(ServerResponse::Events(
+                        Ok(ServerResponse::Events(
                             EventsResponse::SessionEventsSnapshot {
                                 session: self.backend.sessions()?.get(session_id)?,
                                 events: {
@@ -221,21 +212,52 @@ impl InProcessConnection {
                                     events
                                 },
                                 oldest_sequence,
-                                latest_sequence: session_latest_sequence
-                                    .unwrap_or(journal.next_sequence),
-                                stream_epoch: current_stream_epoch,
+                                latest_sequence: session_latest_sequence,
+                                stream_epoch: current_stream_epoch.clone(),
                             },
-                        ));
+                        ))
+                    };
+                    if cursor_stale {
+                        return load_snapshot_window();
                     }
+                    let (events, overflow_cursor) = self.session_events_page_since(
+                        Some(session_id),
+                        after_sequence,
+                        crate::connection::events::FEED_PAGE_QUERY_LIMIT,
+                    )?;
+                    let history_missing = after_sequence.is_none()
+                        && !events.iter().any(|event| {
+                            matches!(
+                                &event.event,
+                                loom_protocol::ServerEvent::AgentSessionCreated { .. }
+                                    | loom_protocol::ServerEvent::AgentSessionForked { .. }
+                            )
+                        });
+                    if history_missing {
+                        return load_snapshot_window();
+                    }
+                    let batch = self.bound_event_batch(events)?;
+                    let next_after_sequence = batch.next_after_sequence.or(overflow_cursor);
+                    return Ok(ServerResponse::Events(EventsResponse::SessionEvents {
+                        events: {
+                            let mut events = self.filter_private_events(batch.events)?;
+                            project_envelopes(&mut events, activity_detail);
+                            events
+                        },
+                        stream_epoch: Some(self.backend.node_id.clone()),
+                        next_after_sequence,
+                    }));
                 }
+                let (events, overflow_cursor) = self.session_events_page_since(
+                    None,
+                    after_sequence,
+                    crate::connection::events::FEED_PAGE_QUERY_LIMIT,
+                )?;
                 let batch = self.bound_event_batch(events)?;
+                let next_after_sequence = batch.next_after_sequence.or(overflow_cursor);
                 // A person reading the cross-session stream sees only the
                 // sessions they hold a grant in.
-                let readable = if session_id.is_none() {
-                    self.readable_sessions()?
-                } else {
-                    None
-                };
+                let readable = self.readable_sessions()?;
                 let own_request = |event: &ServerEventEnvelope| {
                     self.participant()
                         .is_some_and(|participant| requested_by(event, participant.id))
@@ -256,8 +278,8 @@ impl InProcessConnection {
                         project_envelopes(&mut events, activity_detail);
                         events
                     },
-                    stream_epoch: session_id.map(|_| self.backend.node_id.clone()),
-                    next_after_sequence: batch.next_after_sequence,
+                    stream_epoch: None,
+                    next_after_sequence,
                 }))
             }
             ClientRequest::Events(EventsRequest::GetRecentSessionEvents {

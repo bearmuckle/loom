@@ -43,6 +43,13 @@ mod response;
 mod retry;
 mod tool_arguments;
 
+/// Terminates and drains every kept Claude Code and Antigravity subprocess in
+/// the process-wide harness pools. Call during worker process exit.
+pub fn shutdown_live_harness_pools() {
+    claude_code::live::shutdown_all();
+    antigravity::live::shutdown_all();
+}
+
 pub use antigravity::AntigravityProvider;
 pub use claude_code::ClaudeCodeProvider;
 pub use credential::*;

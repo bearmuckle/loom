@@ -466,8 +466,11 @@ impl FilePersistence {
                 .map_err(|error| {
                     persistence_error(format!("could not configure persistence: {error}"), true)
                 })?;
+            // In WAL mode (`journal_mode = WAL` set in `initialize_schema`),
+            // `synchronous = NORMAL` preserves crash durability while avoiding
+            // a blocking fsync on every transaction commit.
             connection
-                .execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL;")
+                .execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")
                 .map_err(|error| {
                     persistence_error(format!("could not configure persistence: {error}"), true)
                 })?;

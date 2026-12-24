@@ -991,8 +991,6 @@ impl ClientRequest {
                 | Self::Filesystem(FilesystemRequest::RevertSessionCheckpoint { .. })
                 | Self::Filesystem(FilesystemRequest::UndoSessionEdit { .. })
                 | Self::Terminal(TerminalRequest::OpenSessionTerminal { .. })
-                | Self::Terminal(TerminalRequest::WriteSessionTerminalInput { .. })
-                | Self::Terminal(TerminalRequest::ResizeSessionTerminal { .. })
                 | Self::Terminal(TerminalRequest::CancelSessionTerminal { .. })
                 | Self::Task(TaskRequest::StartSessionTask { .. })
                 | Self::Task(TaskRequest::CancelSessionTask { .. })

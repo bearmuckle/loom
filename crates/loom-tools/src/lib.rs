@@ -483,7 +483,7 @@ impl WebSearchProvider for HtmlSearchProvider {
         }
         let (status, body) = run_async(async {
             let client = shared_http_client()?;
-            let response = client
+            let mut response = client
                 .get(url.as_str())
                 .timeout(WEB_SEARCH_TIMEOUT)
                 .header("User-Agent", "Loom/0.1 (web search)")
@@ -491,14 +491,24 @@ impl WebSearchProvider for HtmlSearchProvider {
                 .await
                 .map_err(|error| format!("web search request failed: {error}"))?;
             let status = response.status().as_u16();
-            let text = response
-                .text()
+            let limit = MAX_WEB_SEARCH_BODY_BYTES as usize;
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response
+                .chunk()
                 .await
-                .map_err(|error| format!("could not read web search response: {error}"))?;
-            let text = text
-                .chars()
-                .take(MAX_WEB_SEARCH_BODY_BYTES as usize)
-                .collect::<String>();
+                .map_err(|error| format!("could not read web search response: {error}"))?
+            {
+                let remaining = limit.saturating_sub(bytes.len());
+                if remaining == 0 {
+                    break;
+                }
+                let take = chunk.len().min(remaining);
+                bytes.extend_from_slice(&chunk[..take]);
+                if bytes.len() >= limit {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&bytes).into_owned();
             Ok::<_, String>((status, text))
         })?;
         if status >= 400 {
@@ -1079,6 +1089,20 @@ impl ToolExecutor {
             Ok(path) => path,
             Err(error) => return ToolResult::failure(call, error),
         };
+        const MAX_READ_FILE_BYTES: u64 = 16 * 1024 * 1024;
+        if let Ok(metadata) = fs::metadata(&path)
+            && metadata.len() > MAX_READ_FILE_BYTES
+        {
+            return ToolResult::failure(
+                call,
+                format!(
+                    "'{}' is {} bytes, exceeding the {} MiB read limit",
+                    arguments.path,
+                    metadata.len(),
+                    MAX_READ_FILE_BYTES / (1024 * 1024)
+                ),
+            );
+        }
         let contents = match fs::read_to_string(&path) {
             Ok(contents) => contents,
             Err(error) => {
@@ -2766,6 +2790,10 @@ impl ToolExecutor {
                 .workspace
                 .resolve_path(&entry.path, false)
                 .map_err(|error| error.message)?;
+            const MAX_SEARCH_FILE_BYTES: u64 = 8 * 1024 * 1024;
+            if fs::metadata(&path).is_ok_and(|meta| meta.len() > MAX_SEARCH_FILE_BYTES) {
+                continue;
+            }
             let contents = match fs::read_to_string(&path) {
                 Ok(contents) => contents,
                 Err(error) if error.kind() == std::io::ErrorKind::InvalidData => continue,
@@ -10024,5 +10052,31 @@ mod helper_tests {
             loom_core::PolicyDecision::Allow,
             "commands must stay runnable in automatic mode"
         );
+    }
+
+    #[test]
+    fn read_file_rejects_files_exceeding_size_limit() {
+        let root = std::env::temp_dir().join(format!(
+            "loom-tools-large-{}",
+            loom_core::AgentSessionId::new()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let file = fs::File::create(root.join("huge.bin")).unwrap();
+        file.set_len(17 * 1024 * 1024).unwrap();
+        drop(file);
+
+        let executor = ToolExecutor::new(&root).unwrap();
+        let result = executor.execute(&ToolCall {
+            id: loom_core::ToolCallId::new(),
+            name: "read_file".to_owned(),
+            arguments: serde_json::json!({ "path": "huge.bin" }),
+        });
+        assert!(!result.success);
+        assert!(
+            result.output.contains("exceeding the 16 MiB read limit"),
+            "unexpected output: {}",
+            result.output
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }

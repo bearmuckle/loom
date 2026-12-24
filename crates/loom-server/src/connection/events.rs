@@ -227,7 +227,60 @@ fn event_too_large_error(
     ))
 }
 
+/// Number of raw SQLite feed rows fetched per incremental forward page.
+///
+/// Larger than [`MAX_EVENT_BATCH_EVENTS`] (256) so adjacent assistant deltas
+/// that merge in memory still fill a page, while avoiding loading all 4,096
+/// retained events on every page read.
+pub(crate) const FEED_PAGE_QUERY_LIMIT: usize = 1024;
+
 impl InProcessConnection {
+    /// Loads one bounded forward page of session events after `after_sequence`.
+    ///
+    /// Returns `(events, overflow_cursor)` where `overflow_cursor` is `Some(seq)`
+    /// when SQLite holds additional rows beyond `limit` (even if adjacent delta
+    /// merging shrinks the returned vector below `MAX_EVENT_BATCH_EVENTS`).
+    pub(crate) fn session_events_page_since(
+        &self,
+        session_id: Option<AgentSessionId>,
+        after_sequence: Option<EventSequence>,
+        limit: usize,
+    ) -> Result<(Vec<ServerEventEnvelope>, Option<EventSequence>)> {
+        let mut overflow_cursor = None;
+        let mut events = match &self.backend.persistence {
+            Some(persistence) => {
+                let mut rows = persistence.load_feed_events_since_limited(
+                    session_id,
+                    after_sequence,
+                    limit.saturating_add(1),
+                )?;
+                if rows.len() > limit {
+                    rows.truncate(limit);
+                    overflow_cursor = rows.last().map(|event| event.sequence);
+                }
+                rows
+            }
+            None => Vec::new(),
+        };
+        let journal_events = self
+            .backend
+            .journal()?
+            .events_since(session_id, after_sequence);
+        if let Some(ceiling) = overflow_cursor {
+            events.extend(
+                journal_events
+                    .into_iter()
+                    .filter(|event| event.sequence <= ceiling),
+            );
+        } else {
+            events.extend(journal_events);
+        }
+        Ok((
+            loom_model::merge_adjacent_deltas(deduplicate_events(events)),
+            overflow_cursor,
+        ))
+    }
+
     /// Bounds one batch of journaled events to a response this connection may
     /// send; see [`bound_batch`].
     pub(crate) fn bound_event_batch(
@@ -332,21 +385,6 @@ impl InProcessConnection {
             WorkspaceFeedEvent::Workspace(event) => event.sequence,
         });
         Ok(events)
-    }
-
-    pub(crate) fn session_events_with_safe_cursor(
-        &self,
-        session_id: AgentSessionId,
-        after_sequence: Option<EventSequence>,
-    ) -> Result<(Vec<ServerEventEnvelope>, EventSequence)> {
-        let cursor_before = self.latest_session_event_sequence(session_id)?;
-        let events = self.session_events_since(Some(session_id), after_sequence)?;
-        let latest_in_batch = events
-            .iter()
-            .map(|event| event.sequence)
-            .max()
-            .unwrap_or_default();
-        Ok((events, cursor_before.max(latest_in_batch)))
     }
 
     pub(crate) fn recent_session_events(

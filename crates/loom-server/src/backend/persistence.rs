@@ -800,6 +800,15 @@ impl InProcessBackend {
             self.persist_state()
         };
         self.acp_mcp.shutdown();
+        self.terminals.shutdown();
+        if let Ok(mut session_terminals) = self.session_terminals() {
+            session_terminals.clear();
+        }
+        if let Ok(mut supervisors) = self.session_task_supervisors() {
+            for (_, supervisor) in std::mem::take(&mut *supervisors) {
+                supervisor.shutdown();
+            }
+        }
         if let Some(persistence) = self.persistence.as_ref()
             && let Err(error) = persistence.release_exclusive_writer()
         {

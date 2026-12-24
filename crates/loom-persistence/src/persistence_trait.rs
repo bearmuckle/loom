@@ -592,6 +592,12 @@ pub trait FeedRepository: Send + Sync {
         session_id: Option<AgentSessionId>,
         after_sequence: Option<EventSequence>,
     ) -> Result<Vec<ServerEventEnvelope>>;
+    fn load_feed_events_since_limited(
+        &self,
+        session_id: Option<AgentSessionId>,
+        after_sequence: Option<EventSequence>,
+        limit: usize,
+    ) -> Result<Vec<ServerEventEnvelope>>;
     fn load_feed_session_cursor(
         &self,
         session_id: AgentSessionId,
@@ -620,6 +626,14 @@ impl FeedRepository for FilePersistence {
         after_sequence: Option<EventSequence>,
     ) -> Result<Vec<ServerEventEnvelope>> {
         FilePersistence::load_feed_events_since(self, session_id, after_sequence)
+    }
+    fn load_feed_events_since_limited(
+        &self,
+        session_id: Option<AgentSessionId>,
+        after_sequence: Option<EventSequence>,
+        limit: usize,
+    ) -> Result<Vec<ServerEventEnvelope>> {
+        FilePersistence::load_feed_events_since_limited(self, session_id, after_sequence, limit)
     }
     fn load_feed_session_cursor(
         &self,
@@ -659,6 +673,14 @@ impl<T: FeedRepository + ?Sized> FeedRepository for Arc<T> {
         after_sequence: Option<EventSequence>,
     ) -> Result<Vec<ServerEventEnvelope>> {
         (**self).load_feed_events_since(session_id, after_sequence)
+    }
+    fn load_feed_events_since_limited(
+        &self,
+        session_id: Option<AgentSessionId>,
+        after_sequence: Option<EventSequence>,
+        limit: usize,
+    ) -> Result<Vec<ServerEventEnvelope>> {
+        (**self).load_feed_events_since_limited(session_id, after_sequence, limit)
     }
     fn load_feed_session_cursor(
         &self,
