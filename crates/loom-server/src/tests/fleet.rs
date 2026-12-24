@@ -27,8 +27,25 @@ fn negotiate_fleet(connection: &InProcessConnection) {
 
 #[test]
 fn worker_join_inherits_secrets_defaults_and_single_device_token_works_across_fleet() {
-    let worker_a = InProcessBackend::new_with_github_copilot().unwrap();
-    let worker_b = InProcessBackend::new_with_github_copilot().unwrap();
+    // Isolate each worker's credential store under a temporary directory: the
+    // configured store defaults to the per-user configuration file, and this
+    // test writes GitHub tokens through the protocol, which must never reach a
+    // live worker's saved credentials.
+    let root = std::env::temp_dir().join(format!("loom-fleet-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let worker = |name: &str| {
+        let credentials = Arc::new(
+            FileCredentialStore::open(root.join(format!("{name}.credentials.json"))).unwrap(),
+        );
+        InProcessBackend::with_provider_registry_persistent_credentials_named(
+            ProviderRegistry::configured(credentials).unwrap(),
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    let worker_a = worker("a");
+    let worker_b = worker("b");
     let auth_a = Arc::new(AuthTokenStore::new());
     let auth_b = Arc::new(AuthTokenStore::new());
     worker_a.attach_person_token_store(Arc::clone(&auth_a));
@@ -246,4 +263,5 @@ fn worker_join_inherits_secrets_defaults_and_single_device_token_works_across_fl
         labels.iter().any(|l| l.contains("GitHub")),
         "retiring a worker must report external secrets previously shared with it: {labels:?}"
     );
+    let _ = fs::remove_dir_all(&root);
 }
