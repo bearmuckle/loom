@@ -105,7 +105,7 @@ fn failures_say_how_to_fix_the_common_causes() {
 #[test]
 fn the_generated_scripts_are_valid_shell() {
     for script in [
-        start_script("v1.2.3", 8765),
+        start_script("v1.2.3", 8765, "wss://box.tail1234.ts.net/ws"),
         install_script("v1.2.3"),
         install_check_script("v1.2.3"),
         wait_healthy_script(8765),
@@ -147,9 +147,10 @@ fn the_remove_script_only_disables_this_homes_unit() {
 
 #[test]
 fn the_systemd_unit_names_the_installed_binary_and_port() {
-    let script = start_script("v1.2.3", 9100);
+    let script = start_script("v1.2.3", 9100, "wss://box.tail1234.ts.net/ws");
     assert!(script.contains("ExecStart=%h/.loom/server/v1.2.3/loom-server --bind 127.0.0.1:9100"));
     assert!(script.contains("--token-file %h/.loom/token"));
+    assert!(script.contains("--advertise wss://box.tail1234.ts.net/ws"));
 }
 
 #[test]
@@ -244,6 +245,7 @@ impl ReleaseSource for OneRelease {
 
 /// A `loom-server` stand-in that answers `GET /health` on the `--bind` port.
 const FAKE_SERVER: &[u8] = b"#!/bin/sh\n\
+    printf '%s\\n' \"$*\" > \"$HOME/.loom/started-args\"\n\
     dir=\"$(dirname \"$0\")/www\"\n\
     mkdir -p \"$dir\"\n\
     : > \"$dir/health\"\n\
@@ -362,6 +364,11 @@ fn provisions_upgrades_and_removes_a_worker() {
     assert_eq!(
         fs::read_to_string(&served).unwrap().trim(),
         target.remote_port.to_string()
+    );
+    let started_args = fs::read_to_string(home.path().join(".loom/started-args")).unwrap();
+    assert!(
+        started_args.contains("--advertise wss://box.tail1234.ts.net/ws"),
+        "provisioned worker must receive --advertise: {started_args}"
     );
     let token_file = home.path().join(".loom/token");
     assert_eq!(fs::read_to_string(&token_file).unwrap(), worker.token);

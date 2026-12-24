@@ -371,18 +371,19 @@ fn health_command(port: u16) -> String {
     )
 }
 
-/// Starts the worker unless this version already runs. Prints `running`,
-/// `systemd` or `process` for the way it ended up supervised.
-fn start_script(tag: &str, port: u16) -> String {
+/// Starts the worker unless this version already runs with the same advertised
+/// URL. Prints `running`, `systemd` or `process` for the way it ended up
+/// supervised.
+fn start_script(tag: &str, port: u16, advertise_url: &str) -> String {
     let health = health_command(port);
+    let quoted_advertise = shell_single_quote(advertise_url);
     format!(
         "set -e\n\
          home=\"$HOME/.loom\"\n\
-         if [ \"$(cat \"$home/current\" 2>/dev/null)\" = '{tag}' ] && ( {health} ); then\n\
+         if [ \"$(cat \"$home/current\" 2>/dev/null)\" = '{tag}' ] && [ \"$(cat \"$home/advertise\" 2>/dev/null)\" = {quoted_advertise} ] && ( {health} ); then\n\
            cat \"$home/supervisor\" 2>/dev/null || echo running\n\
            exit 0\n\
          fi\n\
-         args=\"--bind 127.0.0.1:{port} --token-file $home/token --persistence $home/state.db\"\n\
          bin=\"$home/server/{tag}/loom-server\"\n\
          if [ -z \"$LOOM_NO_SYSTEMD\" ] && systemctl --user show-environment >/dev/null 2>&1; then\n\
            if [ -f \"$home/server.pid\" ]; then kill \"$(cat \"$home/server.pid\")\" 2>/dev/null || true; rm -f \"$home/server.pid\"; fi\n\
@@ -393,7 +394,7 @@ Description=Loom worker\n\
 After=network-online.target\n\
 \n\
 [Service]\n\
-ExecStart=%h/.loom/server/{tag}/loom-server --bind 127.0.0.1:{port} --token-file %h/.loom/token --persistence %h/.loom/state.db\n\
+ExecStart=%h/.loom/server/{tag}/loom-server --bind 127.0.0.1:{port} --token-file %h/.loom/token --persistence %h/.loom/state.db --advertise {advertise_url}\n\
 Restart=on-failure\n\
 \n\
 [Install]\n\
@@ -407,12 +408,13 @@ UNIT\n\
            echo systemd\n\
          else\n\
            if [ -f \"$home/server.pid\" ]; then kill \"$(cat \"$home/server.pid\")\" 2>/dev/null || true; sleep 1; fi\n\
-           nohup \"$bin\" $args >> \"$home/server.log\" 2>&1 < /dev/null &\n\
+           nohup \"$bin\" --bind 127.0.0.1:{port} --token-file \"$home/token\" --persistence \"$home/state.db\" --advertise {quoted_advertise} >> \"$home/server.log\" 2>&1 < /dev/null &\n\
            echo $! > \"$home/server.pid\"\n\
            echo process > \"$home/supervisor\"\n\
            echo process\n\
          fi\n\
-         echo '{tag}' > \"$home/current\"\n"
+         echo '{tag}' > \"$home/current\"\n\
+         printf '%s\\n' {quoted_advertise} > \"$home/advertise\"\n"
     )
 }
 
@@ -545,7 +547,7 @@ pub fn provision_with_fleet_join(
         runner,
         target,
         "Starting the worker",
-        &start_script(&tag, target.remote_port),
+        &start_script(&tag, target.remote_port, &advertise_url),
         &[],
     )?;
 
@@ -721,7 +723,7 @@ fn remove_script(delete_data: bool) -> String {
     let delete = if delete_data {
         "rm -rf \"$home\""
     } else {
-        "rm -rf \"$home/server\" \"$home/current\" \"$home/supervisor\" \"$home/server.pid\""
+        "rm -rf \"$home/server\" \"$home/current\" \"$home/advertise\" \"$home/supervisor\" \"$home/server.pid\""
     };
     format!(
         "home=\"$HOME/.loom\"\n\
