@@ -22,7 +22,7 @@ loom-model.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rmp-serde.workspace = true
-serde_bytes = "0.11"
+serde_bytes = "0.11.19"
 thiserror.workspace = true
 futures-util = { workspace = true, optional = true }
 log = { workspace = true, optional = true }
