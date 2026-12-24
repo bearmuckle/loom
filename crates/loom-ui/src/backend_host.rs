@@ -1,7 +1,7 @@
 //! The backend host service that owns the protocol connection worker.
 
-#[cfg(not(target_family = "wasm"))]
-use std::sync::mpsc::{self, Sender};
+#[cfg(all(not(target_family = "wasm"), test))]
+use std::sync::mpsc;
 
 use futures_channel::oneshot;
 use loom_core::{ErrorCode, LoomError, RequestId};
@@ -18,10 +18,10 @@ pub(crate) struct PendingResponse {
 impl PendingResponse {
     /// Awaits the worker's answer.
     ///
-    /// Natively this runs on a background OS thread and the underlying
-    /// worker call is a genuine blocking wait; in the browser it awaits a
-    /// channel fed by the WebSocket's `onmessage` callback. Either way,
-    /// callers just do `pending.wait().await`.
+    /// Natively this awaits a oneshot channel fed by the multiplexed native
+    /// WebSocket runtime; in the browser it awaits a channel fed by the
+    /// WebSocket's `onmessage` callback. Either way, callers just do
+    /// `pending.wait().await`.
     pub(crate) async fn wait(self) -> ResponseEnvelope {
         self.reply.await.unwrap_or_else(|_| {
             ResponseEnvelope::failure(
@@ -43,6 +43,8 @@ pub(crate) struct EventStream {
     /// Tells the worker to stop, on a transport that subscribed with it.
     #[cfg(target_family = "wasm")]
     pub(crate) _subscription: crate::browser::Subscription,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) _subscription: Option<loom_local::RemoteSubscription>,
 }
 
 /// A subscription a test answers itself.
@@ -54,21 +56,16 @@ pub(crate) struct TestSubscription {
 
 /// Owns the protocol connection.
 ///
-/// Natively, a dedicated worker thread executes requests in submission
-/// order, which also keeps the remote transport's single in-flight request
-/// contract; UI handlers submit a request and await a [`PendingResponse`] on
-/// a background task, so a handler never blocks the GPUI thread on backend
-/// latency. In the browser there is only one JS thread, so each submitted
-/// request is instead driven forward as its own cooperative task on that
-/// same thread; the browser transport already supports overlapping in-flight
-/// requests (it correlates responses by request id), so no additional
-/// serialization is needed there.
+/// Both native and browser builds multiplex overlapping in-flight requests and
+/// server-push subscriptions over one WebSocket connection, correlating answers
+/// by request id so UI handlers never block the GPUI thread or wait behind
+/// unrelated slow requests.
 #[derive(Clone)]
 pub(crate) struct BackendWorker {
     #[cfg(not(target_family = "wasm"))]
-    jobs: Sender<Job>,
+    connection: Option<ClientConnection>,
     #[cfg(all(not(target_family = "wasm"), test))]
-    test_connection: Option<ClientConnection>,
+    jobs: Option<mpsc::Sender<Job>>,
     #[cfg(all(not(target_family = "wasm"), test))]
     test_subscriptions: Option<mpsc::Sender<TestSubscription>>,
     #[cfg(target_family = "wasm")]
@@ -76,9 +73,7 @@ pub(crate) struct BackendWorker {
     secure_for_secrets: bool,
 }
 
-#[cfg(not(target_family = "wasm"))]
-// Test builds queue jobs without a worker thread, so nothing reads the fields.
-#[cfg_attr(test, allow(dead_code))]
+#[cfg(all(not(target_family = "wasm"), test))]
 pub(crate) struct Job {
     pub(crate) request: RequestEnvelope,
     pub(crate) reply: oneshot::Sender<ResponseEnvelope>,
@@ -91,8 +86,8 @@ impl BackendWorker {
         let (jobs, incoming) = mpsc::channel();
         (
             Self {
-                jobs,
-                test_connection: None,
+                connection: None,
+                jobs: Some(jobs),
                 test_subscriptions: None,
                 secure_for_secrets: true,
             },
@@ -110,32 +105,15 @@ impl BackendWorker {
         (worker, jobs, incoming)
     }
 
-    #[cfg(all(not(target_family = "wasm"), test))]
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn spawn(connection: ClientConnection) -> Self {
         let secure_for_secrets = connection.secure_for_secrets();
-        let (jobs, _incoming) = mpsc::channel::<Job>();
         Self {
-            jobs,
-            test_connection: Some(connection),
+            connection: Some(connection),
+            #[cfg(test)]
+            jobs: None,
+            #[cfg(test)]
             test_subscriptions: None,
-            secure_for_secrets,
-        }
-    }
-
-    #[cfg(all(not(target_family = "wasm"), not(test)))]
-    pub(crate) fn spawn(connection: ClientConnection) -> Self {
-        let secure_for_secrets = connection.secure_for_secrets();
-        let (jobs, incoming) = mpsc::channel::<Job>();
-        std::thread::spawn(move || {
-            while let Ok(job) = incoming.recv() {
-                let response = connection.request(job.request);
-                // A dropped receiver means the view stopped caring about this
-                // request; the backend has already applied it either way.
-                let _ = job.reply.send(response);
-            }
-        });
-        Self {
-            jobs,
             secure_for_secrets,
         }
     }
@@ -164,8 +142,7 @@ impl BackendWorker {
     }
 
     /// Asks the worker to push the answers to an events request, if this
-    /// transport and that worker can. The native transport carries one request
-    /// at a time and keeps polling.
+    /// transport and that worker can.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn subscribe(&self, request: RequestEnvelope) -> Option<EventStream> {
         #[cfg(test)]
@@ -174,10 +151,12 @@ impl BackendWorker {
             subscriptions
                 .send(TestSubscription { request, answers })
                 .ok()?;
-            return Some(EventStream { answers: receiver });
+            return Some(EventStream {
+                answers: receiver,
+                _subscription: None,
+            });
         }
-        let _ = request;
-        None
+        self.connection.as_ref()?.subscribe(request)
     }
 
     #[cfg(target_family = "wasm")]
@@ -189,23 +168,28 @@ impl BackendWorker {
     pub(crate) fn submit(&self, request: RequestEnvelope) -> PendingResponse {
         let request_id = request.request_id;
         let (reply, receiver) = oneshot::channel();
+        if let Some(connection) = &self.connection {
+            connection.submit(request, reply);
+            return PendingResponse {
+                request_id,
+                reply: receiver,
+            };
+        }
         #[cfg(test)]
-        if let Some(connection) = &self.test_connection {
-            let _ = reply.send(connection.request(request));
+        if let Some(jobs) = &self.jobs {
+            if jobs.send(Job { request, reply }).is_err() {
+                let (_, receiver) = oneshot::channel();
+                return PendingResponse {
+                    request_id,
+                    reply: receiver,
+                };
+            }
             return PendingResponse {
                 request_id,
                 reply: receiver,
             };
         }
-        if self.jobs.send(Job { request, reply }).is_err() {
-            // The worker thread is gone; return a receiver that will
-            // immediately resolve to the "stopped before answering" error.
-            let (_, receiver) = oneshot::channel();
-            return PendingResponse {
-                request_id,
-                reply: receiver,
-            };
-        }
+        let (_, receiver) = oneshot::channel();
         PendingResponse {
             request_id,
             reply: receiver,

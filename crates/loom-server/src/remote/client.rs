@@ -99,10 +99,14 @@ impl WebSocketTransport {
                 "invalid WebSocket URL; provide a valid ws:// or wss:// endpoint",
             )
         })?;
-        let value = format!("Bearer {}", self.bearer_token)
-            .parse()
-            .map_err(|_| LoomError::invalid_request("bearer token contains invalid characters"))?;
-        request.headers_mut().insert(AUTHORIZATION, value);
+        if !self.bearer_token.is_empty() {
+            let value = format!("Bearer {}", self.bearer_token)
+                .parse()
+                .map_err(|_| {
+                    LoomError::invalid_request("bearer token contains invalid characters")
+                })?;
+            request.headers_mut().insert(AUTHORIZATION, value);
+        }
         // The worker refuses a handshake that does not announce the wire
         // format, and this is the only place a native client can.
         request.headers_mut().insert(

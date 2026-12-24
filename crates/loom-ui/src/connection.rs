@@ -242,6 +242,55 @@ impl ClientConnection {
         )?))
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn subscribe(
+        &self,
+        request: RequestEnvelope,
+    ) -> Option<crate::backend_host::EventStream> {
+        match self {
+            Self::Remote(connection) => {
+                let (sender, answers) = futures_channel::mpsc::unbounded();
+                let subscription = connection.subscribe(request, move |response| {
+                    sender.unbounded_send(response).is_ok()
+                })?;
+                Some(crate::backend_host::EventStream {
+                    answers,
+                    _subscription: Some(subscription),
+                })
+            }
+            #[cfg(test)]
+            Self::InProcess(_) => None,
+            Self::Disconnected => None,
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn submit(
+        &self,
+        request: RequestEnvelope,
+        reply: futures_channel::oneshot::Sender<ResponseEnvelope>,
+    ) {
+        let request_id = request.request_id;
+        match self {
+            #[cfg(test)]
+            Self::InProcess(connection) => {
+                let _ = reply.send(connection.request(request));
+            }
+            Self::Remote(connection) => {
+                let timeout = request_timeout_for(&request.request);
+                connection.submit(request, timeout, move |response| {
+                    let _ = reply.send(response);
+                });
+            }
+            Self::Disconnected => {
+                let _ = reply.send(ResponseEnvelope::failure(
+                    request_id,
+                    LoomError::new(ErrorCode::RequestCancelled, "no worker is connected", true),
+                ));
+            }
+        }
+    }
+
     #[cfg(target_family = "wasm")]
     pub(crate) fn subscribe(
         &self,

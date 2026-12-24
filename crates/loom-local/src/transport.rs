@@ -77,7 +77,7 @@ pub fn resolve_max_frame_bytes(flag: Option<&str>, env: Option<&str>) -> Result<
 /// It names what the frame was, the request it belongs to, the received size,
 /// and the configured limit, because the failure is a size bound rather than
 /// corruption and the caller cannot otherwise tell which result to narrow.
-fn frame_too_large_error(
+pub(crate) fn frame_too_large_error(
     context: &str,
     request_id: RequestId,
     received: usize,
@@ -250,6 +250,22 @@ impl WebSocketConnection {
     /// login are permitted over it.
     pub fn secure_for_secrets(&self) -> bool {
         self.secure_for_secrets
+    }
+
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        tokio_tungstenite::WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
+        usize,
+        Duration,
+        Duration,
+    ) {
+        (
+            self.socket,
+            self.max_frame_bytes,
+            self.quiet_before_ping,
+            self.ping_deadline,
+        )
     }
     pub async fn request(&mut self, request: RequestEnvelope) -> Result<ResponseEnvelope> {
         let request_id = request.request_id;
@@ -447,7 +463,7 @@ fn apply_wire_protocol(request: &mut HandshakeRequest) -> Result<()> {
     Ok(())
 }
 
-fn socket_error(error: impl std::fmt::Display) -> LoomError {
+pub(crate) fn socket_error(error: impl std::fmt::Display) -> LoomError {
     LoomError::new(
         ErrorCode::RequestCancelled,
         format!("WebSocket transport failed: {error}"),
@@ -600,7 +616,7 @@ fn refuses_wire_format(error: &TungsteniteError) -> bool {
 }
 
 /// The refusal of a text frame, which only a peer of an older major sends.
-fn text_frame_error() -> LoomError {
+pub(crate) fn text_frame_error() -> LoomError {
     LoomError::new(
         ErrorCode::UnsupportedProtocol,
         format!(

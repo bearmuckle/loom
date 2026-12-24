@@ -27,7 +27,9 @@ pub mod ssh;
 mod transport;
 pub mod worker;
 
-pub use connection::{DEFAULT_REQUEST_TIMEOUT, RemoteConnection, RemoteConnectionOptions};
+pub use connection::{
+    DEFAULT_REQUEST_TIMEOUT, RemoteConnection, RemoteConnectionOptions, RemoteSubscription,
+};
 /// Whether the native WebSocket transport can negotiate TLS (`wss://`).
 ///
 /// Clients re-export this capability so they report what the transport can
@@ -907,5 +909,254 @@ mod tests {
                 .message
                 .contains("remove worker-node credential")
         );
+    }
+
+    #[test]
+    fn remote_connection_multiplexes_concurrent_requests_without_head_of_line_blocking() {
+        use futures_util::{SinkExt, StreamExt};
+        use loom_protocol::{
+            ClientRequest, ControlRequest, RequestEnvelope, ResponseEnvelope, ServerResponse,
+            WorkspaceResponse, decode_request, encode_response,
+        };
+        use tokio_tungstenite::tungstenite::{Message, http::header::SEC_WEBSOCKET_PROTOCOL};
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (got_first_tx, got_first_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_first_tx, release_first_rx) = tokio::sync::oneshot::channel::<()>();
+        let (url, server_task) = runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("ws://{}", listener.local_addr().unwrap());
+            let task = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = tokio_tungstenite::accept_hdr_async(
+                    stream,
+                    |_: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                     mut response: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                        response.headers_mut().insert(
+                            SEC_WEBSOCKET_PROTOCOL,
+                            loom_protocol::WIRE_SUBPROTOCOL.parse().unwrap(),
+                        );
+                        Ok(response)
+                    },
+                )
+                .await
+                .unwrap();
+
+                // Read first (slow) request, notify test so it submits the second,
+                // answer the second immediately, and only answer the first once
+                // the client confirms it already received the second response.
+                let first = match socket.next().await.unwrap().unwrap() {
+                    Message::Binary(bytes) => decode_request(&bytes).unwrap(),
+                    other => panic!("expected binary first request, got {other:?}"),
+                };
+                let _ = got_first_tx.send(());
+                let second = match socket.next().await.unwrap().unwrap() {
+                    Message::Binary(bytes) => decode_request(&bytes).unwrap(),
+                    other => panic!("expected binary second request, got {other:?}"),
+                };
+                let reply = |id| {
+                    encode_response(&ResponseEnvelope::success(
+                        id,
+                        ServerResponse::Workspace(WorkspaceResponse::Workspaces {
+                            workspaces: Vec::new(),
+                        }),
+                    ))
+                    .unwrap()
+                };
+                socket
+                    .send(Message::Binary(reply(second.request_id).into()))
+                    .await
+                    .unwrap();
+                let _ = release_first_rx.await;
+                socket
+                    .send(Message::Binary(reply(first.request_id).into()))
+                    .await
+                    .unwrap();
+            });
+            (url, task)
+        });
+
+        let connection =
+            RemoteConnection::connect(&url, "token", true, &RemoteConnectionOptions::default())
+                .unwrap();
+
+        let (order_tx, order_rx) = std::sync::mpsc::channel();
+        let req1 =
+            RequestEnvelope::new(ClientRequest::Control(ControlRequest::DiscoverCapabilities));
+        let req2 =
+            RequestEnvelope::new(ClientRequest::Control(ControlRequest::DiscoverCapabilities));
+        let id1 = req1.request_id;
+        let id2 = req2.request_id;
+
+        let tx1 = order_tx.clone();
+        connection.submit(req1, std::time::Duration::from_secs(5), move |response| {
+            let _ = tx1.send((1, response.request_id, response.result.is_ok()));
+        });
+        got_first_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("server should receive first request");
+        connection.submit(req2, std::time::Duration::from_secs(5), move |response| {
+            let _ = order_tx.send((2, response.request_id, response.result.is_ok()));
+        });
+
+        let first_finished = order_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("second request must complete without waiting on first");
+        assert_eq!(first_finished, (2, id2, true));
+        let _ = release_first_tx.send(());
+        let second_finished = order_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("first request must also complete");
+        assert_eq!(second_finished, (1, id1, true));
+        connection.close().unwrap();
+        runtime.block_on(server_task).unwrap();
+    }
+
+    #[test]
+    fn remote_connection_pushes_subscribed_events_and_cancels_on_drop() {
+        use loom_core::{Capability, CapabilitySet};
+        use loom_protocol::{
+            ActivityDetail, CURRENT_PROTOCOL_VERSION, ClientRequest, ControlRequest, EventsRequest,
+            EventsResponse, RequestEnvelope, ServerEvent, ServerResponse, SessionRequest,
+            SessionResponse, WorkspaceRequest, WorkspaceResponse,
+        };
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (url, token, server) = runtime.block_on(async {
+            let backend = loom_server::InProcessBackend::new();
+            let auth = Arc::new(loom_server::AuthTokenStore::new());
+            let token = auth
+                .insert("push-token", loom_server::AuthorizationScope::all())
+                .unwrap();
+            let server = loom_server::RemoteServer::new(
+                backend,
+                auth,
+                loom_server::RemoteServerConfig::local_ephemeral(),
+            )
+            .bind()
+            .await
+            .unwrap();
+            (server.websocket_url().to_owned(), token.token, server)
+        });
+
+        let connection =
+            RemoteConnection::connect(&url, &token, true, &RemoteConnectionOptions::default())
+                .unwrap();
+
+        connection
+            .request(RequestEnvelope::new(ClientRequest::Control(
+                ControlRequest::Negotiate {
+                    client_version: CURRENT_PROTOCOL_VERSION,
+                    capabilities: CapabilitySet::new([
+                        Capability::ManageWorkspaces,
+                        Capability::CreateAgentSession,
+                        Capability::ReadAgentSession,
+                        Capability::ControlAgentSession,
+                        Capability::SubscribeSessionEvents,
+                    ]),
+                },
+            )))
+            .result
+            .unwrap();
+
+        let workspace_id = match connection
+            .request(RequestEnvelope::new(ClientRequest::Workspace(
+                WorkspaceRequest::CreateWorkspace {
+                    name: "push-test".to_owned(),
+                },
+            )))
+            .result
+            .unwrap()
+        {
+            ServerResponse::Workspace(WorkspaceResponse::WorkspaceCreated(workspace)) => {
+                workspace.id
+            }
+            other => panic!("unexpected workspace response: {other:?}"),
+        };
+
+        let session_id = match connection
+            .request(RequestEnvelope::new(ClientRequest::Workspace(
+                WorkspaceRequest::CreateAgentSessionInWorkspace {
+                    workspace_id,
+                    name: "initial".to_owned(),
+                },
+            )))
+            .result
+            .unwrap()
+        {
+            ServerResponse::Session(SessionResponse::AgentSessionCreated(session)) => session.id,
+            other => panic!("unexpected session response: {other:?}"),
+        };
+
+        let (pushed_tx, pushed_rx) = std::sync::mpsc::channel();
+        let subscription = connection
+            .subscribe(
+                RequestEnvelope::new(ClientRequest::Events(EventsRequest::GetSessionEvents {
+                    activity_detail: ActivityDetail::Full,
+                    session_id: Some(session_id),
+                    workspace_id: None,
+                    after_sequence: None,
+                    stream_epoch: None,
+                })),
+                move |response| pushed_tx.send(response).is_ok(),
+            )
+            .expect("subscription should start on live connection");
+
+        // Trigger a session rename over the same multiplexed connection.
+        connection
+            .request(RequestEnvelope::new(ClientRequest::Session(
+                SessionRequest::RenameAgentSession {
+                    session_id,
+                    name: "renamed-live".to_owned(),
+                },
+            )))
+            .result
+            .unwrap();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut saw_rename = false;
+        while std::time::Instant::now() < deadline {
+            let Ok(response) = pushed_rx.recv_timeout(std::time::Duration::from_millis(200)) else {
+                continue;
+            };
+            let events = match response.result.unwrap() {
+                ServerResponse::Events(EventsResponse::SessionEvents { events, .. }) => events,
+                ServerResponse::Events(EventsResponse::SessionEventsSnapshot {
+                    events, ..
+                }) => events,
+                other => panic!("unexpected pushed response: {other:?}"),
+            };
+            if events.iter().any(|envelope| {
+                matches!(
+                    &envelope.event,
+                    ServerEvent::AgentSessionRenamed { name, .. } if name == "renamed-live"
+                )
+            }) {
+                saw_rename = true;
+                break;
+            }
+        }
+        assert!(
+            saw_rename,
+            "expected live pushed AgentSessionRenamed event over native subscription"
+        );
+
+        // Dropping the subscription cancels it cleanly while keeping the socket usable.
+        drop(subscription);
+        connection
+            .request(RequestEnvelope::new(ClientRequest::Control(
+                ControlRequest::DiscoverCapabilities,
+            )))
+            .result
+            .unwrap();
+
+        connection.close().unwrap();
+        runtime.block_on(server.stop()).unwrap();
     }
 }
