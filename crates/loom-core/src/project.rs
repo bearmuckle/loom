@@ -687,6 +687,148 @@ pub struct AgentMessageDraft {
     pub body: String,
 }
 
+/// Why moving a project's stored state to another worker would leave
+/// something behind. The move never carries working files, so each of these is
+/// state the person has to re-establish, or lose.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum ProjectMigrationWarningKind {
+    /// A Git checkout holds uncommitted files or commits no remote has.
+    LocalGitState(crate::GitLocalState),
+    /// A folder of the source worker mounted into the session. It stays on
+    /// that worker's disk.
+    MountedFolder { source: String },
+    /// The checkout could not be inspected, so nothing can be said about it.
+    Unreadable { reason: String },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ProjectMigrationWarning {
+    pub session_id: AgentSessionId,
+    /// The checkout's path inside the session, or the mount point.
+    pub location: String,
+    pub kind: ProjectMigrationWarningKind,
+}
+
+/// A repository or folder a moved session had attached. Its files stay on the
+/// source worker, so the target drops the attachment and reports it here to be
+/// attached again.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ProjectDetachedSource {
+    pub session_id: AgentSessionId,
+    /// Where it was inside the session.
+    pub path: String,
+    /// What was attached: a clone URL or a folder of the source worker.
+    pub source: String,
+}
+
+/// Whether `source` names a remote Git repository URL that Loom can clone on
+/// another worker (`https://` or `ssh://`), as opposed to a local filesystem
+/// path, `file://` URL, or legacy display name such as `owner/repo`.
+pub fn is_remote_repository_source(source: &str) -> bool {
+    let trimmed = source.trim();
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty() && matches!(scheme.to_ascii_lowercase().as_str(), "https" | "ssh")
+}
+
+/// Partition of a moved project's detached sources into remote Git repositories
+/// that the client/CLI will re-clone onto the target worker and remaining
+/// local-only entries that stay detached.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ProjectMigrationReattachPlan {
+    /// Remote Git repositories to re-attach to `project_id` on the target
+    /// worker, in order and deduplicated by relative checkout path.
+    pub repositories: Vec<ProjectDetachedSource>,
+    /// Detached entries that will not be re-cloned automatically (mounted
+    /// folders, local-path repositories, or non-root entries).
+    pub remaining_detached: Vec<ProjectDetachedSource>,
+}
+
+/// Plans which detached sources of a moved project should be automatically
+/// re-cloned on the target worker.
+///
+/// `source_repositories` are `(path, source)` pairs read from the source
+/// worker's `ListSessionRepositories` for `project_id` before archiving (which
+/// resolves legacy display-name records from their checkout's `origin` URL).
+/// `mounted_paths` are the project root's mounted local directory paths; any
+/// repository inside a mounted directory stayed on the source worker and is
+/// excluded from automatic cloning.
+pub fn plan_project_migration_reattachments(
+    project_id: AgentSessionId,
+    mounted_paths: &[String],
+    source_repositories: &[(String, String)],
+    detached: Vec<ProjectDetachedSource>,
+) -> ProjectMigrationReattachPlan {
+    let is_mounted = |path: &str| {
+        mounted_paths
+            .iter()
+            .any(|mount| path == mount || path.starts_with(&format!("{mount}/")))
+    };
+
+    let mut repositories: Vec<ProjectDetachedSource> = Vec::new();
+    for (path, url) in source_repositories {
+        if !is_mounted(path)
+            && is_remote_repository_source(url)
+            && !repositories.iter().any(|existing| existing.path == *path)
+        {
+            repositories.push(ProjectDetachedSource {
+                session_id: project_id,
+                path: path.clone(),
+                source: url.clone(),
+            });
+        }
+    }
+    for entry in &detached {
+        if entry.session_id == project_id
+            && !is_mounted(&entry.path)
+            && is_remote_repository_source(&entry.source)
+            && !repositories
+                .iter()
+                .any(|existing| existing.path == entry.path)
+        {
+            repositories.push(entry.clone());
+        }
+    }
+
+    let remaining_detached = detached
+        .into_iter()
+        .filter(|entry| {
+            !(entry.session_id == project_id
+                && repositories.iter().any(|repo| repo.path == entry.path))
+        })
+        .collect();
+
+    ProjectMigrationReattachPlan {
+        repositories,
+        remaining_detached,
+    }
+}
+
+/// What a move of one project would do, read without changing anything.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ProjectMigrationPreflight {
+    pub project_id: AgentSessionId,
+    pub session_count: u32,
+    /// Conditions that refuse the move: work that is still running.
+    pub blockers: Vec<String>,
+    /// State the move leaves behind. A move with any warning needs the
+    /// caller to acknowledge it.
+    pub warnings: Vec<ProjectMigrationWarning>,
+}
+
+impl ProjectMigrationPreflight {
+    pub fn can_move(&self) -> bool {
+        self.blockers.is_empty()
+    }
+
+    pub fn needs_acknowledgement(&self) -> bool {
+        !self.warnings.is_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ProjectAgentRecord, ProjectSnapshot};
@@ -1285,147 +1427,5 @@ mod tests {
                 "'{refused}' must be refused"
             );
         }
-    }
-}
-
-/// Why moving a project's stored state to another worker would leave
-/// something behind. The move never carries working files, so each of these is
-/// state the person has to re-establish, or lose.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "type", content = "data", rename_all = "snake_case")]
-pub enum ProjectMigrationWarningKind {
-    /// A Git checkout holds uncommitted files or commits no remote has.
-    LocalGitState(crate::GitLocalState),
-    /// A folder of the source worker mounted into the session. It stays on
-    /// that worker's disk.
-    MountedFolder { source: String },
-    /// The checkout could not be inspected, so nothing can be said about it.
-    Unreadable { reason: String },
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct ProjectMigrationWarning {
-    pub session_id: AgentSessionId,
-    /// The checkout's path inside the session, or the mount point.
-    pub location: String,
-    pub kind: ProjectMigrationWarningKind,
-}
-
-/// A repository or folder a moved session had attached. Its files stay on the
-/// source worker, so the target drops the attachment and reports it here to be
-/// attached again.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct ProjectDetachedSource {
-    pub session_id: AgentSessionId,
-    /// Where it was inside the session.
-    pub path: String,
-    /// What was attached: a clone URL or a folder of the source worker.
-    pub source: String,
-}
-
-/// Whether `source` names a remote Git repository URL that Loom can clone on
-/// another worker (`https://` or `ssh://`), as opposed to a local filesystem
-/// path, `file://` URL, or legacy display name such as `owner/repo`.
-pub fn is_remote_repository_source(source: &str) -> bool {
-    let trimmed = source.trim();
-    let Some((scheme, rest)) = trimmed.split_once("://") else {
-        return false;
-    };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    !host.is_empty() && matches!(scheme.to_ascii_lowercase().as_str(), "https" | "ssh")
-}
-
-/// Partition of a moved project's detached sources into remote Git repositories
-/// that the client/CLI will re-clone onto the target worker and remaining
-/// local-only entries that stay detached.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct ProjectMigrationReattachPlan {
-    /// Remote Git repositories to re-attach to `project_id` on the target
-    /// worker, in order and deduplicated by relative checkout path.
-    pub repositories: Vec<ProjectDetachedSource>,
-    /// Detached entries that will not be re-cloned automatically (mounted
-    /// folders, local-path repositories, or non-root entries).
-    pub remaining_detached: Vec<ProjectDetachedSource>,
-}
-
-/// Plans which detached sources of a moved project should be automatically
-/// re-cloned on the target worker.
-///
-/// `source_repositories` are `(path, source)` pairs read from the source
-/// worker's `ListSessionRepositories` for `project_id` before archiving (which
-/// resolves legacy display-name records from their checkout's `origin` URL).
-/// `mounted_paths` are the project root's mounted local directory paths; any
-/// repository inside a mounted directory stayed on the source worker and is
-/// excluded from automatic cloning.
-pub fn plan_project_migration_reattachments(
-    project_id: AgentSessionId,
-    mounted_paths: &[String],
-    source_repositories: &[(String, String)],
-    detached: Vec<ProjectDetachedSource>,
-) -> ProjectMigrationReattachPlan {
-    let is_mounted = |path: &str| {
-        mounted_paths
-            .iter()
-            .any(|mount| path == mount || path.starts_with(&format!("{mount}/")))
-    };
-
-    let mut repositories: Vec<ProjectDetachedSource> = Vec::new();
-    for (path, url) in source_repositories {
-        if !is_mounted(path)
-            && is_remote_repository_source(url)
-            && !repositories.iter().any(|existing| existing.path == *path)
-        {
-            repositories.push(ProjectDetachedSource {
-                session_id: project_id,
-                path: path.clone(),
-                source: url.clone(),
-            });
-        }
-    }
-    for entry in &detached {
-        if entry.session_id == project_id
-            && !is_mounted(&entry.path)
-            && is_remote_repository_source(&entry.source)
-            && !repositories
-                .iter()
-                .any(|existing| existing.path == entry.path)
-        {
-            repositories.push(entry.clone());
-        }
-    }
-
-    let remaining_detached = detached
-        .into_iter()
-        .filter(|entry| {
-            !(entry.session_id == project_id
-                && repositories.iter().any(|repo| repo.path == entry.path))
-        })
-        .collect();
-
-    ProjectMigrationReattachPlan {
-        repositories,
-        remaining_detached,
-    }
-}
-
-/// What a move of one project would do, read without changing anything.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct ProjectMigrationPreflight {
-    pub project_id: AgentSessionId,
-    pub session_count: u32,
-    /// Conditions that refuse the move: work that is still running.
-    pub blockers: Vec<String>,
-    /// State the move leaves behind. A move with any warning needs the
-    /// caller to acknowledge it.
-    pub warnings: Vec<ProjectMigrationWarning>,
-}
-
-impl ProjectMigrationPreflight {
-    pub fn can_move(&self) -> bool {
-        self.blockers.is_empty()
-    }
-
-    pub fn needs_acknowledgement(&self) -> bool {
-        !self.warnings.is_empty()
     }
 }
