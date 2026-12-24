@@ -336,6 +336,28 @@ pub(super) async fn health_handler(State(state): State<RemoteState>) -> impl Int
 /// request logs, referrers, or the address bar.
 pub(super) const BEARER_SUBPROTOCOL_PREFIX: &str = "loom.bearer.";
 
+/// Hard WebSocket frame/message cap for unauthenticated pre-login connections
+/// (GitHub sign-in and fleet enrollment exchanges are small; never allow the
+/// default 64 MiB tungstenite buffer before authentication).
+const PRE_LOGIN_MAX_WS_MESSAGE_BYTES: usize = 256 * 1024;
+/// Extra headroom above `max_frame_bytes` so moderately oversized frames can
+/// still be correlated by request id and answered with a structured
+/// `PayloadTooLarge` error while capping tungstenite's allocation.
+const OVERSIZED_CORRELATION_HEADROOM_BYTES: usize = 64 * 1024;
+/// Absolute upper bound on tungstenite's buffered WebSocket message size.
+const HARD_MAX_WS_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+
+fn ws_message_hard_limit(max_frame_bytes: usize, pre_login: bool) -> usize {
+    if pre_login {
+        PRE_LOGIN_MAX_WS_MESSAGE_BYTES
+    } else {
+        max_frame_bytes
+            .saturating_mul(2)
+            .saturating_add(OVERSIZED_CORRELATION_HEADROOM_BYTES)
+            .min(HARD_MAX_WS_MESSAGE_BYTES)
+    }
+}
+
 pub(super) async fn websocket_handler(
     mut upgrade: WebSocketUpgrade,
     headers: HeaderMap,
@@ -370,9 +392,13 @@ pub(super) async fn websocket_handler(
         Err(error) if allow_pre_login && error.code == ErrorCode::AuthenticationRequired => None,
         Err(error) => return auth_error_response(error),
     };
+    let ws_limit = ws_message_hard_limit(state.config.max_frame_bytes, auth.is_none());
     // A client that offered subprotocols rejects an upgrade that selects none.
     // The wire format is selected, so the credential is never echoed back.
-    upgrade = upgrade.protocols([loom_protocol::WIRE_SUBPROTOCOL]);
+    upgrade = upgrade
+        .protocols([loom_protocol::WIRE_SUBPROTOCOL])
+        .max_message_size(ws_limit)
+        .max_frame_size(ws_limit);
     let anonymous = match &auth {
         Some(_) => None,
         None => match Arc::clone(&state.anonymous).try_acquire_owned() {
@@ -853,7 +879,13 @@ pub(super) async fn process_frame(
     let max_frame_bytes = limits.max_frame_bytes;
     let received = loom_protocol::frame_len(bytes);
     if received > max_frame_bytes {
-        if let Some(request_id) = frame_request_id(bytes) {
+        let correlation_cap = max_frame_bytes
+            .saturating_mul(2)
+            .saturating_add(OVERSIZED_CORRELATION_HEADROOM_BYTES)
+            .min(HARD_MAX_WS_MESSAGE_BYTES);
+        if received <= correlation_cap
+            && let Some(request_id) = frame_request_id(bytes)
+        {
             let response = ResponseEnvelope::failure(
                 request_id,
                 frame_too_large_error("WebSocket frame", request_id, received, max_frame_bytes),

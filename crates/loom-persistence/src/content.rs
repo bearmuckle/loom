@@ -405,6 +405,11 @@ pub(crate) fn collect_unused_content(
                 SELECT 1 FROM run_messages
                 WHERE run_messages.content_hash=content_objects.hash
              ) AND NOT EXISTS (
+                SELECT 1 FROM run_messages, json_each(run_messages.fragments) AS frag
+                WHERE run_messages.fragments IS NOT NULL
+                  AND run_messages.fragments <> '[]'
+                  AND lower(hex(content_objects.hash)) = lower(json_extract(frag.value, '$.content_hash'))
+             ) AND NOT EXISTS (
                 SELECT 1 FROM run_context_checkpoints
                 WHERE run_context_checkpoints.summary_hash=content_objects.hash
              ) AND NOT EXISTS (

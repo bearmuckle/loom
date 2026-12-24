@@ -1780,6 +1780,51 @@ async fn tls_end_to_end_handshake_succeeds_with_the_ca_and_fails_without_it() {
 }
 
 #[tokio::test]
+async fn stalled_tls_client_does_not_block_other_tls_handshakes() {
+    let backend = InProcessBackend::new();
+    let auth = Arc::new(AuthTokenStore::new());
+    let token = auth
+        .insert("tls-concurrent-token", AuthorizationScope::all())
+        .unwrap();
+    let server = RemoteServer::new(
+        backend,
+        auth,
+        RemoteServerConfig {
+            tls: Some(ServerTlsConfig::from_pem(TEST_CERT_PEM, TEST_KEY_PEM)),
+            ..RemoteServerConfig::local_ephemeral()
+        },
+    )
+    .bind()
+    .await
+    .unwrap();
+
+    // Open a raw TCP socket and send nothing, stalling its TLS handshake.
+    let _stalled = tokio::net::TcpStream::connect(server.local_addr())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // A second legitimate TLS client must still complete its handshake promptly
+    // (well under the 10-second TLS_HANDSHAKE_TIMEOUT).
+    let started = std::time::Instant::now();
+    let mut connection = tokio::time::timeout(
+        Duration::from_secs(3),
+        WebSocketTransport::new(server.websocket_url(), token.token.clone())
+            .with_ca_certificate_pem(TEST_CA_PEM)
+            .unwrap()
+            .connect(),
+    )
+    .await
+    .expect("legitimate TLS client must not be blocked by a stalled peer")
+    .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(3));
+    negotiate(&mut connection).await;
+
+    drop(connection);
+    server.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn plaintext_remote_endpoints_require_the_insecure_opt_in() {
     let error = match WebSocketTransport::new("ws://worker.example:8765/ws", "remote-test-token")
         .connect()

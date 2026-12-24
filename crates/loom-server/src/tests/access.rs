@@ -1252,3 +1252,95 @@ fn a_named_administrator_configures_the_worker_like_an_operator() {
         .is_ok()
     );
 }
+
+#[test]
+fn pre_login_sign_in_enforces_session_roles_admin_guards_and_host_fs_isolation() {
+    let backend = InProcessBackend::new();
+    let people = People::new(backend.clone());
+    let owner = person("Owner");
+    let guest = person("Guest");
+
+    let owner_conn = people.connect(&owner);
+    let owner_session = create_session(&owner_conn);
+
+    // Simulate a remote pre-login socket that completed GitHub sign-in on the
+    // same connection (so `auth_session()` is still `None`, only `participant`
+    // is bound).
+    let pre_login_guest = backend.connect_pre_login();
+    negotiate(&pre_login_guest);
+    pre_login_guest.bind_participant(guest.clone()).unwrap();
+    let guest_session = create_session(&pre_login_guest);
+
+    // 1. Pre-login signed-in guest MUST NOT bypass session-role checks on
+    //    another person's session.
+    denied(read(&pre_login_guest, owner_session));
+    denied(rename(&pre_login_guest, owner_session));
+    assert!(read(&pre_login_guest, guest_session).is_ok());
+
+    // 2. Non-admin participants (both pre-login and person-token) cannot mutate
+    //    worker-wide providers, archive retention, or workspace settings.
+    let workspace_id = backend
+        .sessions()
+        .unwrap()
+        .get(guest_session)
+        .unwrap()
+        .workspace_id;
+    let admin_requests = || {
+        vec![
+            ClientRequest::Provider(ProviderRequest::ConfigureOpenAiCompatibleProvider {
+                provider_id: loom_model::ProviderId::new("custom"),
+                endpoint: "https://example.invalid/v1".to_owned(),
+                models: vec![ModelId::new("gpt-4.1")],
+            }),
+            ClientRequest::Provider(ProviderRequest::RemoveProvider {
+                provider_id: loom_model::ProviderId::new("custom"),
+            }),
+            ClientRequest::Control(ControlRequest::SetArchiveRetentionPolicy {
+                policy: loom_core::ArchiveRetentionPolicy::default(),
+            }),
+            ClientRequest::Workspace(WorkspaceRequest::SetWorkspaceConfigForWorkspace {
+                workspace_id,
+                config: loom_core::WorkspaceConfig::default(),
+            }),
+            ClientRequest::Workspace(WorkspaceRequest::RenameWorkspace {
+                workspace_id,
+                name: "Hijacked".to_owned(),
+            }),
+        ]
+    };
+    let token_guest = people.connect(&guest);
+    for req in admin_requests() {
+        denied(send(&pre_login_guest, req));
+    }
+    for req in admin_requests() {
+        denied(send(&token_guest, req));
+    }
+
+    // 3. Non-admin participants cannot attach or import arbitrary local paths
+    //    from the worker host filesystem even on a session they own.
+    let host_dir = std::env::temp_dir().display().to_string();
+    for conn in [&pre_login_guest, &token_guest] {
+        for req in [
+            ClientRequest::Filesystem(FilesystemRequest::AttachSessionDirectory {
+                session_id: guest_session,
+                source: host_dir.clone(),
+                path: "mounted".to_owned(),
+            }),
+            ClientRequest::Filesystem(FilesystemRequest::ImportSessionDirectory {
+                session_id: guest_session,
+                source: host_dir.clone(),
+                path: "imported".to_owned(),
+            }),
+            ClientRequest::Repository(RepositoryRequest::AttachSessionRepository {
+                session_id: guest_session,
+                source: host_dir.clone(),
+                path: "local-repo".to_owned(),
+                revision: None,
+                reuse_local: false,
+            }),
+        ] {
+            let err = send(conn, req).unwrap_err();
+            assert_eq!(err.code, ErrorCode::WorkspaceAccessDenied, "{err:?}");
+        }
+    }
+}

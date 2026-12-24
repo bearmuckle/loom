@@ -510,3 +510,79 @@ fn run_checkpoint_collects_content_orphaned_by_its_own_transcript_reset() {
     drop(persistence);
     fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn content_gc_keeps_objects_referenced_by_run_message_fragments() {
+    let path = std::env::temp_dir().join(format!("loom-persistence-frag-{}.db", Uuid::new_v4()));
+    let connection = Connection::open(&path).unwrap();
+    initialize_schema(&connection).unwrap();
+
+    let transaction = connection.unchecked_transaction().unwrap();
+    let fragment_hash =
+        store_content(&transaction, b"streamed assistant fragment kept alive").unwrap();
+    let orphan_hash = store_content(&transaction, b"unreferenced object to collect").unwrap();
+    transaction.commit().unwrap();
+
+    let run_id = [3u8; 16];
+    let session_id = [4u8; 16];
+    connection
+        .execute(
+            "INSERT INTO sessions(id, workspace_id, name, state, created_at, updated_at)
+             VALUES (?1, ?2, 'frag gc session', 'idle', 1, 1)",
+            params![session_id.as_slice(), [1u8; 16].as_slice()],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO run_summaries(
+                run_id, session_id, attempt_id, control_revision, state, started_at,
+                updated_at, task, model, input_tokens, output_tokens, cached_input_tokens,
+                tool_calls, cost_micros, elapsed_ms)
+             VALUES (?1, ?2, ?3, 0, 'executing', 1, 1, 'frag gc run', 'model', 0, 0, 0, 0, 0, 0)",
+            params![
+                run_id.as_slice(),
+                session_id.as_slice(),
+                [5u8; 16].as_slice()
+            ],
+        )
+        .unwrap();
+    let fragments_json = serde_json::to_string(&vec![crate::StoredFragment {
+        fragment_ordinal: 0,
+        byte_offset: 0,
+        byte_length: 36,
+        content_hash: encode_hash_hex(&fragment_hash),
+    }])
+    .unwrap();
+    connection
+        .execute(
+            "INSERT INTO run_messages(
+                run_id, session_id, ordinal, timeline_ordinal, role, content_hash,
+                tool_calls, fragments)
+             VALUES (?1, ?2, 0, 0, 'assistant', NULL, '[]', ?3)",
+            params![run_id.as_slice(), session_id.as_slice(), fragments_json],
+        )
+        .unwrap();
+
+    let transaction = connection.unchecked_transaction().unwrap();
+    for hash in [&fragment_hash, &orphan_hash] {
+        transaction
+            .execute(
+                "INSERT OR IGNORE INTO content_gc_candidates(kind, hash) VALUES ('object', ?1)",
+                [hash.as_slice()],
+            )
+            .unwrap();
+    }
+    collect_unused_content(&transaction, 256).unwrap();
+    transaction.commit().unwrap();
+
+    let remaining: Vec<Vec<u8>> = connection
+        .prepare("SELECT hash FROM content_objects")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<std::result::Result<_, _>>()
+        .unwrap();
+    assert_eq!(remaining, vec![fragment_hash]);
+    drop(connection);
+    let _ = fs::remove_file(path);
+}

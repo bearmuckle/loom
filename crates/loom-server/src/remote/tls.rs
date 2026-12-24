@@ -100,17 +100,31 @@ impl ServerTlsConfig {
     }
 }
 
-/// A listening socket that completes a TLS handshake with every accepted
-/// connection, so `axum::serve` handles `wss://` and `/health` over TLS with the
-/// same router as the plaintext listener.
+/// Maximum number of concurrent in-flight TLS handshakes accepted off the
+/// listening socket before additional sockets are dropped for backpressure.
+const MAX_CONCURRENT_TLS_HANDSHAKES: usize = 64;
+
+/// A listening socket that completes TLS handshakes concurrently off the
+/// accept loop, so a single stalled TCP peer cannot block `/health` probes or
+/// other incoming `wss://` clients.
 pub(super) struct TlsListener {
     pub(super) listener: TcpListener,
     pub(super) acceptor: TlsAcceptor,
+    handshake_permits: Arc<tokio::sync::Semaphore>,
+    ready_tx: tokio::sync::mpsc::Sender<(tokio_rustls::server::TlsStream<TcpStream>, SocketAddr)>,
+    ready_rx: tokio::sync::mpsc::Receiver<(tokio_rustls::server::TlsStream<TcpStream>, SocketAddr)>,
 }
 
 impl TlsListener {
     pub(super) fn new(listener: TcpListener, acceptor: TlsAcceptor) -> Self {
-        Self { listener, acceptor }
+        let (ready_tx, ready_rx) = tokio::sync::mpsc::channel(MAX_CONCURRENT_TLS_HANDSHAKES);
+        Self {
+            listener,
+            acceptor,
+            handshake_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_TLS_HANDSHAKES)),
+            ready_tx,
+            ready_rx,
+        }
     }
 }
 
@@ -120,23 +134,44 @@ impl axum::serve::Listener for TlsListener {
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
-            let (stream, address) = match self.listener.accept().await {
-                Ok(accepted) => accepted,
-                Err(error) => {
-                    log::warn!("TLS listener could not accept a connection: {error}");
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    continue;
+            tokio::select! {
+                biased;
+                Some(ready) = self.ready_rx.recv() => {
+                    return ready;
                 }
-            };
-            // A client that never finishes the handshake must not hold the
-            // accept loop, so cap how long the handshake may take.
-            match timeout(TLS_HANDSHAKE_TIMEOUT, self.acceptor.accept(stream)).await {
-                Ok(Ok(stream)) => return (stream, address),
-                Ok(Err(error)) => {
-                    log::warn!("TLS handshake with {address} failed: {error}");
-                }
-                Err(_) => {
-                    log::warn!("TLS handshake with {address} timed out");
+                accepted = self.listener.accept() => {
+                    let (stream, address) = match accepted {
+                        Ok(accepted) => accepted,
+                        Err(error) => {
+                            log::warn!("TLS listener could not accept a connection: {error}");
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            continue;
+                        }
+                    };
+                    let Ok(permit) = Arc::clone(&self.handshake_permits).try_acquire_owned() else {
+                        log::warn!(
+                            "dropping TLS connection from {address}: {MAX_CONCURRENT_TLS_HANDSHAKES} handshakes already in flight"
+                        );
+                        continue;
+                    };
+                    let acceptor = self.acceptor.clone();
+                    let ready_tx = self.ready_tx.clone();
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        // A client that never finishes the handshake is timed out
+                        // inside its own task without holding the accept loop.
+                        match timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+                            Ok(Ok(tls_stream)) => {
+                                let _ = ready_tx.send((tls_stream, address)).await;
+                            }
+                            Ok(Err(error)) => {
+                                log::warn!("TLS handshake with {address} failed: {error}");
+                            }
+                            Err(_) => {
+                                log::warn!("TLS handshake with {address} timed out");
+                            }
+                        }
+                    });
                 }
             }
         }

@@ -341,10 +341,14 @@ impl InProcessBackend {
                     display_name: display_name.clone(),
                 }),
             };
+            let scope = match &participant {
+                Some(identity) => self.person_token_scope(identity),
+                None => AuthorizationScope::all(),
+            };
             let _ = store.upsert_hashed_token(
                 format!("fleet-device:{}", device.device_id),
                 device.token_sha256,
-                AuthorizationScope::all(),
+                scope,
                 participant,
                 device.revoked_at.is_some(),
             );

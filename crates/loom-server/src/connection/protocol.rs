@@ -557,9 +557,17 @@ impl InProcessConnection {
         // A connection accepted without a credential because GitHub sign-in is
         // enabled may do nothing but sign in until a person is bound to it.
         self.require_sign_in_for(request)?;
-        let Some(auth) = self.auth_session() else {
-            return Ok(());
-        };
+        if let Some(auth) = self.auth_session() {
+            self.authorize_token_scope(&auth, request)?;
+        }
+        // Always enforce participant session roles, worker-admin restrictions,
+        // and participant host-filesystem boundaries — even on pre-login
+        // connections that completed GitHub sign-in on this socket (where
+        // `auth_session()` is still `None`).
+        self.authorize_session_role(request)
+    }
+
+    fn authorize_token_scope(&self, auth: &AuthSession, request: &ClientRequest) -> Result<()> {
         if let Some(capability) = request.required_capability()
             && !auth.scope().allows_capability(capability)
         {
@@ -598,7 +606,7 @@ impl InProcessConnection {
                     ));
                 }
                 let snapshot = self.load_project_snapshot(*project_id)?;
-                self.authorize_project_snapshot(&auth, &snapshot)?;
+                self.authorize_project_snapshot(auth, &snapshot)?;
             }
             ClientRequest::Project(ProjectRequest::GetProjectSnapshotsForSessions {
                 session_ids,
@@ -645,7 +653,7 @@ impl InProcessConnection {
                     ));
                 }
                 let snapshot = self.load_project_snapshot_for_session(*session_id)?;
-                self.authorize_project_snapshot(&auth, &snapshot)?;
+                self.authorize_project_snapshot(auth, &snapshot)?;
             }
             ClientRequest::Workspace(WorkspaceRequest::RegisterWorkspace { workspace }) => {
                 if auth.scope().sessions.is_some() {
@@ -1241,7 +1249,7 @@ impl InProcessConnection {
                 false,
             ));
         }
-        self.authorize_session_role(request)
+        Ok(())
     }
 
     /// Holds a connection bound to a person to their role in the session the
@@ -1259,15 +1267,15 @@ impl InProcessConnection {
         let Some(participant) = self.participant() else {
             return Ok(());
         };
+        let is_named_admin = self
+            .backend
+            .identity
+            .config()
+            .is_admin_login(&participant.display_name);
         if Self::is_worker_credential_admin(request) {
             // An administrator the operator named with `--admin-login` manages
             // the worker-wide configuration like an operator connection does.
-            if self
-                .backend
-                .identity
-                .config()
-                .is_admin_login(&participant.display_name)
-            {
+            if is_named_admin {
                 return Ok(());
             }
             return Err(LoomError::new(
@@ -1275,6 +1283,31 @@ impl InProcessConnection {
                 "worker provider configuration and credentials are managed by the worker \
                  administrator, not by participant connections; start the worker with \
                  --admin-login <your GitHub login> or connect with an operator token",
+                false,
+            ));
+        }
+        // Non-admin participant connections (whether over a person token, a
+        // participant fleet device token, or a pre-login GitHub sign-in
+        // socket) cannot mount or import arbitrary local paths from the worker
+        // host filesystem.
+        if !is_named_admin
+            && let ClientRequest::Repository(RepositoryRequest::AttachSessionRepository {
+                source,
+                ..
+            })
+            | ClientRequest::Filesystem(FilesystemRequest::ImportSessionDirectory {
+                source,
+                ..
+            })
+            | ClientRequest::Filesystem(FilesystemRequest::AttachSessionDirectory {
+                source,
+                ..
+            }) = request
+            && Path::new(source).is_absolute()
+        {
+            return Err(LoomError::new(
+                ErrorCode::WorkspaceAccessDenied,
+                "participant connections cannot access local paths on the worker host",
                 false,
             ));
         }
@@ -1326,9 +1359,10 @@ impl InProcessConnection {
         }
     }
 
-    /// Requests that read or change the worker-wide provider configuration or
-    /// its shared credentials. A connection bound to a person may not make
-    /// them; only an operator (administrator) connection may.
+    /// Requests that read or change worker-wide provider configuration, shared
+    /// credentials, archive retention policy, or workspace settings. A
+    /// connection bound to a person may not make them; only an operator (or
+    /// `--admin-login` administrator) may.
     ///
     /// `StartGitHubCopilotLogin` is not among them: a person's sign-in creates
     /// a new version of that person's own credential instead of replacing the
@@ -1339,13 +1373,19 @@ impl InProcessConnection {
             ClientRequest::Provider(
                 ProviderRequest::ConfigureGitHubCopilot { .. }
                     | ProviderRequest::ConfigureApiKeyProvider { .. }
+                    | ProviderRequest::ConfigureOpenAiCompatibleProvider { .. }
                     | ProviderRequest::RemoveApiKeyProvider { .. }
+                    | ProviderRequest::RemoveProvider { .. }
                     | ProviderRequest::ConfigureGitHubRepository { .. }
                     | ProviderRequest::StartGitHubRepositoryLogin
                     | ProviderRequest::GetGitHubRepositoryLoginStatus { .. }
                     | ProviderRequest::ConfigureGitHubWriteAccess { .. }
                     | ProviderRequest::DiscoverProviderModels { .. }
-            )
+            ) | ClientRequest::Control(ControlRequest::SetArchiveRetentionPolicy { .. })
+                | ClientRequest::Workspace(
+                    WorkspaceRequest::SetWorkspaceConfigForWorkspace { .. }
+                        | WorkspaceRequest::RenameWorkspace { .. }
+                )
         )
     }
 

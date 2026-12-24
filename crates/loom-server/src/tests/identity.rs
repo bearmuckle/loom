@@ -788,10 +788,12 @@ fn a_completed_sign_in_hands_out_its_credential_once() {
         .authenticate(&credential)
         .expect("the handed-out credential authenticates on this worker");
     assert_eq!(signed_in.participant(), Some(&participant));
+    let mut expected_scope = AuthorizationScope::all();
+    expected_scope.repository_source_roots = Some(Vec::new());
     assert_eq!(
         signed_in.scope(),
-        &AuthorizationScope::all(),
-        "the credential reaches what the person is granted, not more"
+        &expected_scope,
+        "a non-admin person credential reaches what the person is granted, without worker host paths"
     );
 
     // The credential is delivered exactly once: a later poll reports the same

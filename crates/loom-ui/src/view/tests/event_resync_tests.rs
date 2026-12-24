@@ -98,6 +98,73 @@ fn event_page_continuations_keep_poll_ownership(cx: &mut TestAppContext) {
         assert!(requests.try_recv().is_err());
     }
 }
+
+#[cfg(not(target_family = "wasm"))]
+#[gpui_kit::test]
+fn stale_poll_response_after_session_switch_does_not_corrupt_or_hijack_active_session(
+    cx: &mut TestAppContext,
+) {
+    let (backend, requests) = crate::backend_host::BackendWorker::deferred_for_test();
+    let session_b_id = AgentSessionId::new();
+    let workspace_id = WorkspaceId::new();
+    let session_b = AgentSessionSnapshot {
+        id: session_b_id,
+        workspace_id,
+        name: "Session B".to_owned(),
+        title_source: loom_core::SessionTitleSource::Auto,
+        state: AgentSessionState::Idle,
+        goal: None,
+        created_at: Timestamp::from_unix_millis(10),
+        updated_at: Timestamp::from_unix_millis(10),
+        backend: Default::default(),
+    };
+
+    let view = cx.new(|cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        view.backend = backend.clone();
+        view.node_backends
+            .insert(view.default_backend_node_id.clone(), backend);
+        view.run_state = Some(AgentRunState::Executing);
+        let session_a_id = view.active_session.id;
+        view.session_node_ids
+            .insert(session_a_id, view.default_backend_node_id.clone());
+        view.session_node_ids
+            .insert(session_b_id, view.default_backend_node_id.clone());
+        view.poll_run_once(cx);
+        view
+    });
+
+    let session_a = view.read_with(cx, |view, _| view.active_session.clone());
+    let in_flight_poll = requests.try_recv().expect("session A poll started");
+
+    // Switch active session to Session B while Session A's poll is still in flight.
+    view.update(cx, |view, _| {
+        view.activate_session(session_b.clone());
+    });
+
+    // Session A's delayed poll answers with a snapshot resync for Session A.
+    in_flight_poll
+        .reply
+        .send(ResponseEnvelope::success(
+            in_flight_poll.request.request_id,
+            ServerResponse::Events(EventsResponse::SessionEventsSnapshot {
+                session: session_a,
+                events: Vec::new(),
+                latest_sequence: EventSequence::new(42),
+                oldest_sequence: EventSequence::new(1),
+                stream_epoch: Some("epoch-a".to_owned()),
+            }),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+
+    // Session B must stay active and clean (never hijacked back to Session A).
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.active_session.id, session_b_id);
+        assert_eq!(view.active_session.name, "Session B");
+        assert_ne!(view.event_stream_epoch.as_deref(), Some("epoch-a"));
+    });
+}
 // The reported symptom (GitHub issue #223) was that the conversation
 // sometimes collapsed to only the latest event, or duplicated events until a
 // reload. Both come from the session event poll: a

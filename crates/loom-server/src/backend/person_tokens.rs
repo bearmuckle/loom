@@ -64,12 +64,10 @@ impl InProcessBackend {
                 );
                 continue;
             };
-            if let Err(error) = store.insert_restored(
-                token_id.clone(),
-                token.digest,
-                AuthorizationScope::all(),
-                participant.clone(),
-            ) {
+            let scope = self.person_token_scope(&participant);
+            if let Err(error) =
+                store.insert_restored(token_id.clone(), token.digest, scope, participant.clone())
+            {
                 log::warn!(
                     "[loom-server] a stored GitHub sign-in credential of {} could not be \
                      restored: token {token_id}: {}",
@@ -105,7 +103,8 @@ impl InProcessBackend {
         let Some(store) = self.person_token_store() else {
             return Ok(None);
         };
-        let issued = store.issue_for_participant(AuthorizationScope::all(), participant.clone())?;
+        let issued = store
+            .issue_for_participant(self.person_token_scope(participant), participant.clone())?;
         let stored = StoredPersonToken {
             token_id: stored_token_id(&issued.token_id)?,
             digest: AuthTokenStore::token_digest(&issued.token),
@@ -286,6 +285,27 @@ impl InProcessBackend {
                 error.message
             ),
         }
+    }
+
+    /// Authorization scope granted to a GitHub-authenticated person token or
+    /// participant fleet device.
+    ///
+    /// Non-admin participants cannot mount or import local paths from the
+    /// worker host filesystem; named `--admin-login` administrators keep full
+    /// operator scope.
+    pub(crate) fn person_token_scope(
+        &self,
+        participant: &ParticipantIdentity,
+    ) -> AuthorizationScope {
+        let mut scope = AuthorizationScope::all();
+        if !self
+            .identity
+            .config()
+            .is_admin_login(&participant.display_name)
+        {
+            scope.repository_source_roots = Some(Vec::new());
+        }
+        scope
     }
 }
 

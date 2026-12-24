@@ -396,18 +396,27 @@ impl LoomView {
     /// of leaving the rest of the backlog for the next poll cadence.
     pub(crate) fn poll_run_once(&mut self, cx: &mut Context<Self>) {
         self.run_poll_scheduled = true;
+        let session_id = self.active_session.id;
         let request_cursor = self.after_sequence;
         let activity_detail = self.output_detail.activity_detail(self.show_reasoning);
         self.dispatch(
             cx,
             ClientRequest::Events(EventsRequest::GetSessionEvents {
                 activity_detail,
-                session_id: Some(self.active_session.id),
+                session_id: Some(session_id),
                 workspace_id: None,
                 after_sequence: request_cursor,
                 stream_epoch: self.event_stream_epoch.clone(),
             }),
             move |view, response, cx| {
+                if view.active_session.id != session_id {
+                    // The user switched sessions while this poll was in flight.
+                    // Drop the stale response so it cannot corrupt or hijack
+                    // the newly active session, and keep polling alive for it.
+                    view.run_poll_scheduled = false;
+                    view.schedule_run_poll(cx);
+                    return;
+                }
                 let continuation = view.apply_session_events_response(request_cursor, response, cx);
                 match continuation {
                     // Keep draining the pages the backend named without waiting
@@ -457,6 +466,9 @@ impl LoomView {
                 stream_epoch,
                 ..
             })) => {
+                if session.id != self.active_session.id {
+                    return None;
+                }
                 // The snapshot's window can be a partial tail of the
                 // journal: `oldest_sequence` says how much older
                 // history the response left out. The incremental cursor

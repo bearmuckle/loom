@@ -169,12 +169,20 @@ impl GitHubCopilotAuthenticator {
     }
 }
 
+/// Safety margin subtracted from a Copilot token's lifetime before refreshing.
+const COPILOT_TOKEN_REFRESH_MARGIN: Duration = Duration::from_secs(60);
+/// Maximum duration a cached Copilot token is reused before refreshing.
+const COPILOT_TOKEN_MAX_TTL: Duration = Duration::from_secs(25 * 60);
+/// Default reuse window when a token response omits `refresh_in` / `expires_at`.
+const COPILOT_TOKEN_FALLBACK_TTL: Duration = Duration::from_secs(5 * 60);
+
 pub struct GitHubCopilotProvider {
     pub api_endpoint: String,
     pub token_endpoint: String,
     pub github_token: String,
     pub descriptor: ModelDescriptor,
     pub responses_call_ids: BTreeMap<String, ToolCallId>,
+    cached_token: Option<(CopilotAccessToken, Instant)>,
 }
 
 impl GitHubCopilotProvider {
@@ -225,6 +233,7 @@ impl GitHubCopilotProvider {
             github_token: github_token.into(),
             descriptor,
             responses_call_ids: BTreeMap::new(),
+            cached_token: None,
         }
     }
 
@@ -361,16 +370,50 @@ impl GitHubCopilotProvider {
             .and_then(serde_json::Value::as_str)
             .filter(|endpoint| !endpoint.is_empty())
             .map_or_else(|| self.api_endpoint.clone(), ToOwned::to_owned);
+        let refresh_after = copilot_token_ttl(&body);
         Ok(CopilotAccessToken {
             value: value.to_owned(),
             api_endpoint,
+            refresh_after,
         })
+    }
+
+    fn cached_or_fetch_copilot_token(&mut self) -> Result<CopilotAccessToken> {
+        let now = Instant::now();
+        if let Some((token, refresh_at)) = &self.cached_token
+            && now < *refresh_at
+        {
+            return Ok(token.clone());
+        }
+        let token = self.fetch_copilot_token()?;
+        let refresh_at = now + token.refresh_after;
+        self.cached_token = Some((token.clone(), refresh_at));
+        Ok(token)
     }
 }
 
+fn copilot_token_ttl(body: &serde_json::Value) -> Duration {
+    if let Some(refresh_in) = body.get("refresh_in").and_then(serde_json::Value::as_u64) {
+        return Duration::from_secs(refresh_in)
+            .saturating_sub(COPILOT_TOKEN_REFRESH_MARGIN)
+            .min(COPILOT_TOKEN_MAX_TTL);
+    }
+    if let Some(expires_at) = body.get("expires_at").and_then(serde_json::Value::as_u64)
+        && let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+    {
+        let remaining = expires_at.saturating_sub(now.as_secs());
+        return Duration::from_secs(remaining)
+            .saturating_sub(COPILOT_TOKEN_REFRESH_MARGIN)
+            .min(COPILOT_TOKEN_MAX_TTL);
+    }
+    COPILOT_TOKEN_FALLBACK_TTL
+}
+
+#[derive(Clone)]
 pub struct CopilotAccessToken {
     pub value: String,
     pub api_endpoint: String,
+    pub refresh_after: Duration,
 }
 
 // Copilot exposes per-model limits under capabilities.limits. Some compatible
@@ -477,7 +520,7 @@ impl ModelProvider for GitHubCopilotProvider {
             )));
         }
         cancel.check()?;
-        let token = self.fetch_copilot_token()?;
+        let token = self.cached_or_fetch_copilot_token()?;
         let responses_api = uses_responses_endpoint(request.model.as_str());
         let (endpoint, payload, provider) = if responses_api {
             (
@@ -492,7 +535,7 @@ impl ModelProvider for GitHubCopilotProvider {
                 "github-copilot chat completion",
             )
         };
-        send_openai_request(
+        let result = send_openai_request(
             &endpoint,
             &bearer_header(&token.value),
             &[
@@ -514,7 +557,13 @@ impl ModelProvider for GitHubCopilotProvider {
             StreamTimeouts::default(),
             cancel,
             sink,
-        )
+        );
+        if let Err(error) = &result
+            && error.code == ErrorCode::ProviderAuthentication
+        {
+            self.cached_token = None;
+        }
+        result
     }
 
     fn health_check(&mut self) -> Result<()> {

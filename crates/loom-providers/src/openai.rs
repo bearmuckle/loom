@@ -46,6 +46,75 @@ impl Default for StreamTimeouts {
 /// interrupt does not have to wait for the next chunk or a deadline.
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
+/// Maximum buffered bytes for a single unterminated SSE line before failing
+/// the stream instead of growing memory without bound.
+const MAX_SSE_LINE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+
+/// Redacts credential values echoed back in upstream HTTP error bodies (for
+/// example `Bearer <token>`, `token <value>`, or `sk-...` / `ghp_...` keys).
+pub(crate) fn redact_error_secrets(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = &input[i..];
+        let keyword_len = if rest
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer "))
+        {
+            Some(7)
+        } else if rest
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("token "))
+        {
+            Some(6)
+        } else {
+            None
+        };
+        if let Some(len) = keyword_len {
+            out.push_str(&rest[..len]);
+            i += len;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                out.push(bytes[i] as char);
+                i += 1;
+            }
+            let start = i;
+            while i < bytes.len() && !is_secret_delimiter(bytes[i]) {
+                i += 1;
+            }
+            if i > start {
+                out.push_str("[redacted]");
+            }
+            continue;
+        }
+        let prefixed_secret = rest.starts_with("sk-")
+            || rest.starts_with("ghp_")
+            || rest.starts_with("gho_")
+            || rest.starts_with("ghu_")
+            || rest.starts_with("ghs_");
+        if prefixed_secret && (i == 0 || is_secret_delimiter(bytes[i - 1]) || bytes[i - 1] == b':')
+        {
+            while i < bytes.len() && !is_secret_delimiter(bytes[i]) {
+                i += 1;
+            }
+            out.push_str("[redacted]");
+            continue;
+        }
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn is_secret_delimiter(byte: u8) -> bool {
+    byte.is_ascii_whitespace()
+        || matches!(
+            byte,
+            b'"' | b'\'' | b',' | b';' | b')' | b']' | b'}' | b'<' | b'>'
+        )
+}
+
 impl OpenAiCompatibleProvider {
     pub fn new(
         endpoint: impl Into<String>,
@@ -184,10 +253,15 @@ impl ModelProvider for OpenAiCompatibleProvider {
 
     fn health_check(&mut self) -> Result<()> {
         let provider = self.descriptor.provider.as_str();
+        let headers = if self.api_key.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![("Authorization", bearer_header(&self.api_key))]
+        };
         let (status, _) = run_async(request_json(
             reqwest::Method::GET,
             &health_endpoint(&self.endpoint),
-            &[],
+            &headers,
             None,
         ))?;
         if status >= 400 {
@@ -463,9 +537,7 @@ async fn send_openai_request_async(
             .await?
             .and_then(std::result::Result::ok)
             .unwrap_or_default();
-        let detail = detail
-            .replace("Bearer ", "****** ")
-            .replace("token ", "token [redacted] ")
+        let detail = redact_error_secrets(&detail)
             .chars()
             .take(512)
             .collect::<String>();
@@ -526,7 +598,10 @@ async fn send_openai_request_async(
         StreamDecoder::chat_completions(provider.to_owned())
     };
     let mut stream = std::pin::pin!(response.bytes_stream());
-    let mut buffer = String::new();
+    // Buffer raw bytes until `\n` (`0x0A`, which never appears inside a
+    // multi-byte UTF-8 sequence) so UTF-8 code points split across TCP chunks
+    // are decoded intact rather than corrupted into replacement characters.
+    let mut buffer: Vec<u8> = Vec::new();
     'outer: loop {
         let Some(chunk) = wait_cancellable(stream.next(), timeouts.idle, cancel).await? else {
             return Err(normalize_transport_error(
@@ -542,10 +617,22 @@ async fn send_openai_request_async(
         };
         cancel.check()?;
         let chunk = chunk.map_err(|error| transport_error(provider, &error))?;
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
-        while let Some(index) = buffer.find('\n') {
-            let line = buffer[..index].trim_end_matches('\r').to_owned();
-            buffer.drain(..=index);
+        if buffer.len().saturating_add(chunk.len()) > MAX_SSE_LINE_BUFFER_BYTES {
+            return Err(LoomError::new(
+                ErrorCode::ProviderInvalidResponse,
+                format!(
+                    "{provider} sent an SSE event line exceeding {} bytes",
+                    MAX_SSE_LINE_BUFFER_BYTES
+                ),
+                false,
+            ));
+        }
+        buffer.extend_from_slice(&chunk);
+        while let Some(index) = buffer.iter().position(|&byte| byte == b'\n') {
+            let line_bytes = buffer.drain(..=index).collect::<Vec<u8>>();
+            let line = String::from_utf8_lossy(&line_bytes[..index])
+                .trim_end_matches('\r')
+                .to_owned();
             let Some(payload) = line.strip_prefix("data:") else {
                 continue;
             };
@@ -1038,4 +1125,119 @@ pub fn normalize_responses_response(
         },
     });
     Ok(events)
+}
+
+#[cfg(test)]
+mod batch_a_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn redact_error_secrets_masks_bearer_tokens_and_api_keys() {
+        let input = "upstream rejected Authorization: Bearer sk-live-secret12345 and token ghp_abcdef987654 (raw sk-proj-xyz)";
+        let redacted = redact_error_secrets(input);
+        assert!(!redacted.contains("sk-live-secret12345"), "{redacted}");
+        assert!(!redacted.contains("ghp_abcdef987654"), "{redacted}");
+        assert!(!redacted.contains("sk-proj-xyz"), "{redacted}");
+        assert!(redacted.contains("Bearer [redacted]"), "{redacted}");
+        assert!(redacted.contains("token [redacted]"), "{redacted}");
+    }
+
+    #[test]
+    fn openai_health_check_sends_authorization_bearer_header() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let read = stream.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..read]).to_ascii_lowercase();
+            let status = if req.contains("authorization: bearer secret-test-key") {
+                "200 OK"
+            } else {
+                "401 Unauthorized"
+            };
+            let body = r#"{"data":[]}"#;
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+        });
+
+        let mut provider = OpenAiCompatibleProvider::new(
+            format!("http://{addr}/v1/chat/completions"),
+            "secret-test-key",
+            ModelId::new("gpt-4.1"),
+        );
+        provider
+            .health_check()
+            .expect("health check must include Bearer auth header");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn sse_stream_preserves_multibyte_utf8_split_across_tcp_chunks() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+            // Rocket emoji 🚀 is 4 UTF-8 bytes: F0 9F 9A 80. Split it across two chunks!
+            let full_line = "data: {\"choices\":[{\"delta\":{\"content\":\"hi 🚀 ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+            let full_bytes = full_line.as_bytes();
+            let split_at = full_bytes
+                .windows(4)
+                .position(|w| w == "🚀".as_bytes())
+                .unwrap()
+                + 2;
+            let write_chunk = |s: &mut std::net::TcpStream, data: &[u8]| {
+                s.write_all(format!("{:x}\r\n", data.len()).as_bytes())
+                    .unwrap();
+                s.write_all(data).unwrap();
+                s.write_all(b"\r\n").unwrap();
+                s.flush().unwrap();
+            };
+            write_chunk(&mut stream, &full_bytes[..split_at]);
+            std::thread::sleep(Duration::from_millis(20));
+            write_chunk(&mut stream, &full_bytes[split_at..]);
+            stream.write_all(b"0\r\n\r\n").unwrap();
+            stream.flush().unwrap();
+        });
+
+        struct CollectSink(String);
+        impl ModelStreamSink for CollectSink {
+            fn emit(&mut self, event: ModelStreamEvent) -> Result<StreamFlow> {
+                if let ModelStreamEvent::TextDelta { text } = event {
+                    self.0.push_str(&text);
+                }
+                Ok(StreamFlow::Continue)
+            }
+        }
+
+        let mut provider = OpenAiCompatibleProvider::new(
+            format!("http://{addr}/v1/chat/completions"),
+            "test-key",
+            ModelId::new("gpt-4.1"),
+        );
+        let request = ModelRequest {
+            model: ModelId::new("gpt-4.1"),
+            messages: vec![ModelMessage::new(MessageRole::User, "hello")],
+            tools: Vec::new(),
+            options: Default::default(),
+        };
+        let mut sink = CollectSink(String::new());
+        provider
+            .stream(&request, &CancellationToken::new(), &mut sink)
+            .unwrap();
+        assert_eq!(sink.0, "hi 🚀 ok");
+        server.join().unwrap();
+    }
 }

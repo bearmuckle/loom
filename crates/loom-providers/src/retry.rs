@@ -95,14 +95,19 @@ impl ModelStreamSink for RetrySink<'_> {
     }
 }
 
+/// Upper bound for a server-supplied `Retry-After` delay so a misconfigured or
+/// hostile upstream cannot stall a run for hours.
+pub const MAX_RETRY_AFTER_DELAY: Duration = Duration::from_secs(120);
+
 /// Computes the delay before retry `attempt` (zero-based).
 ///
-/// A server-provided `Retry-After` wins outright. Otherwise the delay grows as
+/// A server-provided `Retry-After` wins outright, capped at
+/// [`MAX_RETRY_AFTER_DELAY`]. Otherwise the delay grows as
 /// `base_delay * 2^attempt`, capped at `max_delay`, and is jittered to keep
 /// concurrent callers from retrying in lockstep.
 fn retry_delay(policy: &RetryPolicy, attempt: u32, retry_after: Option<Duration>) -> Duration {
     if let Some(retry_after) = retry_after {
-        return retry_after;
+        return retry_after.min(MAX_RETRY_AFTER_DELAY);
     }
     let backoff = policy
         .base_delay
@@ -311,6 +316,10 @@ mod tests {
         let hint = Duration::from_secs(12);
         assert_eq!(retry_delay(&policy, 0, Some(hint)), hint);
         assert_eq!(retry_delay(&policy, 4, Some(hint)), hint);
+        assert_eq!(
+            retry_delay(&policy, 0, Some(Duration::from_secs(86_400))),
+            MAX_RETRY_AFTER_DELAY
+        );
     }
 
     #[test]
