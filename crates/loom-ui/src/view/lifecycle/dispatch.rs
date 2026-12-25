@@ -126,6 +126,18 @@ impl LoomView {
                 state.reveal_item(WORKER_CONNECT_SETTING_ID, cx);
             });
         }
+        // In the single-column phone Settings layout, scroll only as far as
+        // needed to bring the Add a worker group (index 1) into view, keeping
+        // the newest worker row above it visible instead of scrolling past it.
+        let viewport = self.phone_settings_scroll.bounds();
+        if let Some(connect) = self.phone_settings_scroll.bounds_for_item(1) {
+            let overflow = connect.bottom() - viewport.bottom();
+            if overflow > px(0.) {
+                let mut offset = self.phone_settings_scroll.offset();
+                offset.y -= overflow;
+                self.phone_settings_scroll.set_offset(offset);
+            }
+        }
     }
 
     #[cfg(not(target_family = "wasm"))]

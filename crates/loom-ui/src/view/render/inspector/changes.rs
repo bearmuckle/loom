@@ -8,28 +8,28 @@ impl LoomView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let layout = responsive_layout(window.bounds().size.width);
+        let layout = responsive_layout_for(window);
+        let phone = layout.phone;
+        let touch = layout.touch;
+        let show_file_list = !phone || self.review.selected_path.is_none();
+        let show_detail = !phone || self.review.selected_path.is_some();
         let mut body = div()
-            .when(!layout.phone, |element| {
+            .when(!phone, |element| {
                 element
                     .w(px(240.))
                     .h_full()
                     .border_r_1()
                     .border_color(theme::border())
             })
-            .when(layout.phone, |element| {
-                element
-                    .h(px(190.))
-                    .w_full()
-                    .border_b_1()
-                    .border_color(theme::border())
-            })
+            .when(phone, |element| element.flex_1().min_h(px(0.)).w_full())
             .id("changes-sidebar-scroll")
+            .test_support()
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_1()
-            .p_2();
+            .p_2()
+            .pb(px(8.) + bottom_occlusion(window));
 
         let filter = self
             .review_filter_input
@@ -56,6 +56,7 @@ impl LoomView {
                         .id(("review-repository", index))
                         .px_2()
                         .py_1()
+                        .when(touch, |el| el.min_h(px(44.)).flex().items_center())
                         .rounded_sm()
                         .cursor_pointer()
                         .when(selected, |element| element.bg(theme::active()))
@@ -140,6 +141,7 @@ impl LoomView {
                         .id(("git-file", index))
                         .px_2()
                         .py_1()
+                        .when(touch, |el| el.min_h(px(44.)))
                         .rounded_sm()
                         .flex()
                         .items_center()
@@ -196,6 +198,7 @@ impl LoomView {
                             .mr_1()
                             .px_1()
                             .py_1()
+                            .when(touch, |el| el.min_h(px(40.)))
                             .rounded_sm()
                             .flex()
                             .items_center()
@@ -240,6 +243,7 @@ impl LoomView {
                     .id(("review-file", index))
                     .px_2()
                     .py_1()
+                    .when(touch, |el| el.min_h(px(44.)))
                     .rounded_sm()
                     .flex()
                     .items_center()
@@ -284,9 +288,9 @@ impl LoomView {
             body = body.child(empty_note("No files match the filter"));
         }
 
-        let mut detail = div().flex_1().min_w(px(0.)).flex().flex_col();
+        let mut detail = div().flex_1().min_w(px(0.)).min_h(px(0.)).flex().flex_col();
         if let Some(path) = &self.review.selected_path {
-            detail = detail.child(self.render_changes_detail_header(path, cx));
+            detail = detail.child(self.render_changes_detail_header(path, layout, cx));
         }
         if self.review.loading_diff {
             detail = detail.child(div().p_3().text_sm().child("Loading diff…"));
@@ -356,12 +360,19 @@ impl LoomView {
             .min_h(px(0.))
             .w_full()
             .flex()
-            .when(layout.phone, |element| element.flex_col())
-            .child(body)
-            .child(detail)
+            .when(phone, |element| element.flex_col())
+            .when(show_file_list, |element| element.child(body))
+            .when(show_detail, |element| element.child(detail))
     }
 
-    fn render_changes_detail_header(&self, path: &str, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_changes_detail_header(
+        &self,
+        path: &str,
+        layout: ResponsiveLayout,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let phone = layout.phone;
+        let touch = layout.touch;
         let subtitle = if self.project_child_review.is_some() {
             "Project child checkout · read only"
         } else if self.review.selected_file.is_some() {
@@ -385,27 +396,53 @@ impl LoomView {
             .border_b_1()
             .border_color(theme::border())
             .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
+            .when(phone, |el| el.flex_col().gap_2())
+            .when(!phone, |el| el.items_center().justify_between().gap_2())
             .child(
                 div()
-                    .min_w(px(0.))
+                    .w_full()
                     .flex()
-                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .min_w(px(0.))
+                    .when(phone, |row| {
+                        row.child(
+                            Button::new("changes-back-to-files")
+                                .icon(Icon::new(IconName::ChevronLeft))
+                                .label("Files")
+                                .ghost()
+                                .h(layout.control_size())
+                                .accessibility_label("Back to changed files")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.review.selected_path = None;
+                                    this.review.selected_file = None;
+                                    this.review.clear_diff();
+                                    this.review.diff_error = None;
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(
                         div()
-                            .truncate()
-                            .text_sm()
-                            .text_color(theme::foreground())
-                            .child(path.to_owned()),
-                    )
-                    .child(div().text_xs().text_color(theme::muted()).child(subtitle)),
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(theme::foreground())
+                                    .child(path.to_owned()),
+                            )
+                            .child(div().text_xs().text_color(theme::muted()).child(subtitle)),
+                    ),
             )
             .child(
                 div()
                     .flex_shrink_0()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_1()
                     .when(self.review.diff_view.is_some(), |header| {
@@ -414,7 +451,10 @@ impl LoomView {
                                 Button::new("previous-review-hunk")
                                     .icon(Icon::new(AssetIconName::ArrowUp))
                                     .ghost()
-                                    .xsmall()
+                                    .when(touch, |button| {
+                                        button.h(layout.control_size()).w(layout.control_size())
+                                    })
+                                    .when(!touch, |button| button.xsmall())
                                     .tooltip("Previous hunk")
                                     .accessibility_label("Previous hunk")
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -423,9 +463,12 @@ impl LoomView {
                             )
                             .child(
                                 Button::new("next-review-hunk")
-                                    .icon(Icon::new(AssetIconName::ArrowUp))
+                                    .icon(Icon::new(AssetIconName::ArrowDown))
                                     .ghost()
-                                    .xsmall()
+                                    .when(touch, |button| {
+                                        button.h(layout.control_size()).w(layout.control_size())
+                                    })
+                                    .when(!touch, |button| button.xsmall())
                                     .tooltip("Next hunk")
                                     .accessibility_label("Next hunk")
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -441,7 +484,8 @@ impl LoomView {
                                 "Wrap"
                             })
                             .ghost()
-                            .xsmall()
+                            .when(touch, |button| button.h(layout.control_size()))
+                            .when(!touch, |button| button.xsmall())
                             .tooltip("Toggle line wrapping")
                             .accessibility_label("Toggle line wrapping")
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_review_wrap(cx))),
@@ -451,7 +495,10 @@ impl LoomView {
                             Button::new("copy-review-patch")
                                 .icon(Icon::new(AssetIconName::Copy))
                                 .ghost()
-                                .xsmall()
+                                .when(touch, |button| {
+                                    button.h(layout.control_size()).w(layout.control_size())
+                                })
+                                .when(!touch, |button| button.xsmall())
                                 .tooltip("Copy diff patch")
                                 .accessibility_label("Copy diff patch")
                                 .on_click({
@@ -468,7 +515,8 @@ impl LoomView {
                         Button::new("copy-review-path")
                             .label("Path")
                             .ghost()
-                            .xsmall()
+                            .when(touch, |button| button.h(layout.control_size()))
+                            .when(!touch, |button| button.xsmall())
                             .tooltip("Copy file path")
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(

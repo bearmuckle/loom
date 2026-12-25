@@ -107,6 +107,7 @@ use crate::connection::{redact_secret, unexpected_response};
 
 const COMPACT_LAYOUT_WIDTH: Pixels = px(960.);
 const PHONE_LAYOUT_WIDTH: Pixels = px(700.);
+const PHONE_LANDSCAPE_HEIGHT: Pixels = px(500.);
 const COMPACT_SIDEBAR_WIDTH: Pixels = px(210.);
 const FULL_SIDEBAR_WIDTH: Pixels = px(260.);
 const COMPACT_REVIEW_WIDTH: Pixels = px(400.);
@@ -123,6 +124,11 @@ const TOOL_GROUP_THRESHOLD: usize = 3;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ResponsiveLayout {
     phone: bool,
+    /// True when touch-sized hit targets should be used: narrow phone width,
+    /// short landscape phone height, or active touch input.
+    touch: bool,
+    /// True when viewport height is short (e.g., phone rotated to landscape).
+    compact_height: bool,
     sidebar_width: Pixels,
     review_width: Pixels,
 }
@@ -946,6 +952,8 @@ pub(crate) struct LoomView {
     /// The confirmation an archived project deletion goes through. A whole tree
     /// is never removed without it.
     pub(crate) project_delete_dialog: Option<ProjectDeleteDialogState>,
+    /// Confirmation modal when archiving a project from the phone overflow menu.
+    pub(crate) archive_confirm_dialog: Option<(AgentSessionId, String)>,
     /// The QR code that connects a phone to a worker, while it is shown.
     pub(crate) phone_pairing: Option<pairing::PhonePairing>,
     source_dialog: Option<SessionSourceDialog>,
@@ -981,6 +989,13 @@ pub(crate) struct LoomView {
     /// The section the settings layout was last pointed at, so a render only
     /// moves the layout's page when an opener changed the section.
     settings_synced_section: std::cell::Cell<Option<SettingsSection>>,
+    /// Scroll handle for the single-column phone Settings layout so
+    /// `reveal_worker_connect_form` can scroll the connect form into view.
+    phone_settings_scroll: gpui_kit::ScrollHandle,
+    /// Browser history `popstate` guard so mobile back gestures dismiss open
+    /// overlays instead of exiting the PWA.
+    #[cfg(target_family = "wasm")]
+    browser_back_guard: Option<crate::browser::BrowserBackGuard>,
     node_input_initial: String,
     node_token_initial: String,
     node_input_state: Option<Entity<InputState>>,
@@ -2425,6 +2440,7 @@ impl LoomView {
             client_update: None,
             rename_dialog: None,
             project_delete_dialog: None,
+            archive_confirm_dialog: None,
             phone_pairing: None,
             source_dialog: None,
             demo_workspace: false,
@@ -2449,6 +2465,9 @@ impl LoomView {
             settings_state: None,
             settings_state_subscription: None,
             settings_synced_section: std::cell::Cell::new(None),
+            phone_settings_scroll: gpui_kit::ScrollHandle::new(),
+            #[cfg(target_family = "wasm")]
+            browser_back_guard: None,
             node_input_initial: String::new(),
             node_token_initial: String::new(),
             node_input_state: None,

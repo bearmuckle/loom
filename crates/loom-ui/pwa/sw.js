@@ -7,7 +7,7 @@
 // reachable.
 // Bump this whenever the app shell changes so already-registered clients drop
 // their stale cache on the next activation.
-const CACHE = "loom-v2";
+const CACHE = "loom-v3";
 const SHELL = [
   "./",
   "./loom-client.js",

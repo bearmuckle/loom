@@ -376,6 +376,7 @@ fn render_project_row(
             summary,
             row.agents.clone(),
             row.session_id,
+            layout,
             data,
             view,
         ));
@@ -454,7 +455,9 @@ fn render_project_row(
             Button::new(("project-menu", row_index))
                 .icon(Icon::new(IconName::Ellipsis))
                 .ghost()
-                .small()
+                .large()
+                .h(px(36.))
+                .w(px(36.))
                 .accessibility_label("Project actions")
                 .dropdown_menu(move |menu, _, _| {
                     project_session_menu(menu, session_id, &menu_data, &menu_view)
@@ -528,11 +531,13 @@ fn project_agents_summary(
     summary: String,
     agents: Vec<ProjectAgentRow>,
     root_session_id: AgentSessionId,
+    layout: ResponsiveLayout,
     data: &Rc<ProjectListData>,
     view: &Entity<LoomView>,
 ) -> Popover {
     let panel_data = data.clone();
     let panel_view = view.clone();
+    let touch = layout.touch;
     Popover::new(("project-agents-popover", row_index))
         // Above the chip and right-aligned with it, so the panel grows into the
         // list instead of past the pane's right edge.
@@ -550,7 +555,8 @@ fn project_agents_summary(
             Button::new(("project-agents", row_index))
                 .icon(Icon::new(IconName::ChevronDown))
                 .ghost()
-                .xsmall()
+                .when(touch, |button| button.h(px(32.)).w(px(32.)))
+                .when(!touch, |button| button.xsmall())
                 .flex_shrink_0()
                 .accessibility_label(summary),
         )
@@ -566,6 +572,7 @@ fn project_agents_summary(
                 row_index,
                 &agents,
                 root_session_id,
+                touch,
                 &panel_data,
                 &panel_view,
                 &popover,
@@ -586,6 +593,7 @@ fn project_agent_status_panel(
     row_index: usize,
     agents: &[ProjectAgentRow],
     root_session_id: AgentSessionId,
+    touch: bool,
     data: &Rc<ProjectListData>,
     view: &Entity<LoomView>,
     popover: &Entity<PopoverState>,
@@ -640,6 +648,7 @@ fn project_agent_status_panel(
                         .flex()
                         .flex_1()
                         .min_w(px(0.))
+                        .when(touch, |row| row.min_h(px(40.)))
                         .items_center()
                         .gap_2()
                         .px_1()
@@ -692,7 +701,8 @@ fn project_agent_status_panel(
                     Button::new(("project-agent-actions", index))
                         .icon(Icon::new(IconName::Ellipsis))
                         .ghost()
-                        .small()
+                        .when(touch, |button| button.h(px(40.)).w(px(40.)))
+                        .when(!touch, |button| button.small())
                         .accessibility_label("Agent actions")
                         .dropdown_menu(move |menu, _, _| {
                             project_agent_actions_menu(
@@ -1095,6 +1105,7 @@ impl LoomView {
         &mut self,
         view: &Entity<Self>,
         layout: ResponsiveLayout,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
@@ -1102,6 +1113,7 @@ impl LoomView {
             .h_full()
             .relative()
             .p_2()
+            .pb(px(8.) + bottom_occlusion(window))
             .flex()
             .flex_col()
             .gap_2()

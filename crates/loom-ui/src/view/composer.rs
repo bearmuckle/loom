@@ -209,9 +209,33 @@ impl LoomView {
     ///
     /// Split out of the escape handler so the dismissal decision is testable
     /// without sending a run-control request.
+    /// Whether any dismissible overlay or mobile drawer/panel is currently open.
+    #[cfg(any(target_family = "wasm", test))]
+    pub(crate) fn has_dismissible_surface(&self, layout: ResponsiveLayout) -> bool {
+        self.command_palette_open
+            || self.archive_confirm_dialog.is_some()
+            || self.project_delete_dialog.is_some()
+            || self.phone_pairing.is_some()
+            || self.covering_surface().is_some()
+            || self.session_drawer_open
+            || (layout.phone && self.review.open)
+    }
+
     pub(crate) fn dismiss_open_surface(&mut self, cx: &mut Context<Self>) -> bool {
         if self.command_palette_open {
             self.close_command_palette(cx);
+            return true;
+        }
+        if self.archive_confirm_dialog.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.project_delete_dialog.is_some() {
+            self.cancel_project_delete(cx);
+            return true;
+        }
+        if self.phone_pairing.is_some() {
+            self.close_phone_pairing(cx);
             return true;
         }
         if self.close_covering_surface() {

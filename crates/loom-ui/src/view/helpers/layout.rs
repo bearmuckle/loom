@@ -1,9 +1,29 @@
 use super::*;
 
+#[cfg(test)]
 pub(crate) fn responsive_layout(width: Pixels) -> ResponsiveLayout {
+    responsive_layout_for_size(width, px(800.), false)
+}
+
+/// Computes the responsive layout from the window's full viewport dimensions
+/// and active input modality, so phones rotated to landscape keep touch-sized
+/// controls even when their width crosses the portrait breakpoint.
+pub(crate) fn responsive_layout_for(window: &Window) -> ResponsiveLayout {
+    let bounds = window.bounds().size;
+    responsive_layout_for_size(bounds.width, bounds.height, window.last_input_was_touch())
+}
+
+pub(crate) fn responsive_layout_for_size(
+    width: Pixels,
+    height: Pixels,
+    last_input_was_touch: bool,
+) -> ResponsiveLayout {
+    let compact_height = height < PHONE_LANDSCAPE_HEIGHT;
     if width < PHONE_LAYOUT_WIDTH {
         ResponsiveLayout {
             phone: true,
+            touch: true,
+            compact_height,
             // The phone session drawer is the primary navigation surface, so it
             // fills the screen instead of leaving a sliver of the timeline
             // visible behind it.
@@ -13,6 +33,8 @@ pub(crate) fn responsive_layout(width: Pixels) -> ResponsiveLayout {
     } else if width < COMPACT_LAYOUT_WIDTH {
         ResponsiveLayout {
             phone: false,
+            touch: compact_height || last_input_was_touch,
+            compact_height,
             sidebar_width: COMPACT_SIDEBAR_WIDTH,
             review_width: (width - COMPACT_SIDEBAR_WIDTH - px(220.))
                 .max(px(300.))
@@ -21,6 +43,8 @@ pub(crate) fn responsive_layout(width: Pixels) -> ResponsiveLayout {
     } else {
         ResponsiveLayout {
             phone: false,
+            touch: compact_height || last_input_was_touch,
+            compact_height,
             sidebar_width: FULL_SIDEBAR_WIDTH,
             review_width: (width - FULL_SIDEBAR_WIDTH - px(280.))
                 .max(px(360.))
@@ -70,7 +94,7 @@ pub(crate) fn source_context_label(source: &str) -> String {
 impl ResponsiveLayout {
     /// The interactive control height for this layout.
     pub(crate) fn control_size(self) -> Pixels {
-        if self.phone {
+        if self.touch {
             PHONE_TOUCH_TARGET
         } else {
             px(24.)
@@ -79,7 +103,13 @@ impl ResponsiveLayout {
 
     /// The vertical padding for a navigation list row.
     pub(crate) fn nav_row_padding(self) -> Pixels {
-        if self.phone { px(16.) } else { px(8.) }
+        if self.phone {
+            px(16.)
+        } else if self.touch {
+            px(12.)
+        } else {
+            px(8.)
+        }
     }
 
     /// The font size for navigation list labels.
@@ -95,11 +125,11 @@ impl ResponsiveLayout {
     ///
     /// Each of those actions shows only a glyph, so the square around the icon
     /// is what a user aims at. The square is applied to the control itself, not
-    /// to the glyph, so the whole square reacts to a tap. Phone layouts use the
-    /// finger-sized target; wider layouts keep a smaller but still touchable
-    /// square.
+    /// to the glyph, so the whole square reacts to a tap. Touch layouts (phones
+    /// in portrait or landscape, or touch input) use the finger-sized target;
+    /// pointer desktop layouts keep a smaller but still touchable square.
     pub(crate) fn pane_action_size(self) -> Pixels {
-        if self.phone {
+        if self.touch {
             PHONE_TOUCH_TARGET
         } else {
             self.control_size().max(PANE_ACTION_MIN_SIZE)
@@ -306,7 +336,7 @@ pub(crate) fn empty_session_snapshot(workspace_id: WorkspaceId) -> AgentSessionS
 /// shared sizing lives here rather than being repeated at each call site.
 pub(crate) fn header_icon_action(button: Button, layout: ResponsiveLayout) -> Button {
     button
-        .when(layout.phone, |button| button.large())
+        .when(layout.touch, |button| button.large())
         .h(layout.pane_action_size())
         .w(layout.pane_action_size())
 }

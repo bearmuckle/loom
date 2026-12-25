@@ -9,7 +9,12 @@ impl LoomView {
     /// archived-sessions surface that usually opens it. Nothing is submitted
     /// until Delete is pressed, and a refusal keeps the dialog open with the
     /// backend's reason so the deletion can be retried.
-    pub(crate) fn render_project_delete_dialog(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_project_delete_dialog(
+        &self,
+        layout: ResponsiveLayout,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let Some(dialog) = &self.project_delete_dialog else {
             return div().into_any();
         };
@@ -28,7 +33,8 @@ impl LoomView {
         let mut card = div()
             .id("project-delete-card")
             .test_support()
-            .w(px(460.))
+            .w_full()
+            .max_w(px(460.))
             .p_4()
             .rounded_lg()
             .bg(theme::control())
@@ -119,6 +125,8 @@ impl LoomView {
             .top(px(0.))
             .left(px(0.))
             .size_full()
+            .p_4()
+            .pb(px(16.) + bottom_occlusion(window))
             .flex()
             .items_center()
             .justify_center()
@@ -130,26 +138,124 @@ impl LoomView {
                         .mt_3()
                         .flex()
                         .justify_end()
-                        .gap_1()
+                        .gap_2()
                         .child(
-                            Button::new("project-delete-cancel")
-                                .label("Cancel")
-                                .disabled(in_flight)
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.cancel_project_delete(cx);
-                                })),
+                            div().when(layout.phone, |el| el.flex_1()).child(
+                                Button::new("project-delete-cancel")
+                                    .label("Cancel")
+                                    .when(layout.touch, |button| button.h(layout.control_size()))
+                                    .when(layout.phone, |button| button.w_full())
+                                    .disabled(in_flight)
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.cancel_project_delete(cx);
+                                    })),
+                            ),
                         )
                         .child(
-                            Button::new("project-delete-confirm")
-                                .label("Delete")
-                                .danger()
-                                .disabled(in_flight)
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.confirm_project_delete(cx);
-                                })),
+                            div().when(layout.phone, |el| el.flex_1()).child(
+                                Button::new("project-delete-confirm")
+                                    .label("Delete")
+                                    .danger()
+                                    .when(layout.touch, |button| button.h(layout.control_size()))
+                                    .when(layout.phone, |button| button.w_full())
+                                    .disabled(in_flight)
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.confirm_project_delete(cx);
+                                    })),
+                            ),
                         ),
                 ),
             )
+            .into_any()
+    }
+
+    /// Confirmation modal opened from the phone session header overflow menu
+    /// when archiving the active project.
+    pub(crate) fn render_archive_confirm_dialog(
+        &self,
+        layout: ResponsiveLayout,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let Some((project_session_id, project_name)) = self.archive_confirm_dialog.clone() else {
+            return div().into_any();
+        };
+        let card = div()
+            .id("archive-project-confirm-card")
+            .test_support()
+            .w_full()
+            .max_w(px(420.))
+            .p_4()
+            .rounded_lg()
+            .bg(theme::control())
+            .border_1()
+            .border_color(theme::border_strong())
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .text_color(theme::foreground())
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Archive project?"),
+            )
+            .child(div().text_xs().text_color(theme::muted()).child(format!(
+                "Moves {project_name} to Archived sessions. You can restore it later."
+            )))
+            .child(
+                div()
+                    .mt_2()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        div().when(layout.phone, |el| el.flex_1()).child(
+                            Button::new("cancel-archive-project-dialog")
+                                .label("Cancel")
+                                .when(layout.touch, |button| button.h(layout.control_size()))
+                                .when(layout.phone, |button| button.w_full())
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.archive_confirm_dialog = None;
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .child(
+                        div().when(layout.phone, |el| el.flex_1()).child(
+                            Button::new("confirm-archive-project-dialog")
+                                .label("Archive")
+                                .danger()
+                                .when(layout.touch, |button| button.h(layout.control_size()))
+                                .when(layout.phone, |button| button.w_full())
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.archive_confirm_dialog = None;
+                                    view.archive_header_project(project_session_id, cx);
+                                })),
+                        ),
+                    ),
+            );
+        div()
+            .id("archive-project-confirm-dialog")
+            .test_support()
+            .occlude()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full()
+            .p_4()
+            .pb(px(16.) + bottom_occlusion(window))
+            .flex()
+            .items_center()
+            .justify_center()
+            .window_rounded()
+            .bg(gpui_kit::hsla(0., 0., 0., 0.55))
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.archive_confirm_dialog = None;
+                cx.notify();
+            }))
+            .child(card.on_click(cx.listener(|_, _, _, cx| cx.stop_propagation())))
             .into_any()
     }
 
@@ -157,6 +263,7 @@ impl LoomView {
     pub(crate) fn render_rename_dialog(
         &self,
         layout: ResponsiveLayout,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let Some(dialog) = &self.rename_dialog else {
@@ -166,6 +273,7 @@ impl LoomView {
         dialog_surface(
             "rename-dialog",
             phone,
+            window,
             dialog_card(phone)
                 .id("rename-card")
                 .test_support()
@@ -251,6 +359,7 @@ impl LoomView {
     pub(crate) fn render_sub_project_dialog(
         &self,
         layout: ResponsiveLayout,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let Some(dialog) = &self.sub_project_dialog else {
@@ -260,6 +369,7 @@ impl LoomView {
         dialog_surface(
             "sub-project-dialog",
             phone,
+            window,
             dialog_card(phone)
                 .id("sub-project-card")
                 .test_support()
@@ -344,6 +454,7 @@ impl LoomView {
     pub(crate) fn render_source_dialog(
         &self,
         layout: ResponsiveLayout,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let Some(dialog) = &self.source_dialog else {
@@ -974,14 +1085,17 @@ impl LoomView {
         );
         if phone {
             // Phone keeps the actions pinned below the scrollable body so they
-            // stay reachable while the repository list scrolls.
+            // stay reachable while the repository list scrolls, and reserves
+            // bottom space above any active software keyboard.
             pane = pane.child(
                 div()
                     .flex()
                     .justify_center()
                     .border_t_1()
                     .border_color(theme::border())
-                    .p_3()
+                    .px_3()
+                    .pt_3()
+                    .pb(px(12.) + bottom_occlusion(window))
                     .child(Self::source_dialog_action_row(confirm_label, true, cx)),
             );
         }
@@ -1133,10 +1247,15 @@ impl LoomView {
         row
     }
 
-    pub(crate) fn render_github_login_dialog(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_github_login_dialog(
+        &self,
+        layout: ResponsiveLayout,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let Some(state) = &self.github_login else {
             return div().into_any();
         };
+        let touch = layout.touch;
         let body = match state {
             GitHubLoginState::Starting => div()
                 .text_sm()
@@ -1154,19 +1273,24 @@ impl LoomView {
                     div()
                         .mt_2()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap_2()
                         .child(
                             div()
                                 .flex_1()
+                                .min_w(px(160.))
                                 .text_color(theme::accent())
                                 .child(verification_uri.clone()),
                         )
                         .child(
                             div()
                                 .id("open-github-verification-url")
-                                .px_2()
+                                .px_3()
                                 .py_1()
+                                .when(touch, |el| {
+                                    el.min_h(px(44.)).flex().items_center().justify_center()
+                                })
                                 .rounded_sm()
                                 .bg(theme::accent())
                                 .hover(|style| style.bg(theme::accent_hover()))
@@ -1189,8 +1313,11 @@ impl LoomView {
                         .child(
                             div()
                                 .id("copy-github-verification-url")
-                                .px_2()
+                                .px_3()
                                 .py_1()
+                                .when(touch, |el| {
+                                    el.min_h(px(44.)).flex().items_center().justify_center()
+                                })
                                 .rounded_sm()
                                 .bg(theme::control())
                                 .hover(|style| style.bg(theme::active()))
@@ -1213,19 +1340,24 @@ impl LoomView {
                     div()
                         .mt_3()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap_2()
                         .child(
                             div()
                                 .flex_1()
+                                .min_w(px(140.))
                                 .text_color(theme::warning())
                                 .child(format!("Enter code: {user_code}")),
                         )
                         .child(
                             div()
                                 .id("copy-github-user-code")
-                                .px_2()
+                                .px_3()
                                 .py_1()
+                                .when(touch, |el| {
+                                    el.min_h(px(44.)).flex().items_center().justify_center()
+                                })
                                 .rounded_sm()
                                 .bg(theme::control())
                                 .hover(|style| style.bg(theme::active()))
@@ -1270,7 +1402,8 @@ impl LoomView {
             .absolute()
             .top(px(0.))
             .left(px(0.))
-            .p_6()
+            .when(layout.phone, |el| el.p_4())
+            .when(!layout.phone, |el| el.p_6())
             .flex()
             .flex_col()
             .window_rounded_conversation()
@@ -1291,8 +1424,8 @@ impl LoomView {
                         div()
                             .id("close-github-login")
                             .test_support()
-                            .w(px(28.))
-                            .h(px(28.))
+                            .w(px(if touch { 44. } else { 28. }))
+                            .h(px(if touch { 44. } else { 28. }))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1588,8 +1721,10 @@ impl LoomView {
 pub(super) fn dialog_surface(
     id: &'static str,
     phone: bool,
+    window: &Window,
     card: impl IntoElement,
 ) -> gpui_kit::AnyElement {
+    let keyboard_padding = px(16.) + bottom_occlusion(window);
     div()
         .id(id)
         .test_support()
@@ -1601,6 +1736,7 @@ pub(super) fn dialog_surface(
                 .left(px(0.))
                 .size_full()
                 .p_4()
+                .pb(keyboard_padding)
                 .flex()
                 .items_center()
                 .justify_center()

@@ -136,10 +136,28 @@ impl LoomView {
 }
 
 const QR_MODULE_PX: f32 = 5.;
+const QR_MIN_MODULE_PX: f32 = 2.;
 const QR_QUIET_PX: f32 = 12.;
 
+/// Computes the QR module pixel size so the quiet-zoned QR code always fits
+/// inside the available card width on narrow phone screens.
+pub(crate) fn qr_module_px(size: usize, viewport_width: Pixels) -> f32 {
+    if size == 0 {
+        return QR_MODULE_PX;
+    }
+    // Account for outer backdrop padding (32px), card padding (32px), and the
+    // white quiet zone on both sides (24px).
+    let available = (f32::from(viewport_width) - 88.).max(120.);
+    (available / size as f32).clamp(QR_MIN_MODULE_PX, QR_MODULE_PX)
+}
+
 impl LoomView {
-    pub(crate) fn render_phone_pairing_dialog(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_phone_pairing_dialog(
+        &self,
+        layout: ResponsiveLayout,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let Some(pairing) = &self.phone_pairing else {
             return div().into_any();
         };
@@ -147,8 +165,8 @@ impl LoomView {
         let mut card = div()
             .id("phone-pairing-card")
             .test_support()
-            .w(px(420.))
-            .max_w_full()
+            .w_full()
+            .max_w(px(420.))
             .p_4()
             .rounded_lg()
             .bg(theme::control())
@@ -168,10 +186,11 @@ impl LoomView {
                     .text_color(theme::foreground())
                     .child(title),
             );
-        let mut actions = div().flex().justify_end().gap_1();
+        let mut actions = div().flex().justify_end().gap_2();
         match &pairing.outcome {
             PhonePairingOutcome::Code { size, runs, .. } => {
-                let side = *size as f32 * QR_MODULE_PX + 2. * QR_QUIET_PX;
+                let module_px = qr_module_px(*size, window.bounds().size.width);
+                let side = *size as f32 * module_px + 2. * QR_QUIET_PX;
                 let mut code = div()
                     .id("phone-pairing-code")
                     .test_support()
@@ -187,15 +206,15 @@ impl LoomView {
                     .flex()
                     .flex_col();
                 for row in runs {
-                    let mut line = div().relative().w_full().h(px(QR_MODULE_PX));
+                    let mut line = div().relative().w_full().h(px(module_px));
                     for (start, length) in row {
                         line = line.child(
                             div()
                                 .absolute()
                                 .top(px(0.))
-                                .left(px(*start as f32 * QR_MODULE_PX))
-                                .w(px(*length as f32 * QR_MODULE_PX))
-                                .h(px(QR_MODULE_PX))
+                                .left(px(*start as f32 * module_px))
+                                .w(px(*length as f32 * module_px))
+                                .h(px(module_px))
                                 .bg(gpui_kit::rgb(0x000000)),
                         );
                     }
@@ -215,6 +234,7 @@ impl LoomView {
                 actions = actions.child(
                     Button::new("phone-pairing-copy")
                         .label("Copy link")
+                        .when(layout.touch, |button| button.h(layout.control_size()))
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.copy_phone_pairing_link(cx);
                         })),
@@ -241,6 +261,7 @@ impl LoomView {
             .top(px(0.))
             .left(px(0.))
             .size_full()
+            .p_4()
             .flex()
             .items_center()
             .justify_center()
@@ -248,11 +269,14 @@ impl LoomView {
             .bg(gpui_kit::hsla(0., 0., 0., 0.55))
             .child(
                 card.child(
-                    actions.child(Button::new("phone-pairing-close").label("Close").on_click(
-                        cx.listener(|view, _, _, cx| {
-                            view.close_phone_pairing(cx);
-                        }),
-                    )),
+                    actions.child(
+                        Button::new("phone-pairing-close")
+                            .label("Close")
+                            .when(layout.touch, |button| button.h(layout.control_size()))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.close_phone_pairing(cx);
+                            })),
+                    ),
                 ),
             )
             .into_any()

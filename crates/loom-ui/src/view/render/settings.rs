@@ -55,10 +55,24 @@ enum SettingsControl {
     AboutLink(usize),
 }
 
-/// The settings sidebar is narrower on a phone so the page keeps most of the
-/// width; the page stacks each row's control under its text there.
-fn settings_sidebar_width(layout: ResponsiveLayout) -> Pixels {
-    if layout.phone { px(148.) } else { px(200.) }
+/// The settings sidebar width on desktop/tablet layouts; phone layouts use a
+/// single-column section switcher instead of a permanent side rail.
+fn settings_sidebar_width() -> Pixels {
+    px(200.)
+}
+
+/// One row in a settings group, shared by the desktop `Settings` component and
+/// the single-column phone layout so both surfaces stay in sync.
+struct PhoneSettingRow {
+    title: Option<&'static str>,
+    description: Option<String>,
+    control: SettingsControl,
+}
+
+/// One titled group of settings rows for the single-column phone layout.
+struct PhoneSettingGroup {
+    title: Option<&'static str>,
+    rows: Vec<PhoneSettingRow>,
 }
 
 /// The page index of a section, in the order the sidebar lists them.
@@ -95,38 +109,45 @@ impl LoomView {
         &self,
         section: SettingsSection,
         layout: ResponsiveLayout,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let phone = layout.phone;
-        let body = match self.settings_state.clone() {
-            Some(state) => {
-                // An opener such as "Providers for this worker" picks the page
-                // by changing the section, and the layout follows. A page picked
-                // in the layout's own list reaches the section through the
-                // observer instead, so a frame drawn before that observer runs
-                // must not push the old section back onto the list.
-                let page_ix = settings_page_index(section);
-                let opened = self.settings_synced_section.replace(Some(section)) != Some(section);
-                if opened && state.read(cx).selected_index().page_ix != page_ix {
-                    state.update(cx, |state, cx| {
-                        state.set_selected_index(
-                            SelectIndex {
-                                page_ix,
-                                group_ix: None,
-                            },
-                            cx,
-                        );
-                    });
+        let keyboard_padding = bottom_occlusion(window);
+        let body = if phone {
+            self.render_phone_settings_page(section, keyboard_padding, cx)
+        } else {
+            match self.settings_state.clone() {
+                Some(state) => {
+                    // An opener such as "Providers for this worker" picks the page
+                    // by changing the section, and the layout follows. A page picked
+                    // in the layout's own list reaches the section through the
+                    // observer instead, so a frame drawn before that observer runs
+                    // must not push the old section back onto the list.
+                    let page_ix = settings_page_index(section);
+                    let opened =
+                        self.settings_synced_section.replace(Some(section)) != Some(section);
+                    if opened && state.read(cx).selected_index().page_ix != page_ix {
+                        state.update(cx, |state, cx| {
+                            state.set_selected_index(
+                                SelectIndex {
+                                    page_ix,
+                                    group_ix: None,
+                                },
+                                cx,
+                            );
+                        });
+                    }
+                    Settings::new("loom-settings")
+                        .state(&state)
+                        .with_group_variant(GroupBoxVariant::Outline)
+                        .sidebar_width(settings_sidebar_width())
+                        .sidebar_size_range(px(112.)..px(320.))
+                        .pages(self.settings_pages(cx.entity()))
+                        .into_any_element()
                 }
-                Settings::new("loom-settings")
-                    .state(&state)
-                    .with_group_variant(GroupBoxVariant::Outline)
-                    .sidebar_width(settings_sidebar_width(layout))
-                    .sidebar_size_range(px(112.)..px(320.))
-                    .pages(self.settings_pages(cx.entity()))
-                    .into_any_element()
+                None => div().into_any_element(),
             }
-            None => div().into_any_element(),
         };
 
         div()
@@ -168,15 +189,20 @@ impl LoomView {
                             .child("Settings"),
                     )
                     .child(
-                        Button::new("close-settings")
-                            .icon(Icon::new(IconName::Close))
-                            .ghost()
-                            .small()
-                            .accessibility_label("Close settings")
-                            .tooltip("Close settings")
-                            .on_click(cx.listener(Self::close_settings)),
+                        header_icon_action(
+                            Button::new("close-settings")
+                                .icon(Icon::new(IconName::Close))
+                                .ghost(),
+                            layout,
+                        )
+                        .accessibility_label("Close settings")
+                        .tooltip("Close settings")
+                        .on_click(cx.listener(Self::close_settings)),
                     ),
             )
+            .when(phone, |dialog| {
+                dialog.child(self.render_phone_settings_sections(section, cx))
+            })
             .child(
                 div()
                     .id("settings-content")
@@ -184,9 +210,363 @@ impl LoomView {
                     .flex_1()
                     .min_h(px(0.))
                     .w_full()
+                    .when(!phone, |el| el.pb(keyboard_padding))
                     .child(body),
             )
             .into_any()
+    }
+
+    /// Wrapping top section bar for the single-column phone Settings layout.
+    fn render_phone_settings_sections(
+        &self,
+        section: SettingsSection,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let mut section_strip = div()
+            .id("settings-phone-sections")
+            .test_support()
+            .w_full()
+            .px_3()
+            .py_1p5()
+            .border_b_1()
+            .border_color(theme::border())
+            .bg(theme::surface())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1();
+        for (index, (candidate, label)) in SETTINGS_SECTIONS.into_iter().enumerate() {
+            let selected = candidate == section;
+            section_strip = section_strip.child(
+                Button::new(("settings-phone-section", index))
+                    .label(label)
+                    .accessibility_label(label)
+                    .small()
+                    .h(px(32.))
+                    .when(selected, |button| button.primary())
+                    .when(!selected, |button| button.ghost())
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.select_settings_section(candidate, cx);
+                        if let Some(state) = view.settings_state.clone() {
+                            state.update(cx, |state, cx| {
+                                state.set_selected_index(
+                                    SelectIndex {
+                                        page_ix: index,
+                                        group_ix: None,
+                                    },
+                                    cx,
+                                );
+                            });
+                        }
+                    })),
+            );
+        }
+        section_strip.into_any_element()
+    }
+
+    /// Single-column phone Settings page content: full-width scrollable column
+    /// so narrow screens never lose 148px to a permanent sidebar rail.
+    fn render_phone_settings_page(
+        &self,
+        section: SettingsSection,
+        keyboard_padding: Pixels,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let groups = self.phone_settings_groups(section);
+        let mut page = div()
+            .id("settings-phone-page")
+            .test_support()
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.phone_settings_scroll)
+            .px_3()
+            .pt_3()
+            .pb(px(16.) + keyboard_padding)
+            .flex()
+            .flex_col()
+            .gap_3();
+        for group in groups {
+            let mut card = settings_card();
+            for (row_index, row) in group.rows.into_iter().enumerate() {
+                let control = self.settings_control(row.control, cx);
+                let row_el = if let Some(title) = row.title {
+                    div()
+                        .w_full()
+                        .px_3()
+                        .py_3()
+                        .when(row_index > 0, |el| {
+                            el.border_t_1().border_color(theme::border())
+                        })
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme::foreground())
+                                        .child(title),
+                                )
+                                .when_some(row.description, |col, description| {
+                                    col.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme::muted())
+                                            .child(description),
+                                    )
+                                }),
+                        )
+                        .child(div().w_full().min_w(px(0.)).child(control))
+                } else {
+                    div()
+                        .w_full()
+                        .px_3()
+                        .py_3()
+                        .when(row_index > 0, |el| {
+                            el.border_t_1().border_color(theme::border())
+                        })
+                        .min_w(px(0.))
+                        .child(control)
+                };
+                card = card.child(row_el);
+            }
+            page = page.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .when_some(group.title, |col, title| {
+                        col.child(settings_section_heading(title))
+                    })
+                    .child(card),
+            );
+        }
+
+        page.into_any_element()
+    }
+
+    /// Groups and items for one section in the single-column phone layout.
+    fn phone_settings_groups(&self, section: SettingsSection) -> Vec<PhoneSettingGroup> {
+        let item =
+            |title: &'static str, description: &str, control: SettingsControl| PhoneSettingRow {
+                title: Some(title),
+                description: (!description.is_empty()).then(|| description.to_owned()),
+                control,
+            };
+        let element = |control: SettingsControl| PhoneSettingRow {
+            title: None,
+            description: None,
+            control,
+        };
+        match section {
+            SettingsSection::Agents => {
+                let mut worker_rows = Vec::new();
+                if self.settings_scope_choices().len() > 1 {
+                    worker_rows.push(element(SettingsControl::WorkerScope));
+                }
+                worker_rows.extend([
+                    item(
+                        "Parallel project agents",
+                        "Maximum delegated agents running at once on this worker",
+                        SettingsControl::AgentConcurrency,
+                    ),
+                    item(
+                        "Run queue timeout",
+                        "How long a run may wait for a free agent slot on this worker before it is rejected",
+                        SettingsControl::RunQueueTimeout,
+                    ),
+                    item(
+                        "Auto-archive completed sub agents",
+                        "Archive a delegated agent once its task is done and any code change is integrated",
+                        SettingsControl::AutoArchiveAgents,
+                    ),
+                    item(
+                        "Automatic project titles",
+                        "Name a project from the work its agent plans, or from its goal; a manual rename stops it",
+                        SettingsControl::AutoTitleProjects,
+                    ),
+                ]);
+                vec![
+                    PhoneSettingGroup {
+                        title: Some("WORKER"),
+                        rows: worker_rows,
+                    },
+                    PhoneSettingGroup {
+                        title: Some("SESSIONS"),
+                        rows: vec![
+                            item(
+                                "Auto-approve non-destructive actions",
+                                "In Agent and Edit, writes, commands, and network won't prompt",
+                                SettingsControl::AutoApprove,
+                            ),
+                            item(
+                                "Ask before destructive actions",
+                                "Deletes, pushes, and other irreversible actions prompt first",
+                                SettingsControl::AskBeforeDestructive,
+                            ),
+                            item(
+                                "Default model for new sessions",
+                                "Used when a session has no model of its own",
+                                SettingsControl::DefaultModel,
+                            ),
+                            item(
+                                "Session indicator pulse threshold",
+                                "Pulse when CPU usage is above this value",
+                                SettingsControl::CpuPulseThreshold,
+                            ),
+                        ],
+                    },
+                ]
+            }
+            SettingsSection::Transcript => vec![
+                PhoneSettingGroup {
+                    title: None,
+                    rows: vec![
+                        item(
+                            "Output detail",
+                            self.output_detail.description(),
+                            SettingsControl::OutputDetail,
+                        ),
+                        item(
+                            "Show model reasoning",
+                            "Reveal the model's thinking above each answer",
+                            SettingsControl::ShowReasoning,
+                        ),
+                    ],
+                },
+                PhoneSettingGroup {
+                    title: Some("SESSION HEADER"),
+                    rows: vec![
+                        item(
+                            "Session issue links",
+                            "Link the related issue above the conversation in the session header",
+                            SettingsControl::IssueLinks,
+                        ),
+                        item(
+                            "Session pull request links",
+                            "Link the related pull request above the conversation in the session header",
+                            SettingsControl::PullRequestLinks,
+                        ),
+                    ],
+                },
+                PhoneSettingGroup {
+                    title: Some("CACHE"),
+                    rows: vec![item(
+                        "Cached conversations",
+                        "Pages of conversations are kept on this device so reopening one is quick: \
+                         up to 64 pages or 8 MiB, for at most 30 days. Clearing them only means \
+                         the next open reads from the worker again.",
+                        SettingsControl::ClearTranscriptCache,
+                    )],
+                },
+            ],
+            SettingsSection::Providers => vec![
+                PhoneSettingGroup {
+                    title: None,
+                    rows: vec![element(SettingsControl::WorkerScope)],
+                },
+                PhoneSettingGroup {
+                    title: Some("GITHUB"),
+                    rows: vec![
+                        item(
+                            "GitHub Copilot",
+                            "Lets this worker use GitHub Copilot as a model provider. Separate from \
+                             signing in to the worker.",
+                            SettingsControl::Copilot,
+                        ),
+                        item(
+                            "GitHub repository access",
+                            "Authorize clone, push, and pull requests through the GitHub CLI app on \
+                             the worker",
+                            SettingsControl::RepositoryAccess,
+                        ),
+                        item(
+                            "Allow GitHub writes and pull requests",
+                            "Let the agent push branches and open pull requests with the connected \
+                             account",
+                            SettingsControl::GitHubWrites,
+                        ),
+                    ],
+                },
+                PhoneSettingGroup {
+                    title: Some("MODEL PROVIDERS"),
+                    rows: vec![element(SettingsControl::ProviderList)],
+                },
+            ],
+            SettingsSection::Workers => vec![
+                PhoneSettingGroup {
+                    title: Some("CONNECTED WORKERS"),
+                    rows: vec![
+                        element(SettingsControl::WorkerList),
+                        element(SettingsControl::FleetActions),
+                        element(SettingsControl::FleetDevices),
+                    ],
+                },
+                PhoneSettingGroup {
+                    title: Some("ADD A WORKER"),
+                    rows: vec![element(SettingsControl::WorkerConnect)],
+                },
+                PhoneSettingGroup {
+                    title: None,
+                    rows: vec![element(SettingsControl::WorkerSignIn)],
+                },
+            ],
+            SettingsSection::Appearance => vec![PhoneSettingGroup {
+                title: None,
+                rows: vec![
+                    item(
+                        "Theme",
+                        "Follow the system, or choose paper (light) or ink (dark)",
+                        SettingsControl::Theme,
+                    ),
+                    item(
+                        "Font size",
+                        "Relative to the system display scale",
+                        SettingsControl::FontScale,
+                    ),
+                    item(
+                        "Notifications",
+                        "Notify when an agent finishes or needs an answer",
+                        SettingsControl::Notifications,
+                    ),
+                ],
+            }],
+            SettingsSection::About => vec![
+                PhoneSettingGroup {
+                    title: None,
+                    rows: vec![element(SettingsControl::AboutHeader)],
+                },
+                PhoneSettingGroup {
+                    title: Some("THIS BUILD"),
+                    rows: vec![
+                        item("Version", "", SettingsControl::AboutVersion),
+                        item("Platform", "", SettingsControl::AboutPlatform),
+                        item("Protocol", "", SettingsControl::AboutProtocol),
+                    ],
+                },
+                PhoneSettingGroup {
+                    title: Some("LINKS"),
+                    rows: about_links()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, link)| {
+                            item(
+                                link.label,
+                                link.url().as_str(),
+                                SettingsControl::AboutLink(index),
+                            )
+                        })
+                        .collect(),
+                },
+            ],
+        }
     }
 
     /// The settings pages, in the order of [`SETTINGS_SECTIONS`].
@@ -952,6 +1332,7 @@ impl LoomView {
                     div()
                         .flex_1()
                         .min_w(px(160.))
+                        .overflow_hidden()
                         .child(
                             div()
                                 .id(format!("worker-node-status-{id}"))

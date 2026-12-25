@@ -3496,14 +3496,18 @@ fn phone_drawer_and_review_sidebar_controls_toggle_panels(cx: &mut TestAppContex
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.find("close-inspector").visible());
-        window.click("close-inspector", cx);
+        assert!(window.find("back-inspector").visible());
+        assert!(
+            window.try_find("close-inspector").is_none(),
+            "phone inspector uses Back on the left without a redundant Close button"
+        );
+        window.click("back-inspector", cx);
     })
     .unwrap();
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("close-inspector").is_none());
+        assert!(window.try_find("back-inspector").is_none());
     })
     .unwrap();
 }
@@ -3620,7 +3624,11 @@ fn phone_header_keeps_actions_visible_with_a_long_session_name(cx: &mut TestAppC
         window.render_frame(cx);
         window.render_frame(cx);
         let viewport = window.viewport_size();
-        for id in ["session-sources", "toggle-review-sidebar"] {
+        for id in [
+            "open-session-drawer",
+            "session-more-actions",
+            "toggle-review-sidebar",
+        ] {
             let action = window.find(id);
             assert!(
                 action.visible(),
@@ -3632,6 +3640,14 @@ fn phone_header_keeps_actions_visible_with_a_long_session_name(cx: &mut TestAppC
                 action.bounds()
             );
         }
+        // Decluttering the phone header leaves substantial horizontal room for
+        // the session title between the Projects menu button and trailing actions.
+        let drawer_btn = window.find("open-session-drawer").bounds();
+        let more_btn = window.find("session-more-actions").bounds();
+        assert!(
+            more_btn.left() - drawer_btn.right() >= px(180.),
+            "phone header should leave readable width for the title: drawer={drawer_btn:?}, more={more_btn:?}"
+        );
     })
     .unwrap();
 }

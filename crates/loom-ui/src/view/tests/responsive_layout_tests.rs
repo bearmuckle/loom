@@ -1,7 +1,7 @@
 use super::{
     COMPACT_REVIEW_WIDTH, COMPACT_SIDEBAR_WIDTH, CoveringSurface, FULL_REVIEW_WIDTH,
     FULL_SIDEBAR_WIDTH, PHONE_TOUCH_TARGET, SettingsSection, responsive_layout,
-    review_panel_is_visible,
+    responsive_layout_for_size, review_panel_is_visible,
 };
 use gpui_kit::px;
 
@@ -73,4 +73,25 @@ fn review_panel_visibility_is_a_pure_layout_decision() {
         1,
         None
     ));
+}
+
+#[test]
+fn landscape_phones_keep_touch_sized_controls_with_wide_sidebar() {
+    let landscape = responsive_layout_for_size(px(844.), px(390.), false);
+    assert!(!landscape.phone);
+    assert!(landscape.compact_height);
+    assert!(landscape.touch);
+    assert_eq!(landscape.control_size(), PHONE_TOUCH_TARGET);
+    assert_eq!(landscape.pane_action_size(), PHONE_TOUCH_TARGET);
+
+    let desktop = responsive_layout_for_size(px(1280.), px(800.), false);
+    assert!(!desktop.phone);
+    assert!(!desktop.compact_height);
+    assert!(!desktop.touch);
+    assert_eq!(desktop.control_size(), px(24.));
+
+    let touch_tablet = responsive_layout_for_size(px(1024.), px(768.), true);
+    assert!(!touch_tablet.phone);
+    assert!(touch_tablet.touch);
+    assert_eq!(touch_tablet.control_size(), PHONE_TOUCH_TARGET);
 }

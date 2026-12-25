@@ -162,3 +162,154 @@ fn a_wider_layout_floats_each_card_at_its_offset(cx: &mut TestAppContext) {
         .unwrap();
     }
 }
+
+#[gpui_kit::test]
+fn command_palette_and_confirmation_dialogs_fit_narrow_phones(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    for width in [px(320.), px(390.)] {
+        // Command palette fits horizontally and stays above a simulated keyboard.
+        let handle = cx.open_window(size(width, px(844.)), |_, cx| {
+            let mut view = LoomView::new_for_test(cx.focus_handle());
+            view.sessions = vec![view.active_session.clone()];
+            view.command_palette_open = true;
+            view
+        });
+        let window_handle = handle.into();
+        cx.simulate_window_visual_viewport_change(
+            window_handle,
+            gpui_kit::Bounds::new(gpui_kit::point(px(0.), px(0.)), size(width, px(500.))),
+        );
+        cx.update_window(window_handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let viewport = window.viewport_size();
+            let visible = window.fully_visible_bounds();
+            let palette = window.find("command-palette").bounds();
+            assert!(palette.left() >= px(0.), "{palette:?}");
+            assert!(
+                palette.right() <= viewport.width,
+                "{palette:?} in {viewport:?}"
+            );
+            assert!(
+                palette.bottom() <= visible.bottom(),
+                "command palette covered by keyboard: {palette:?} vs {visible:?}"
+            );
+        })
+        .unwrap();
+
+        // Project delete dialog fits horizontally with 44px touch buttons.
+        let delete_handle = cx.open_window(size(width, px(844.)), |_, cx| {
+            let mut view = LoomView::new_for_test(cx.focus_handle());
+            view.sessions = vec![view.active_session.clone()];
+            view.project_delete_dialog = Some(ProjectDeleteDialogState {
+                session_id: view.active_session.id,
+                node_id: view.default_backend_node_id.clone(),
+                name: "loom".to_owned(),
+                session_count: 3,
+                sub_agent: false,
+                archive_before_delete: false,
+                force: false,
+                in_flight: false,
+                refusal: None,
+            });
+            view
+        });
+        cx.update_window(delete_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let viewport = window.viewport_size();
+            let card = window.find("project-delete-card").bounds();
+            assert!(
+                card.left() >= px(0.) && card.right() <= viewport.width,
+                "{card:?}"
+            );
+            for id in ["project-delete-cancel", "project-delete-confirm"] {
+                let btn = window.find(id).bounds();
+                assert!(btn.size.height >= px(44.), "{id} height: {btn:?}");
+                assert!(btn.right() <= viewport.width, "{id} overflow: {btn:?}");
+            }
+        })
+        .unwrap();
+
+        // Phone pairing QR card and scaled QR code fit inside narrow phones.
+        let pairing_handle = cx.open_window(size(width, px(844.)), |_, cx| {
+            let mut view = LoomView::new_for_test(cx.focus_handle());
+            view.sessions = vec![view.active_session.clone()];
+            let outcome = pairing::fleet_pairing_outcome(
+                &[
+                    "wss://worker-one.tail05adfa.ts.net/ws".to_owned(),
+                    "wss://worker-two.tail05adfa.ts.net/ws".to_owned(),
+                ],
+                "loom_pair_0123456789abcdef0123456789abcdef",
+            );
+            view.phone_pairing = Some(pairing::PhonePairing {
+                worker_name: "worker-one".to_owned(),
+                outcome,
+            });
+            view
+        });
+        cx.update_window(pairing_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let viewport = window.viewport_size();
+            let card = window.find("phone-pairing-card").bounds();
+            let qr = window.find("phone-pairing-code").bounds();
+            assert!(
+                card.left() >= px(0.) && card.right() <= viewport.width,
+                "{card:?}"
+            );
+            assert!(
+                qr.left() >= card.left() && qr.right() <= card.right(),
+                "QR code overflowed pairing card: {qr:?} vs {card:?}"
+            );
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn phone_source_dialog_and_archive_confirm_stay_above_keyboard(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(390.), px(844.)), |_, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        view.sessions = vec![view.active_session.clone()];
+        view.begin_source_dialog(SessionSourceDialogPurpose::StartSession, cx);
+        view
+    });
+    let window_handle = handle.into();
+    cx.simulate_window_visual_viewport_change(
+        window_handle,
+        gpui_kit::Bounds::new(gpui_kit::point(px(0.), px(0.)), size(px(390.), px(520.))),
+    );
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let visible = window.fully_visible_bounds();
+        let actions = window.find("source-dialog-actions").bounds();
+        assert!(
+            actions.bottom() <= visible.bottom(),
+            "source dialog actions hidden behind keyboard: {actions:?} vs {visible:?}"
+        );
+    })
+    .unwrap();
+
+    // Archive confirmation modal opened from phone overflow fits with 44px buttons.
+    let archive_handle = cx.open_window(size(px(390.), px(844.)), |_, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        view.sessions = vec![view.active_session.clone()];
+        view.archive_confirm_dialog = Some((view.active_session.id, "loom".to_owned()));
+        view
+    });
+    cx.update_window(archive_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let viewport = window.viewport_size();
+        let card = window.find("archive-project-confirm-card").bounds();
+        assert!(card.left() >= px(0.) && card.right() <= viewport.width);
+        for id in [
+            "cancel-archive-project-dialog",
+            "confirm-archive-project-dialog",
+        ] {
+            let btn = window.find(id).bounds();
+            assert!(btn.size.height >= px(44.), "{id} height: {btn:?}");
+        }
+    })
+    .unwrap();
+}

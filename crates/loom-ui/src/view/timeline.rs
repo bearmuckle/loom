@@ -94,6 +94,7 @@ impl Render for TimelineView {
                 .update(cx, |view, _| view.transcript_prepend_count = 0);
         }
         if item_count == 0 && !conversation_opening {
+            let layout = responsive_layout_for(window);
             div()
                 .id("timeline-empty")
                 .test_support()
@@ -138,15 +139,18 @@ impl Render for TimelineView {
                                     div()
                                         .mt_3()
                                         .flex()
+                                        .flex_wrap()
                                         .gap_3()
                                         .text_size(gpui_kit::rems(12. / BASE_FONT_SIZE))
                                         .text_color(theme::muted())
                                         .child("/ commands")
                                         .child("@ files")
-                                        .child(format!(
-                                            "{} palette",
-                                            command_palette_shortcut_label()
-                                        )),
+                                        .when(!layout.phone, |row| {
+                                            row.child(format!(
+                                                "{} palette",
+                                                command_palette_shortcut_label()
+                                            ))
+                                        }),
                                 ),
                         ),
                 )
@@ -198,7 +202,7 @@ impl Render for TimelineView {
             let autoload_older = transcript_has_older && scrolled_up;
             // The row renderer needs the layout so a question component can
             // pick finger-sized controls on a phone.
-            let layout = responsive_layout(window.bounds().size.width);
+            let layout = responsive_layout_for(window);
             let parent_for_rows = self.parent.clone();
             let timeline = TimelineScroller::new(
                 "timeline-scroller",

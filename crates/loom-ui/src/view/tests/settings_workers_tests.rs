@@ -653,3 +653,48 @@ fn the_desktop_client_can_remove_the_worker_it_was_set_up_with(cx: &mut TestAppC
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn phone_settings_uses_single_column_layout_and_finger_sized_close_button(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(390.), px(844.)), |_, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        view.show_surface(CoveringSurface::Settings(SettingsSection::Agents));
+        view
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let viewport = window.viewport_size();
+        let sections = window
+            .within("settings-dialog")
+            .find("settings-phone-sections")
+            .bounds();
+        let page = window
+            .within("settings-dialog")
+            .find("settings-phone-page")
+            .bounds();
+        // Single-column layout gives the Settings page the full phone width
+        // instead of losing 148px to a permanent sidebar rail.
+        assert_eq!(page.size.width, viewport.width);
+        assert!(sections.bottom() <= page.top() + px(1.));
+
+        let close = window
+            .within("settings-dialog")
+            .find("close-settings")
+            .bounds();
+        assert_eq!(close.size.width, px(44.));
+        assert_eq!(close.size.height, px(44.));
+
+        // Tapping a section button switches pages directly.
+        window
+            .within("settings-dialog")
+            .click(("settings-phone-section", 3usize), cx);
+        window.render_frame(cx);
+        let view = window.root::<LoomView>().unwrap().unwrap();
+        assert_eq!(
+            view.read(cx).settings_section(),
+            Some(SettingsSection::Workers)
+        );
+    })
+    .unwrap();
+}

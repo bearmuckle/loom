@@ -858,3 +858,113 @@ pub(crate) fn describe_js(value: &JsValue) -> String {
         .or_else(|| js_sys::Error::from(value.clone()).message().as_string())
         .unwrap_or_else(|| "unknown error".to_owned())
 }
+
+/// Synchronizes the browser's `<meta name="theme-color">`, `color-scheme`, and
+/// `body` background color with Loom's active theme so notches, safe-area
+/// insets, and the mobile browser chrome match in-app theme overrides.
+pub(crate) fn sync_browser_chrome_theme(dark: bool, background_hex: &str) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Some(document) = window.document() else {
+        return;
+    };
+    let scheme = if dark { "dark" } else { "light" };
+    if let Some(root) = document.document_element()
+        && let Ok(html) = root.dyn_into::<web_sys::HtmlElement>()
+    {
+        let style = html.style();
+        let _ = style.set_property("color-scheme", scheme);
+        let _ = style.set_property("background", background_hex);
+    }
+    if let Some(body) = document.body() {
+        let style = body.style();
+        let _ = style.set_property("color-scheme", scheme);
+        let _ = style.set_property("background", background_hex);
+    }
+    if let Ok(Some(meta)) = document.query_selector("meta[name='theme-color'][data-loom-active]") {
+        let _ = meta.set_attribute("content", background_hex);
+    } else if let Some(head) = document.head()
+        && let Ok(meta) = document.create_element("meta")
+    {
+        let _ = meta.set_attribute("name", "theme-color");
+        let _ = meta.set_attribute("data-loom-active", "1");
+        let _ = meta.set_attribute("content", background_hex);
+        let _ = head.append_child(&meta);
+    }
+}
+
+/// Coordinates the browser History API with dismissible mobile overlays so a
+/// hardware back press or edge swipe-back closes an open drawer, inspector,
+/// dialog, or Settings pane instead of navigating away from Loom.
+pub(crate) struct BrowserBackGuard {
+    state: Rc<RefCell<BrowserBackState>>,
+    listener: Closure<dyn FnMut(web_sys::PopStateEvent)>,
+}
+
+#[derive(Default)]
+struct BrowserBackState {
+    sentinel_pushed: bool,
+    suppress_next_popstate: bool,
+}
+
+impl BrowserBackGuard {
+    pub(crate) fn install(on_back: impl FnMut() + 'static) -> Option<Self> {
+        let window = web_sys::window()?;
+        let state = Rc::new(RefCell::new(BrowserBackState::default()));
+        let listener_state = state.clone();
+        let mut on_back = on_back;
+        let listener = Closure::<dyn FnMut(web_sys::PopStateEvent)>::new(move |_| {
+            let mut guard = listener_state.borrow_mut();
+            if guard.suppress_next_popstate {
+                guard.suppress_next_popstate = false;
+                return;
+            }
+            guard.sentinel_pushed = false;
+            drop(guard);
+            on_back();
+        });
+        window
+            .add_event_listener_with_callback("popstate", listener.as_ref().unchecked_ref())
+            .ok()?;
+        Some(Self { state, listener })
+    }
+
+    /// Ensures a history sentinel exists whenever at least one dismissible
+    /// surface is open, and pops it cleanly when the last surface closes via
+    /// the UI instead of the browser back button.
+    pub(crate) fn sync(&self, has_surface: bool) {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let Ok(history) = window.history() else {
+            return;
+        };
+        let mut guard = self.state.borrow_mut();
+        if has_surface && !guard.sentinel_pushed {
+            if history
+                .push_state_with_url(&JsValue::from_str("loom-overlay"), "", None)
+                .is_ok()
+            {
+                guard.sentinel_pushed = true;
+            }
+        } else if !has_surface && guard.sentinel_pushed {
+            guard.sentinel_pushed = false;
+            guard.suppress_next_popstate = true;
+            if history.back().is_err() {
+                guard.suppress_next_popstate = false;
+            }
+        }
+    }
+}
+
+impl Drop for BrowserBackGuard {
+    fn drop(&mut self) {
+        if let Some(window) = web_sys::window() {
+            let _ = window.remove_event_listener_with_callback(
+                "popstate",
+                self.listener.as_ref().unchecked_ref(),
+            );
+        }
+    }
+}

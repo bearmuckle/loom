@@ -16,7 +16,7 @@ use crate::state::ProviderLimitsEntry;
 impl LoomView {
     pub(crate) fn render_inspector_run(
         &self,
-        _window: &Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active_node_id = self
@@ -50,7 +50,7 @@ impl LoomView {
             .usage
             .limits_for_node(active_node_id, active_provider_id.as_deref());
         let show_limits = !limit_entries.is_empty() || self.review.usage.limits_refreshing;
-        inspector_scroll()
+        inspector_scroll(window)
             .child(self.render_run_card())
             .child(self.render_plan_card(cx))
             .child(self.render_usage_card())

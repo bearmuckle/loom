@@ -414,3 +414,133 @@ fn touch_tap_on_command_palette_row_padding_focuses_palette_input(cx: &mut TestA
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn phone_does_not_auto_focus_composer_and_tapping_transcript_blurs_composer(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(390.), px(844.)), |_, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        view.sessions = vec![view.active_session.clone()];
+        view
+    });
+    cx.update_window(handle.into(), |view, window, cx| {
+        let view = view.downcast::<LoomView>().unwrap();
+        window.render_frame(cx);
+
+        // Phone opens in reading mode without pre-focusing the composer.
+        view.update(cx, |view, cx| {
+            let input = view.composer_input.clone().expect("composer input");
+            assert!(
+                !input.read(cx).focus_handle(cx).is_focused(window),
+                "phone should not auto-focus composer on initial load"
+            );
+        });
+
+        // Tapping the composer focuses it.
+        let composer = window.find("composer-field").bounds();
+        touch_tap_at(window, 1, composer.center(), cx);
+        view.update(cx, |view, cx| {
+            let input = view.composer_input.clone().expect("composer input");
+            assert!(input.read(cx).focus_handle(cx).is_focused(window));
+        });
+
+        // Tapping the transcript blurs the composer so the keyboard hides.
+        let transcript = window.find("timeline-scroll").bounds();
+        touch_tap_at(window, 2, transcript.center(), cx);
+        view.update(cx, |view, cx| {
+            let input = view.composer_input.clone().expect("composer input");
+            assert!(
+                !input.read(cx).focus_handle(cx).is_focused(window),
+                "tapping the transcript on touch should blur the composer"
+            );
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn phone_inspector_changes_drills_down_between_file_list_and_diff(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(390.), px(844.)), |_, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        view.sessions = vec![view.active_session.clone()];
+        view.review.open = true;
+        view.review.tab = InspectorTab::Changes;
+        view.review.repositories_loaded = true;
+        view
+    });
+    cx.update_window(handle.into(), |view, window, cx| {
+        let view = view.downcast::<LoomView>().unwrap();
+        window.render_frame(cx);
+
+        // Without a selected file, the file list uses the full height below the header.
+        let list = window.find("changes-sidebar-scroll").bounds();
+        assert!(
+            list.size.height > px(500.),
+            "phone file list should use full available height: {list:?}"
+        );
+        assert!(window.try_find("changes-back-to-files").is_none());
+
+        // Selecting a file drills down to the full-height detail view.
+        view.update(cx, |view, cx| {
+            view.review.selected_path = Some("src/main.rs".to_owned());
+            view.review.selected_file = Some(loom_protocol::SessionFilesystemFile {
+                session_id: view.active_session.id,
+                path: "src/main.rs".to_owned(),
+                content: "fn main() {}\n".to_owned(),
+                revision: "rev-1".to_owned(),
+            });
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("changes-sidebar-scroll").is_none());
+        let back = window.find("changes-back-to-files");
+        assert!(back.visible());
+        assert_eq!(back.bounds().size.height, px(44.));
+
+        // Tapping Files returns to the file list.
+        window.click("changes-back-to-files", cx);
+        window.render_frame(cx);
+        assert!(window.find("changes-sidebar-scroll").visible());
+        assert!(window.try_find("changes-back-to-files").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn dismissible_surface_tracking_peels_stacked_mobile_overlays(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let phone = responsive_layout_for_size(px(390.), px(844.), true);
+    let view = cx.new(|cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        view.sessions = vec![view.active_session.clone()];
+        view
+    });
+    view.update(cx, |view, cx| {
+        assert!(!view.has_dismissible_surface(phone));
+        view.review.open = true;
+        view.session_drawer_open = true;
+        view.archive_confirm_dialog = Some((view.active_session.id, "loom".to_owned()));
+        view.command_palette_open = true;
+        assert!(view.has_dismissible_surface(phone));
+
+        // Back presses peel one surface at a time from topmost down.
+        assert!(view.dismiss_open_surface(cx));
+        assert!(!view.command_palette_open);
+        assert!(view.has_dismissible_surface(phone));
+
+        assert!(view.dismiss_open_surface(cx));
+        assert!(view.archive_confirm_dialog.is_none());
+        assert!(view.has_dismissible_surface(phone));
+
+        assert!(view.dismiss_open_surface(cx));
+        assert!(!view.session_drawer_open);
+        assert!(view.has_dismissible_surface(phone));
+
+        assert!(view.dismiss_open_surface(cx));
+        assert!(!view.review.open);
+        assert!(!view.has_dismissible_surface(phone));
+    });
+}

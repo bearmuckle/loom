@@ -29,7 +29,7 @@ impl LoomView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let layout = responsive_layout(window.bounds().size.width);
+        let layout = responsive_layout_for(window);
         let child_review = self.project_child_review.is_some();
         let title = if child_review && self.review.tab == InspectorTab::Changes {
             "Project child review".to_owned()
@@ -88,15 +88,19 @@ impl LoomView {
                                     .child(summary)
                             }),
                     )
-                    .child(
-                        Button::new("close-inspector")
-                            .icon(Icon::new(IconName::Close))
-                            .ghost()
-                            .small()
+                    .when(!layout.phone, |element| {
+                        element.child(
+                            header_icon_action(
+                                Button::new("close-inspector")
+                                    .icon(Icon::new(IconName::Close))
+                                    .ghost(),
+                                layout,
+                            )
                             .tooltip("Close")
                             .accessibility_label("Close")
                             .on_click(cx.listener(Self::close_review)),
-                    ),
+                        )
+                    }),
             )
             .child(self.render_inspector_tabs(cx));
         let content = match self.review.tab {
@@ -423,8 +427,9 @@ pub(crate) fn info_row(label: &str, value: impl IntoElement) -> impl IntoElement
         )
 }
 
-/// A scrollable column used as the root of a tab's content.
-pub(crate) fn inspector_scroll() -> gpui_kit::Stateful<gpui_kit::Div> {
+/// A scrollable column used as the root of a tab's content, reserving bottom
+/// space when a mobile software keyboard occludes the lower viewport.
+pub(crate) fn inspector_scroll(window: &Window) -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
         .id("inspector-tab-scroll")
         .flex_1()
@@ -432,6 +437,7 @@ pub(crate) fn inspector_scroll() -> gpui_kit::Stateful<gpui_kit::Div> {
         .w_full()
         .overflow_y_scroll()
         .p_3()
+        .pb(px(12.) + bottom_occlusion(window))
         .flex()
         .flex_col()
         .gap_3()

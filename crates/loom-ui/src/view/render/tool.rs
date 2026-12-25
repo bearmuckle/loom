@@ -56,6 +56,7 @@ impl LoomView {
                     &key,
                     self.output_detail.expands_activity(),
                 ),
+                layout,
                 parent,
             ));
         }
@@ -118,7 +119,9 @@ impl LoomView {
                     if self.output_detail.shows_activity()
                         || tool_needs_attention(&run_tool_parts(parts))
                     {
-                        body = body.child(self.render_tool_usage(parts, index, part_index, parent));
+                        body = body.child(
+                            self.render_tool_usage(parts, index, part_index, layout, parent),
+                        );
                     }
                     part_index = end;
                 }
@@ -146,6 +149,7 @@ impl LoomView {
         first_part_index: usize,
         text: &str,
         expanded: bool,
+        layout: ResponsiveLayout,
         parent: &Entity<LoomView>,
     ) -> gpui_kit::AnyElement {
         let key = tool_element_id(index, first_part_index);
@@ -162,7 +166,8 @@ impl LoomView {
             .child(
                 Button::new(("reasoning-header", key))
                     .ghost()
-                    .small()
+                    .when(layout.touch, |button| button.min_h(px(40.)))
+                    .when(!layout.touch, |button| button.small())
                     .w_full()
                     .accessibility_label("Reasoning")
                     .on_click(move |_, _, cx| {
@@ -221,6 +226,7 @@ impl LoomView {
         parts: &[AssistantPart],
         index: usize,
         first_part_index: usize,
+        layout: ResponsiveLayout,
         parent: &Entity<LoomView>,
     ) -> gpui_kit::AnyElement {
         let tools = run_tool_parts(parts);
@@ -266,7 +272,8 @@ impl LoomView {
             .child(
                 Button::new(("tool-usage-header", key))
                     .ghost()
-                    .small()
+                    .when(layout.touch, |button| button.min_h(px(40.)))
+                    .when(!layout.touch, |button| button.small())
                     .w_full()
                     .accessibility_label(format!(
                         "Tools used: {summary}, {status_label}{accessibility_notes}"
@@ -314,6 +321,7 @@ impl LoomView {
                 parts,
                 index,
                 first_part_index,
+                layout,
                 parent,
             )));
         }
@@ -329,6 +337,7 @@ impl LoomView {
         parts: &[AssistantPart],
         index: usize,
         first_part_index: usize,
+        layout: ResponsiveLayout,
         parent: &Entity<LoomView>,
     ) -> gpui_kit::AnyElement {
         let mut run = div().flex().flex_col();
@@ -350,6 +359,7 @@ impl LoomView {
                     &parts[cursor..end],
                     index,
                     first_part_index + cursor,
+                    layout,
                     parent,
                 ));
             } else {
@@ -359,6 +369,7 @@ impl LoomView {
                             part,
                             index,
                             first_part_index + offset,
+                            layout,
                             parent,
                         ));
                     }
@@ -376,6 +387,7 @@ impl LoomView {
         parts: &[AssistantPart],
         index: usize,
         first_part_index: usize,
+        layout: ResponsiveLayout,
         parent: &Entity<LoomView>,
     ) -> gpui_kit::AnyElement {
         let tools = run_tool_parts(parts);
@@ -426,7 +438,8 @@ impl LoomView {
             .child(
                 Button::new(("tool-group-header", key))
                     .ghost()
-                    .small()
+                    .when(layout.touch, |button| button.min_h(px(40.)))
+                    .when(!layout.touch, |button| button.small())
                     .w_full()
                     .accessibility_label(format!("{label}, {status_label}{accessibility_notes}"))
                     .on_click(move |_, _, cx| {
@@ -466,7 +479,7 @@ impl LoomView {
         if expanded {
             for offset in first_part_index..(first_part_index + tools.len()) {
                 if let Some(AssistantPart::Tool(part)) = parts.get(offset - first_part_index) {
-                    group = group.child(self.render_tool_part(part, index, offset, parent));
+                    group = group.child(self.render_tool_part(part, index, offset, layout, parent));
                 }
             }
         }
@@ -521,6 +534,7 @@ impl LoomView {
         part: &ToolPart,
         index: usize,
         part_index: usize,
+        layout: ResponsiveLayout,
         parent: &Entity<LoomView>,
     ) -> gpui_kit::AnyElement {
         let part = self.detailed_tool_part(part);
@@ -575,7 +589,8 @@ impl LoomView {
             .child(
                 Button::new(("tool-header", tool_element_id(index, part_index)))
                     .ghost()
-                    .small()
+                    .when(layout.touch, |button| button.min_h(px(40.)))
+                    .when(!layout.touch, |button| button.small())
                     .w_full()
                     .accessibility_label(tool_header_accessible_name(part))
                     .on_click(move |_, _, cx| {
@@ -746,7 +761,8 @@ impl LoomView {
                         Button::new(("approve-tool", tool_element_id(index, part_index)))
                             .label("Approve")
                             .success()
-                            .small()
+                            .when(layout.touch, |button| button.h(layout.control_size()))
+                            .when(!layout.touch, |button| button.small())
                             .on_click(move |_, _, cx| {
                                 parent_for_approve
                                     .update(cx, |this, cx| this.approve_pending_action(cx));
@@ -756,7 +772,8 @@ impl LoomView {
                         Button::new(("reject-tool", tool_element_id(index, part_index)))
                             .label("Reject")
                             .danger()
-                            .small()
+                            .when(layout.touch, |button| button.h(layout.control_size()))
+                            .when(!layout.touch, |button| button.small())
                             .on_click(move |_, _, cx| {
                                 parent_for_reject
                                     .update(cx, |this, cx| this.reject_pending_action(cx));
@@ -1066,7 +1083,7 @@ impl LoomView {
     /// The single line that carries run progress: the Loom mark, state,
     /// elapsed, and the interrupt hint. Run state lives here instead of the
     /// session header.
-    pub(crate) fn render_run_status(&self) -> gpui_kit::Div {
+    pub(crate) fn render_run_status(&self, layout: ResponsiveLayout) -> gpui_kit::Div {
         let presentation = self.session_run_presentation();
         let mut row = div()
             .flex()
@@ -1116,7 +1133,7 @@ impl LoomView {
             );
         }
         row = row.child(div().flex_1());
-        if presentation.show_interrupt_hint {
+        if presentation.show_interrupt_hint && !layout.phone {
             row = row.child(
                 div()
                     .id("run-status-interrupt-hint")

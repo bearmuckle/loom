@@ -10,6 +10,7 @@ impl LoomView {
     pub(crate) fn render_migration_dialog(
         &self,
         layout: ResponsiveLayout,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let Some(dialog) = &self.migration_dialog else {
@@ -198,6 +199,7 @@ impl LoomView {
                 Button::new("close-project-migration")
                     .label(if done { "Close" } else { "Cancel" })
                     .small()
+                    .when(layout.touch, |button| button.h(layout.control_size()))
                     .disabled(moving)
                     .on_click(cx.listener(|view, _, _, cx| view.close_migration_dialog(cx))),
             )
@@ -207,6 +209,7 @@ impl LoomView {
                         .label("Open it")
                         .primary()
                         .small()
+                        .when(layout.touch, |button| button.h(layout.control_size()))
                         .on_click(cx.listener(|view, _, _, cx| view.open_migrated_project(cx))),
                 )
             })
@@ -218,6 +221,7 @@ impl LoomView {
                             .label("Move project")
                             .primary()
                             .small()
+                            .when(layout.touch, |button| button.h(layout.control_size()))
                             .disabled(!can_start)
                             .on_click(
                                 cx.listener(|view, _, _, cx| view.start_project_migration(cx)),
@@ -225,7 +229,12 @@ impl LoomView {
                     )
                 },
             );
-        dialog_surface("project-migration-dialog", phone, card.child(actions))
+        dialog_surface(
+            "project-migration-dialog",
+            phone,
+            window,
+            card.child(actions),
+        )
     }
 
     /// The worker choice, what the move leaves behind, and the confirmation.
@@ -265,6 +274,7 @@ impl LoomView {
                             .label(name.clone())
                             .accessibility_label(format!("Move to {name}"))
                             .small()
+                            .when(phone, |button| button.h(PHONE_TOUCH_TARGET))
                             .when(selected.as_deref() == Some(node_id.as_str()), |button| {
                                 button.primary()
                             })

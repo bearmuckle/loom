@@ -23,13 +23,13 @@ use std::{ops::Range, time::Duration};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, button::Button, button::ButtonVariants as _,
-    scroll::ScrollableElement as _,
+    ActiveTheme as _, Disableable as _, IconName, Sizable as _, button::Button,
+    button::ButtonVariants as _, scroll::ScrollableElement as _,
 };
 use gpui_kit::{
     AnyElement, App, Context, ElementId, Entity, FollowMode, Hsla, InteractiveElement as _,
     IntoElement, ListAlignment, ListState, ParentElement as _, Pixels, RenderOnce, Role,
-    ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    ScrollEvent, ScrollSource, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
     linear_color_stop, linear_gradient, list, prelude::FluentBuilder as _, px, rems,
 };
 
@@ -375,6 +375,9 @@ impl RenderOnce for TimelineScroller {
             )
             .vertical_scrollbar(&list_state);
 
+        let touch_target = window.bounds().size.width < px(700.)
+            || window.bounds().size.height < px(500.)
+            || window.last_input_was_touch();
         div()
             .id(root_id.clone())
             .relative()
@@ -396,6 +399,7 @@ impl RenderOnce for TimelineScroller {
                             Button::new((root_id, "jump-to-latest"))
                                 .secondary()
                                 .icon(IconName::ArrowDown)
+                                .when(touch_target, |button| button.large().h(px(44.)).w(px(44.)))
                                 .accessibility_label(jump_button_label.clone())
                                 .tooltip(jump_button_label)
                                 .rounded(jump_button_radius)
@@ -421,6 +425,11 @@ impl RenderOnce for TimelineScroller {
 ///
 /// A positive distance moves toward the newest row. A zoom gesture (control on
 /// Windows and Linux, command on macOS) is not a scroll and returns zero.
+///
+/// Touch pans and momentum flings (`ScrollSource::Touch`) pass through
+/// unclamped so dragging tracks the finger 1:1 and fast flings keep their
+/// velocity. Pointer wheel notches are bounded to [`WHEEL_STEP_LIMIT`] so a
+/// single browser wheel tick cannot jump past a whole message.
 fn wheel_scroll_distance(event: &ScrollEvent) -> Option<Pixels> {
     let vertical = event.delta.pixel_delta(WHEEL_LINE).y;
     if vertical == px(0.) {
@@ -429,6 +438,10 @@ fn wheel_scroll_distance(event: &ScrollEvent) -> Option<Pixels> {
 
     if event.modifiers.control || event.modifiers.platform {
         return Some(px(0.));
+    }
+
+    if event.source == ScrollSource::Touch {
+        return Some(-vertical);
     }
 
     Some((-vertical).max(-WHEEL_STEP_LIMIT).min(WHEEL_STEP_LIMIT))
@@ -515,6 +528,25 @@ mod tests {
             wheel_scroll_distance(&lines),
             Some(WHEEL_LINE + WHEEL_LINE + WHEEL_LINE)
         );
+    }
+
+    #[test]
+    fn touch_pans_and_flings_are_not_clamped_to_a_wheel_step() {
+        let touch_fling = ScrollEvent {
+            position: point(px(210.), px(VIEWPORT_HEIGHT / 2.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-240.))),
+            source: ScrollSource::Touch,
+            ..Default::default()
+        };
+        assert_eq!(wheel_scroll_distance(&touch_fling), Some(px(240.)));
+
+        let touch_up = ScrollEvent {
+            position: point(px(210.), px(VIEWPORT_HEIGHT / 2.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(180.))),
+            source: ScrollSource::Touch,
+            ..Default::default()
+        };
+        assert_eq!(wheel_scroll_distance(&touch_up), Some(px(-180.)));
     }
 
     #[test]

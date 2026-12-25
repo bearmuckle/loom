@@ -746,8 +746,9 @@ fn header_toolbar_actions_have_accessible_names_and_separate_archive_from_new(
     .unwrap();
 }
 
-/// On a phone viewport the session header keeps all four actions (including the
-/// separated archive button) inside the viewport at finger-sized hit targets.
+/// On a phone viewport the session header keeps Projects, the project-actions
+/// overflow menu, and the side-panel toggle inside the viewport at finger-sized
+/// hit targets while leaving ample room for the session title.
 #[gpui_kit::test]
 fn session_header_actions_fit_at_phone_width_with_archive_separated(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
@@ -768,9 +769,8 @@ fn session_header_actions_fit_at_phone_width_with_archive_separated(cx: &mut Tes
         let viewport = window.viewport_size();
         let mut previous_right = px(0.);
         for id in [
-            "new-sub-project",
-            "session-sources",
-            "archive-project",
+            "open-session-drawer",
+            "session-more-actions",
             "toggle-review-sidebar",
         ] {
             let button = window.find(id);
@@ -785,9 +785,16 @@ fn session_header_actions_fit_at_phone_width_with_archive_separated(cx: &mut Tes
             assert!(bounds.left() >= previous_right);
             previous_right = bounds.right();
         }
-        let new_sub = window.find("new-sub-project").bounds();
-        let archive_project = window.find("archive-project").bounds();
-        assert!(archive_project.left() - new_sub.right() >= px(44.));
+        // Individual desktop-only header buttons stay tucked into the overflow menu.
+        assert!(window.try_find("new-sub-project").is_none());
+        assert!(window.try_find("session-sources").is_none());
+        assert!(window.try_find("archive-project").is_none());
+        let drawer = window.find("open-session-drawer").bounds();
+        let more = window.find("session-more-actions").bounds();
+        assert!(
+            more.left() - drawer.right() >= px(180.),
+            "phone header should leave readable width for the title: drawer={drawer:?}, more={more:?}"
+        );
     })
     .unwrap();
 }

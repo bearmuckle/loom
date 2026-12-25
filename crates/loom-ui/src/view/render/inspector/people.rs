@@ -11,10 +11,10 @@ use crate::collaboration::{
 impl LoomView {
     pub(crate) fn render_inspector_people(
         &self,
-        _window: &Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        inspector_scroll()
+        inspector_scroll(window)
             .child(self.render_roster_card(cx))
             .when_some(self.render_access_request_card(cx), |scroll, card| {
                 scroll.child(card)

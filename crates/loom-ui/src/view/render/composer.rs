@@ -11,7 +11,7 @@ impl LoomView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         if self.awaits_sign_in() {
-            return self.render_sign_in_prompt(cx).into_any_element();
+            return self.render_sign_in_prompt(layout, cx).into_any_element();
         }
         let permissions = self.session_permissions();
         let presentation = self.session_run_presentation();
@@ -172,7 +172,8 @@ impl LoomView {
                                             "Cancel the queued messages and edit them again",
                                         )
                                         .ghost()
-                                        .small()
+                                        .when(layout.touch, |button| button.h(layout.control_size()))
+                                        .when(!layout.touch, |button| button.small())
                                         .on_click(cx.listener(|view, _, _, cx| {
                                             view.cancel_queued_directions(cx)
                                         })),
@@ -184,7 +185,10 @@ impl LoomView {
                                             .accessibility_label(
                                                 "Interrupt the agent and send the queued messages now",
                                             )
-                                            .small()
+                                            .when(layout.touch, |button| {
+                                                button.h(layout.control_size())
+                                            })
+                                            .when(!layout.touch, |button| button.small())
                                             .on_click(cx.listener(|view, _, _, cx| {
                                                 view.force_queued_directions(cx)
                                             })),
@@ -232,7 +236,24 @@ impl LoomView {
                         }),
                 )
             })
-            .child(self.render_run_status())
+            .child(self.render_run_status(layout).when(
+                layout.phone && permissions.can_act,
+                |row| {
+                    row.children(self.render_run_control_buttons(&presentation, layout, cx))
+                        .when(presentation.can_stop, |row| {
+                            row.child(
+                                Button::new("interrupt-run")
+                                    .label("Stop")
+                                    .danger()
+                                    .small()
+                                    .h(px(32.))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.interrupt_active_run(cx);
+                                    })),
+                            )
+                        })
+                },
+            ))
             .when_some(self.composer_completion.clone(), |element, completion| {
                 element.child(
                     div()
@@ -254,6 +275,7 @@ impl LoomView {
                                     .id(("completion-row", index))
                                     .px_3()
                                     .py_1()
+                                    .when(layout.touch, |el| el.min_h(px(44.)))
                                     .flex()
                                     .items_center()
                                     .gap_3()
@@ -325,6 +347,11 @@ impl LoomView {
                                     .bordered(false),
                             ),
                     )
+                    .when(layout.phone && permissions.can_act, |box_el| {
+                        box_el.when_some(addressing.hint(), |box_el, hint| {
+                            box_el.child(div().px_3().pb_1().child(self.render_recipient_hint(hint)))
+                        })
+                    })
                     .child(
                         div()
                             .px_3()
@@ -340,23 +367,23 @@ impl LoomView {
                                     .items_center()
                                     .gap_1()
                                     .min_w(px(0.))
-                                    .when(permissions.can_act, |element| {
+                                    .when(!layout.phone && permissions.can_act, |element| {
                                         element.when_some(addressing.hint(), |element, hint| {
                                             element.child(self.render_recipient_hint(hint))
                                         })
                                     })
-                                    .child(self.render_model_picker(layout.phone, cx))
+                                    .child(self.render_model_picker(layout, window, cx))
                                     .child(
                                         Button::new("open-command-palette")
                                             .icon(Icon::new(command_palette_icon()))
                                             .ghost()
-                                            .when(layout.phone, |button| {
+                                            .when(layout.touch, |button| {
                                                 button
                                                     .large()
                                                     .h(layout.control_size())
                                                     .w(layout.control_size())
                                             })
-                                            .when(!layout.phone, |button| button.xsmall())
+                                            .when(!layout.touch, |button| button.xsmall())
                                             .tooltip(format!(
                                                 "Command palette ({})",
                                                 command_palette_shortcut_label()
@@ -372,38 +399,41 @@ impl LoomView {
                                     .flex_none()
                                     .items_center()
                                     .gap_2()
-                                    .when(permissions.can_act, |element| {
+                                    .when(!layout.phone && permissions.can_act, |element| {
                                         element.children(self.render_run_control_buttons(
                                             &presentation,
                                             layout,
                                             cx,
                                         ))
                                     })
-                                    .when(presentation.can_stop && permissions.can_act, |element| {
-                                        element.child(
-                                            Button::new("interrupt-run")
-                                                .label("Stop")
-                                                .danger()
-                                                .when(layout.phone, |button| {
-                                                    button.small().h(layout.control_size())
-                                                })
-                                                .when(!layout.phone, |button| button.small())
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.interrupt_active_run(cx);
-                                                })),
-                                        )
-                                    })
+                                    .when(
+                                        !layout.phone && presentation.can_stop && permissions.can_act,
+                                        |element| {
+                                            element.child(
+                                                Button::new("interrupt-run")
+                                                    .label("Stop")
+                                                    .danger()
+                                                    .when(layout.touch, |button| {
+                                                        button.small().h(layout.control_size())
+                                                    })
+                                                    .when(!layout.touch, |button| button.small())
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.interrupt_active_run(cx);
+                                                    })),
+                                            )
+                                        },
+                                    )
                                     .child(
                                         Button::new("send-message")
                                             .icon(Icon::new(AssetIconName::ArrowUp))
                                             .primary()
-                                            .when(layout.phone, |button| {
+                                            .when(layout.touch, |button| {
                                                 button
                                                     .large()
                                                     .h(layout.control_size())
                                                     .w(layout.control_size())
                                             })
-                                            .when(!layout.phone, |button| button.small())
+                                            .when(!layout.touch, |button| button.small())
                                             .tooltip(if addressing.to_people {
                                                 "Send to people (Enter)"
                                             } else {
@@ -434,7 +464,11 @@ impl LoomView {
 
     /// The sign-in prompt that stands in for the composer on a pre-login
     /// connection, which may read, sign in, and do nothing else.
-    fn render_sign_in_prompt(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    fn render_sign_in_prompt(
+        &self,
+        layout: ResponsiveLayout,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
         let node_id = self.active_node_id().to_owned();
         // A remembered person is a hint only: the connection cannot resume an
         // identity, so the prompt names them and still starts a device flow.
@@ -470,7 +504,8 @@ impl LoomView {
                 Button::new("composer-sign-in-github")
                     .label("Sign in with GitHub")
                     .primary()
-                    .small()
+                    .when(layout.touch, |button| button.h(layout.control_size()))
+                    .when(!layout.touch, |button| button.small())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.begin_identity_sign_in(node_id.clone(), cx);
                     })),
@@ -538,10 +573,11 @@ impl LoomView {
                 Button::new(id)
                     .label(label)
                     .outline()
-                    .when(layout.phone, |button| {
+                    .when(layout.phone, |button| button.small().h(px(32.)))
+                    .when(!layout.phone && layout.touch, |button| {
                         button.small().h(layout.control_size())
                     })
-                    .when(!layout.phone, |button| button.small())
+                    .when(!layout.touch, |button| button.small())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.control_run(action.clone(), cx);
                     })),
@@ -687,7 +723,12 @@ impl LoomView {
             .into_any_element()
     }
 
-    pub(crate) fn render_command_palette(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_command_palette(
+        &self,
+        layout: ResponsiveLayout,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let query = self
             .command_palette_input
             .as_ref()
@@ -695,6 +736,8 @@ impl LoomView {
             .unwrap_or_default();
         let matches = commands_matching(&query);
         let view = cx.entity();
+        let phone = layout.phone;
+        let touch = layout.touch;
         let rows = matches
             .into_iter()
             .enumerate()
@@ -706,6 +749,7 @@ impl LoomView {
                     .id(("palette-row", index))
                     .px_3()
                     .py_2()
+                    .when(touch, |el| el.min_h(px(44.)))
                     .flex()
                     .items_center()
                     .gap_3()
@@ -719,13 +763,15 @@ impl LoomView {
                             .text_color(theme::foreground())
                             .child(command.title),
                     )
-                    .when_some(command.shortcut, |element, shortcut| {
-                        element.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme::muted())
-                                .child(command_shortcut_label(shortcut)),
-                        )
+                    .when(!phone, |element| {
+                        element.when_some(command.shortcut, |element, shortcut| {
+                            element.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::muted())
+                                    .child(command_shortcut_label(shortcut)),
+                            )
+                        })
                     })
                     .on_click(move |_, _, cx| {
                         view.update(cx, |this, cx| {
@@ -736,6 +782,13 @@ impl LoomView {
                     })
             })
             .collect::<Vec<_>>();
+        let keyboard_padding = bottom_occlusion(window);
+        let available_list_h = if phone {
+            let visible_h = window.fully_visible_bounds().size.height;
+            (visible_h - px(96.)).clamp(px(140.), px(320.))
+        } else {
+            px(360.)
+        };
         div()
             .id("command-palette-backdrop")
             .occlude()
@@ -743,10 +796,12 @@ impl LoomView {
             .top(px(0.))
             .left(px(0.))
             .size_full()
+            .px_3()
+            .when(phone, |el| el.pt_4().pb(px(16.) + keyboard_padding))
+            .when(!phone, |el| el.pt(px(110.)).pb(px(16.) + keyboard_padding))
             .flex()
             .items_start()
             .justify_center()
-            .pt(px(110.))
             .window_rounded()
             .bg(gpui_kit::hsla(0., 0., 0., 0.5))
             .on_click(cx.listener(|this, _, _, cx| this.close_command_palette(cx)))
@@ -754,7 +809,8 @@ impl LoomView {
                 div()
                     .id("command-palette")
                     .test_support()
-                    .w(px(560.))
+                    .w_full()
+                    .max_w(px(560.))
                     .flex()
                     .flex_col()
                     .rounded_lg()
@@ -793,7 +849,7 @@ impl LoomView {
                     .child(
                         div()
                             .id("command-palette-list")
-                            .max_h(px(360.))
+                            .max_h(available_list_h)
                             .overflow_y_scroll()
                             .children(rows),
                     ),

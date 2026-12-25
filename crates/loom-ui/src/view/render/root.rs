@@ -77,7 +77,12 @@ impl Render for LoomView {
         }
         if self.composer_input.is_none() {
             let input = cx.new(|cx| TextareaState::new(window, cx));
-            input.update(cx, |state, cx| state.focus(window, cx));
+            // On desktop, auto-focus the composer so typing starts immediately;
+            // on touch viewports skip initial focus so the page loads in
+            // reading mode without priming the mobile software keyboard.
+            if !responsive_layout_for(window).touch {
+                input.update(cx, |state, cx| state.focus(window, cx));
+            }
             self.input_subscriptions.push(cx.subscribe(
                 &input,
                 |view, _, event: &InputEvent, cx| match event {
@@ -372,7 +377,9 @@ impl Render for LoomView {
         self.schedule_run_poll(cx);
         self.schedule_workspace_feed_poll(cx);
         let view = cx.entity();
-        let layout = responsive_layout(window.bounds().size.width);
+        let layout = responsive_layout_for(window);
+        #[cfg(target_family = "wasm")]
+        self.sync_browser_back_guard(layout, cx);
         // The left pane's rows are derived from the sessions and project
         // snapshots once per frame; the list itself only rebuilds when they
         // change.
@@ -430,7 +437,7 @@ impl Render for LoomView {
                     .flex_none()
                     .visible(!layout.phone)
                     .child(div().size_full().when(!layout.phone, |element| {
-                        element.child(self.render_session_sidebar(&view, layout, cx))
+                        element.child(self.render_session_sidebar(&view, layout, window, cx))
                     })),
                 resizable_panel().min_w(px(0.)).child(
                 div()
@@ -461,14 +468,18 @@ impl Render for LoomView {
                             .gap_2()
                             .when(layout.phone, |element| {
                                 element.child(
-                                    Button::new("open-session-drawer")
-                                        .label("Projects")
-                                        .small()
-                                        .h(layout.control_size())
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.session_drawer_open = true;
-                                            cx.notify();
-                                        })),
+                                    header_icon_action(
+                                        Button::new("open-session-drawer")
+                                            .icon(Icon::new(AssetIconName::Menu))
+                                            .ghost(),
+                                        layout,
+                                    )
+                                    .accessibility_label("Projects")
+                                    .tooltip("Projects")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.session_drawer_open = true;
+                                        cx.notify();
+                                    })),
                                 )
                             })
                             // A phone header has no room beside its actions; the
@@ -582,12 +593,130 @@ impl Render for LoomView {
                     )
                     .child(
                         session_header_actions()
+                            // On narrow phone viewports, collapse secondary
+                            // project actions into a single overflow menu so
+                            // the session title keeps readable horizontal room.
+                            .when(layout.phone, |actions| {
+                                let menu_view = view.clone();
+                                let can_sub_project =
+                                    self.has_header_project() && self.can_manage_sources();
+                                let can_manage_sources = self.can_manage_sources();
+                                let can_archive = self.has_header_archive();
+                                let project_session_id = self.header_project_session_id();
+                                let project_name = self.active_session.name.clone();
+                                let repositories = self.session_repositories.clone();
+                                let directories = self.session_directories.clone();
+                                let selected_repository_id = self.selected_repository_id;
+                                actions.child(
+                                    header_icon_action(
+                                        Button::new("session-more-actions")
+                                            .icon(Icon::new(IconName::Ellipsis))
+                                            .ghost(),
+                                        layout,
+                                    )
+                                    .accessibility_label("Project actions")
+                                    .tooltip("Project actions")
+                                    .dropdown_menu(move |mut menu, _, _| {
+                                        if can_sub_project {
+                                            let sub_view = menu_view.clone();
+                                            menu = menu.item(
+                                                PopupMenuItem::new("New sub project").on_click(
+                                                    move |_, _, cx| {
+                                                        sub_view.update(cx, |this, cx| {
+                                                            this.begin_sub_project_dialog(cx);
+                                                        });
+                                                    },
+                                                ),
+                                            );
+                                        }
+                                        if can_manage_sources {
+                                            let add_view = menu_view.clone();
+                                            menu = menu.item(
+                                                PopupMenuItem::new("Add source…").on_click(
+                                                    move |_, _, cx| {
+                                                        add_view.update(cx, |this, cx| {
+                                                            this.begin_source_dialog(
+                                                                SessionSourceDialogPurpose::AddToSession,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    },
+                                                ),
+                                            );
+                                        }
+                                        if !repositories.is_empty() || !directories.is_empty() {
+                                            menu = menu.separator().label("Session sources");
+                                            for repository in &repositories {
+                                                let repository_id = repository.id;
+                                                let select_view = menu_view.clone();
+                                                let name = Path::new(&repository.source)
+                                                    .file_name()
+                                                    .map(|name| {
+                                                        name.to_string_lossy()
+                                                            .trim_end_matches(".git")
+                                                            .to_owned()
+                                                    })
+                                                    .unwrap_or_else(|| repository.source.clone());
+                                                menu = menu.item(
+                                                    PopupMenuItem::new(format!("Review: {name}"))
+                                                        .checked(
+                                                            selected_repository_id
+                                                                == Some(repository_id),
+                                                        )
+                                                        .on_click(move |_, _, cx| {
+                                                            select_view.update(cx, |this, cx| {
+                                                                this.select_session_repository(
+                                                                    repository_id,
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        }),
+                                                );
+                                            }
+                                            for directory in &directories {
+                                                if repositories.iter().any(|repo| {
+                                                    repo.path == directory.path
+                                                }) {
+                                                    continue;
+                                                }
+                                                let name = Path::new(&directory.source)
+                                                    .file_name()
+                                                    .map(|name| {
+                                                        name.to_string_lossy().into_owned()
+                                                    })
+                                                    .unwrap_or_else(|| directory.source.clone());
+                                                menu = menu.label(format!("Folder: {name}"));
+                                            }
+                                        }
+                                        if can_archive {
+                                            let archive_view = menu_view.clone();
+                                            let archive_name = project_name.clone();
+                                            menu = menu.separator().item(
+                                                PopupMenuItem::new("Archive project…").on_click(
+                                                    move |_, _, cx| {
+                                                        archive_view.update(cx, |this, cx| {
+                                                            this.archive_confirm_dialog = Some((
+                                                                project_session_id,
+                                                                archive_name.clone(),
+                                                            ));
+                                                            cx.notify();
+                                                        });
+                                                    },
+                                                ),
+                                            );
+                                        }
+                                        menu
+                                    }),
+                                )
+                            })
                             // Constructive workspace actions sit on the left:
                             // branching a sub project and managing attached
                             // sources. Destructive archive is separated from
                             // them visually, spatially, and by confirmation.
                             .when(
-                                self.has_header_project() && self.can_manage_sources(),
+                                !layout.phone
+                                    && self.has_header_project()
+                                    && self.can_manage_sources(),
                                 |actions| {
                                     actions.child(
                                         header_icon_action(
@@ -604,125 +733,74 @@ impl Render for LoomView {
                                     )
                                 },
                             )
-                            .child(
-                                header_icon_action(
-                                    Button::new("session-sources")
-                                        .icon(Icon::new(AssetIconName::ListTree))
-                                        .ghost(),
-                                    layout,
-                                )
-                                .accessibility_label("Session sources")
-                                .tooltip("Session sources")
-                                .dropdown_menu({
-                                    let view = view.clone();
-                                    let repositories = self.session_repositories.clone();
-                                    let directories = self.session_directories.clone();
-                                    let selected_repository_id = self.selected_repository_id;
-                                    // Only owners attach or detach sources; others
-                                    // review the checkouts already attached.
-                                    let manage = self.can_manage_sources();
-                                    move |mut menu, window, cx| {
-                                        menu = menu.label("Session sources");
-                                        let add_view = view.clone();
-                                        if manage {
-                                            menu = menu.item(
-                                                PopupMenuItem::new("Add source…").on_click(
-                                                    move |_, _, cx| {
-                                                        add_view.update(cx, |this, cx| {
-                                                            this.begin_source_dialog(
-                                                                SessionSourceDialogPurpose::AddToSession,
-                                                                cx,
-                                                            );
-                                                        });
-                                                    },
-                                                ),
-                                            );
-                                        }
-                                        if directories.is_empty() && repositories.is_empty() {
-                                            menu = menu.separator().label("No sources attached");
-                                        } else {
-                                            menu = menu.separator();
-                                        }
-                                        for directory in &directories {
-                                            let detach_view = view.clone();
-                                            let path = directory.path.clone();
-                                            let root_repository = repositories
-                                                .iter()
-                                                .find(|repository| repository.path == directory.path);
-                                            let name = Path::new(&directory.source)
-                                                .file_name()
-                                                .map(|name| name.to_string_lossy().into_owned())
-                                                .unwrap_or_else(|| directory.source.clone());
-                                            let label = if root_repository.is_some() {
-                                                format!("Git repository: {name}")
-                                            } else {
-                                                format!("Folder: {name}")
-                                            };
-                                            let source_menu =
-                                                PopupMenu::build(window, cx, |mut menu, _, _| {
-                                                    menu = menu.label(directory.source.clone());
-                                                    if let Some(repository) = root_repository {
-                                                        let repository_id = repository.id;
-                                                        let select_view = view.clone();
-                                                        menu = menu.item(
-                                                            PopupMenuItem::new("Select for review")
-                                                                .checked(
-                                                                    selected_repository_id
-                                                                        == Some(repository_id),
-                                                                )
-                                                                .on_click(move |_, _, cx| {
-                                                                    select_view.update(
-                                                                        cx,
-                                                                        |this, cx| {
-                                                                            this.select_session_repository(
-                                                                                repository_id,
-                                                                                cx,
-                                                                            );
-                                                                        },
-                                                                    );
-                                                                }),
-                                                        );
-                                                    }
-                                                    if !manage {
-                                                        return menu;
-                                                    }
-                                                    menu.item(
-                                                        PopupMenuItem::new("Detach source")
-                                                            .on_click(move |_, _, cx| {
-                                                                detach_view.update(
+                            .when(!layout.phone, |actions| {
+                                actions.child(
+                                    header_icon_action(
+                                        Button::new("session-sources")
+                                            .icon(Icon::new(AssetIconName::ListTree))
+                                            .ghost(),
+                                        layout,
+                                    )
+                                    .accessibility_label("Session sources")
+                                    .tooltip("Session sources")
+                                    .dropdown_menu({
+                                        let view = view.clone();
+                                        let repositories = self.session_repositories.clone();
+                                        let directories = self.session_directories.clone();
+                                        let selected_repository_id = self.selected_repository_id;
+                                        // Only owners attach or detach sources; others
+                                        // review the checkouts already attached.
+                                        let manage = self.can_manage_sources();
+                                        move |mut menu, window, cx| {
+                                            menu = menu.label("Session sources");
+                                            let add_view = view.clone();
+                                            if manage {
+                                                menu = menu.item(
+                                                    PopupMenuItem::new("Add source…").on_click(
+                                                        move |_, _, cx| {
+                                                            add_view.update(cx, |this, cx| {
+                                                                this.begin_source_dialog(
+                                                                    SessionSourceDialogPurpose::AddToSession,
                                                                     cx,
-                                                                    |this, cx| {
-                                                                        this.detach_session_directory(
-                                                                            path.clone(),
-                                                                            cx,
-                                                                        );
-                                                                    },
                                                                 );
-                                                            }),
-                                                    )
-                                                });
-                                            menu = menu
-                                                .item(PopupMenuItem::submenu(label, source_menu));
-                                        }
-                                        let other_repositories = repositories
-                                            .iter()
-                                            .filter(|repository| {
-                                                !directories.iter().any(|directory| {
-                                                    directory.path == repository.path
-                                                })
-                                            })
-                                            .collect::<Vec<_>>();
-                                        if !other_repositories.is_empty() {
-                                            menu = menu.separator().label("Git repositories");
-                                            for repository in other_repositories {
-                                                let repository_id = repository.id;
-                                                let select_view = view.clone();
+                                                            });
+                                                        },
+                                                    ),
+                                                );
+                                            }
+                                            if directories.is_empty() && repositories.is_empty() {
+                                                menu = menu.separator().label("No sources attached");
+                                            } else {
+                                                menu = menu.separator();
+                                            }
+                                            for directory in &directories {
                                                 let detach_view = view.clone();
-                                                let source_menu =
-                                                    PopupMenu::build(window, cx, |menu, _, _| {
-                                                        let menu = menu
-                                                            .label(repository.source.clone())
-                                                            .item(
+                                                let path = directory.path.clone();
+                                                let root_repository = repositories
+                                                    .iter()
+                                                    .find(|repository| {
+                                                        repository.path == directory.path
+                                                    });
+                                                let name = Path::new(&directory.source)
+                                                    .file_name()
+                                                    .map(|name| {
+                                                        name.to_string_lossy().into_owned()
+                                                    })
+                                                    .unwrap_or_else(|| directory.source.clone());
+                                                let label = if root_repository.is_some() {
+                                                    format!("Git repository: {name}")
+                                                } else {
+                                                    format!("Folder: {name}")
+                                                };
+                                                let source_menu = PopupMenu::build(
+                                                    window,
+                                                    cx,
+                                                    |mut menu, _, _| {
+                                                        menu = menu.label(directory.source.clone());
+                                                        if let Some(repository) = root_repository {
+                                                            let repository_id = repository.id;
+                                                            let select_view = view.clone();
+                                                            menu = menu.item(
                                                                 PopupMenuItem::new(
                                                                     "Select for review",
                                                                 )
@@ -742,6 +820,7 @@ impl Render for LoomView {
                                                                     );
                                                                 }),
                                                             );
+                                                        }
                                                         if !manage {
                                                             return menu;
                                                         }
@@ -751,37 +830,105 @@ impl Render for LoomView {
                                                                     detach_view.update(
                                                                         cx,
                                                                         |this, cx| {
-                                                                            this.detach_session_repository(
-                                                                                repository_id,
+                                                                            this.detach_session_directory(
+                                                                                path.clone(),
                                                                                 cx,
                                                                             );
                                                                         },
                                                                     );
                                                                 }),
                                                         )
-                                                    });
-                                                let name = Path::new(&repository.source)
-                                                    .file_name()
-                                                    .map(|name| {
-                                                        // The recorded source is the
-                                                        // clone URL or path, so drop
-                                                        // its `.git` suffix.
-                                                        name.to_string_lossy()
-                                                            .trim_end_matches(".git")
-                                                            .to_owned()
-                                                    })
-                                                    .unwrap_or_else(|| repository.source.clone());
+                                                    },
+                                                );
                                                 menu = menu.item(PopupMenuItem::submenu(
-                                                    name,
+                                                    label,
                                                     source_menu,
                                                 ));
                                             }
+                                            let other_repositories = repositories
+                                                .iter()
+                                                .filter(|repository| {
+                                                    !directories.iter().any(|directory| {
+                                                        directory.path == repository.path
+                                                    })
+                                                })
+                                                .collect::<Vec<_>>();
+                                            if !other_repositories.is_empty() {
+                                                menu = menu.separator().label("Git repositories");
+                                                for repository in other_repositories {
+                                                    let repository_id = repository.id;
+                                                    let select_view = view.clone();
+                                                    let detach_view = view.clone();
+                                                    let source_menu = PopupMenu::build(
+                                                        window,
+                                                        cx,
+                                                        |menu, _, _| {
+                                                            let menu = menu
+                                                                .label(repository.source.clone())
+                                                                .item(
+                                                                    PopupMenuItem::new(
+                                                                        "Select for review",
+                                                                    )
+                                                                    .checked(
+                                                                        selected_repository_id
+                                                                            == Some(repository_id),
+                                                                    )
+                                                                    .on_click(move |_, _, cx| {
+                                                                        select_view.update(
+                                                                            cx,
+                                                                            |this, cx| {
+                                                                                this.select_session_repository(
+                                                                                    repository_id,
+                                                                                    cx,
+                                                                                );
+                                                                            },
+                                                                        );
+                                                                    }),
+                                                                );
+                                                            if !manage {
+                                                                return menu;
+                                                            }
+                                                            menu.item(
+                                                                PopupMenuItem::new("Detach source")
+                                                                    .on_click(move |_, _, cx| {
+                                                                        detach_view.update(
+                                                                            cx,
+                                                                            |this, cx| {
+                                                                                this.detach_session_repository(
+                                                                                    repository_id,
+                                                                                    cx,
+                                                                                );
+                                                                            },
+                                                                        );
+                                                                    }),
+                                                            )
+                                                        },
+                                                    );
+                                                    let name = Path::new(&repository.source)
+                                                        .file_name()
+                                                        .map(|name| {
+                                                            // The recorded source is the
+                                                            // clone URL or path, so drop
+                                                            // its `.git` suffix.
+                                                            name.to_string_lossy()
+                                                                .trim_end_matches(".git")
+                                                                .to_owned()
+                                                        })
+                                                        .unwrap_or_else(|| {
+                                                            repository.source.clone()
+                                                        });
+                                                    menu = menu.item(PopupMenuItem::submenu(
+                                                        name,
+                                                        source_menu,
+                                                    ));
+                                                }
+                                            }
+                                            menu
                                         }
-                                        menu
-                                    }
-                                }),
-                            )
-                            .when(self.has_header_archive(), |actions| {
+                                    }),
+                                )
+                            })
+                            .when(!layout.phone && self.has_header_archive(), |actions| {
                                 let archive_view = view.clone();
                                 let project_session_id = self.header_project_session_id();
                                 let project_name = self.active_session.name.clone();
@@ -946,7 +1093,22 @@ impl Render for LoomView {
                 div()
                     .flex_1()
                     .id("timeline-scroll")
+                    .test_support()
                     .overflow_hidden()
+                    // Tapping the transcript on a touch device dismisses the
+                    // mobile software keyboard by blurring the composer so the
+                    // full viewport opens up for reading.
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        use gpui_kit::Focusable as _;
+                        if window.last_input_was_touch()
+                            && this
+                                .composer_input
+                                .as_ref()
+                                .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
+                        {
+                            window.blur(cx);
+                        }
+                    }))
                     .child(self.timeline_entity(cx)),
             )
             .child(self.render_composer(layout, window, cx))
@@ -998,15 +1160,18 @@ impl Render for LoomView {
                                 .text_color(theme::muted())
                                 .child("/ commands")
                                 .child("@ files")
-                                .child(format!(
-                                    "{} command palette",
-                                    command_palette_shortcut_label()
-                                )),
+                                .when(!layout.phone, |col| {
+                                    col.child(format!(
+                                        "{} command palette",
+                                        command_palette_shortcut_label()
+                                    ))
+                                }),
                         )
                         .child(
                             Button::new("start-first-session")
                                 .label("Create a project")
                                 .primary()
+                                .when(layout.touch, |button| button.h(layout.control_size()))
                                 .on_click(cx.listener(Self::new_session)),
                         ),
                 )
@@ -1014,7 +1179,7 @@ impl Render for LoomView {
             // The covering surface is a single value, so this one child is the
             // only place a surface paints: which one it is does not depend on
             // the order children are added in.
-            .child(self.render_covering_surface(layout, cx)),
+            .child(self.render_covering_surface(layout, window, cx)),
             ),
                 resizable_panel()
                     .size(layout.review_width)
@@ -1158,7 +1323,7 @@ impl Render for LoomView {
                                 // reach the header and timeline behind it.
                                 .occlude()
                                 .shadow_lg()
-                                .child(self.render_session_sidebar(&view, layout, cx)),
+                                .child(self.render_session_sidebar(&view, layout, window, cx)),
                         )
                     })
                     .when(
@@ -1172,15 +1337,18 @@ impl Render for LoomView {
                     ),
             )
             .when(self.command_palette_open, |element| {
-                element.child(self.render_command_palette(cx))
+                element.child(self.render_command_palette(layout, window, cx))
+            })
+            .when(self.archive_confirm_dialog.is_some(), |element| {
+                element.child(self.render_archive_confirm_dialog(layout, window, cx))
             })
             // Rendered last so the confirmation covers the full-screen
             // archived-sessions surface it is usually opened from.
             .when(self.project_delete_dialog.is_some(), |element| {
-                element.child(self.render_project_delete_dialog(cx))
+                element.child(self.render_project_delete_dialog(layout, window, cx))
             })
             .when(self.phone_pairing.is_some(), |element| {
-                element.child(self.render_phone_pairing_dialog(cx))
+                element.child(self.render_phone_pairing_dialog(layout, window, cx))
             });
         content.into_any()
     }
@@ -1196,29 +1364,32 @@ impl LoomView {
     fn render_covering_surface(
         &self,
         layout: ResponsiveLayout,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         match self.covering_surface() {
             None => div().into_any_element(),
             Some(CoveringSurface::Settings(section)) => self
-                .render_settings_dialog(section, layout, cx)
+                .render_settings_dialog(section, layout, window, cx)
                 .into_any_element(),
-            Some(CoveringSurface::ArchivedSessions) => self.render_archived_sessions(layout, cx),
-            Some(CoveringSurface::NewProject) => {
-                self.render_source_dialog(layout, cx).into_any_element()
+            Some(CoveringSurface::ArchivedSessions) => {
+                self.render_archived_sessions(layout, window, cx)
             }
-            Some(CoveringSurface::GitHubLogin) => {
-                self.render_github_login_dialog(cx).into_any_element()
-            }
-            Some(CoveringSurface::Rename) => {
-                self.render_rename_dialog(layout, cx).into_any_element()
-            }
+            Some(CoveringSurface::NewProject) => self
+                .render_source_dialog(layout, window, cx)
+                .into_any_element(),
+            Some(CoveringSurface::GitHubLogin) => self
+                .render_github_login_dialog(layout, cx)
+                .into_any_element(),
+            Some(CoveringSurface::Rename) => self
+                .render_rename_dialog(layout, window, cx)
+                .into_any_element(),
             Some(CoveringSurface::SubProject) => self
-                .render_sub_project_dialog(layout, cx)
+                .render_sub_project_dialog(layout, window, cx)
                 .into_any_element(),
-            Some(CoveringSurface::MigrateProject) => {
-                self.render_migration_dialog(layout, cx).into_any_element()
-            }
+            Some(CoveringSurface::MigrateProject) => self
+                .render_migration_dialog(layout, window, cx)
+                .into_any_element(),
         }
     }
 }

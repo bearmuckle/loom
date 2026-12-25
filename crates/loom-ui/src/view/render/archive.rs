@@ -28,9 +28,11 @@ impl LoomView {
     pub(crate) fn render_archived_sessions(
         &self,
         layout: ResponsiveLayout,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let phone = layout.phone;
+        let touch = layout.touch;
         let now = Timestamp::now().as_unix_millis();
         let groups = self.grouped_archived_sessions(now);
         let mut content = div().w_full().flex().flex_col().gap_4();
@@ -208,7 +210,8 @@ impl LoomView {
                                 Button::new("archived-sessions-refresh")
                                     .label("Refresh")
                                     .ghost()
-                                    .small()
+                                    .when(touch, |button| button.h(layout.control_size()))
+                                    .when(!touch, |button| button.small())
                                     .disabled(self.archived_sessions.loading)
                                     .accessibility_label("Refresh archived sessions")
                                     .on_click(cx.listener(|view, _, _, cx| {
@@ -216,14 +219,18 @@ impl LoomView {
                                     })),
                             )
                             .child(
-                                Button::new("close-archived-sessions")
-                                    .icon(Icon::new(IconName::Close))
-                                    .ghost()
-                                    .small()
-                                    .accessibility_label("Close archived sessions")
-                                    .on_click(cx.listener(|view, _, _, cx| {
+                                header_icon_action(
+                                    Button::new("close-archived-sessions")
+                                        .icon(Icon::new(IconName::Close))
+                                        .ghost(),
+                                    layout,
+                                )
+                                .accessibility_label("Close archived sessions")
+                                .on_click(cx.listener(
+                                    |view, _, _, cx| {
                                         view.close_archived_sessions(cx);
-                                    })),
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -236,6 +243,7 @@ impl LoomView {
                     .w_full()
                     .p_4()
                     .when(!phone, |element| element.p_6())
+                    .pb(px(16.) + bottom_occlusion(window))
                     .overflow_y_scroll()
                     .child(content),
             )
@@ -520,7 +528,8 @@ impl LoomView {
             .child(
                 Button::new(("archived-session-restore", index))
                     .label(restore_label)
-                    .small()
+                    .when(phone, |button| button.h(PHONE_TOUCH_TARGET))
+                    .when(!phone, |button| button.small())
                     .disabled(restore_in_flight.is_some() || delete_in_flight.is_some())
                     .accessibility_label(format!("{restore_label}: {}", row.label))
                     .on_click({
@@ -538,7 +547,8 @@ impl LoomView {
                 Button::new(("archived-session-delete", index))
                     .label(delete_label)
                     .danger()
-                    .small()
+                    .when(phone, |button| button.h(PHONE_TOUCH_TARGET))
+                    .when(!phone, |button| button.small())
                     .disabled(delete_in_flight.is_some() || restore_in_flight.is_some())
                     .accessibility_label(format!("{delete_label}: {}", row.label))
                     .on_click({

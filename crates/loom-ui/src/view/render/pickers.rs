@@ -40,9 +40,18 @@ impl LoomView {
 
     pub(crate) fn render_model_picker(
         &self,
-        phone: bool,
+        layout: ResponsiveLayout,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let phone = layout.phone;
+        let touch = layout.touch;
+        let viewport_width = window.bounds().size.width;
+        let menu_width = if phone {
+            (viewport_width - px(24.)).min(px(340.)).max(px(220.))
+        } else {
+            px(380.)
+        };
         let mut picker = div().flex().items_center().min_w(px(0.));
         if phone {
             // Let the model picker take the space left by the other composer
@@ -90,10 +99,10 @@ impl LoomView {
                     .child(
                         Select::new(state)
                             .id("session-model-select")
-                            .max_w(if phone { px(240.) } else { px(340.) })
+                            .max_w(if phone { px(280.) } else { px(340.) })
                             .when(phone, |select| select.w_full())
-                            .menu_width(if phone { px(300.) } else { px(380.) })
-                            .small()
+                            .menu_width(menu_width)
+                            .when(!touch, |select| select.small())
                             .appearance(false)
                             .accessibility_label("Model for this session")
                             .placeholder(placeholder)
@@ -118,7 +127,7 @@ impl LoomView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        let layout = responsive_layout(window.bounds().size.width);
+        let layout = responsive_layout_for(window);
         #[cfg(target_family = "wasm")]
         let transport_connected = self.connected;
         #[cfg(not(target_family = "wasm"))]
@@ -302,7 +311,7 @@ impl LoomView {
                 startup_screen_shows_settings(self.settings_open(), self.browser_starting),
                 |element| {
                     let section = self.settings_section().unwrap_or(SettingsSection::Agents);
-                    element.child(self.render_settings_dialog(section, layout, cx))
+                    element.child(self.render_settings_dialog(section, layout, window, cx))
                 },
             )
             .into_any()
@@ -319,7 +328,7 @@ impl LoomView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         self.ensure_setup_inputs(window, cx);
-        let layout = responsive_layout(window.bounds().size.width);
+        let layout = responsive_layout_for(window);
         let Some(setup) = self.setup.as_ref() else {
             return div().into_any();
         };

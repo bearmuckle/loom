@@ -35,6 +35,7 @@ gpui_kit::assets::icon_assets!(
         ListChecks,
         ListTree,
         LoaderCircle,
+        Menu,
         MessageSquare,
         MessagesSquare,
         PanelRight,

@@ -329,4 +329,30 @@ impl LoomView {
     pub(crate) fn finish_browser_startup(&mut self) {
         self.browser_starting = false;
     }
+
+    /// Installs the browser `popstate` back-button guard once and keeps its
+    /// history sentinel aligned with whether any dismissible overlay is open.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn sync_browser_back_guard(
+        &mut self,
+        layout: ResponsiveLayout,
+        cx: &mut Context<Self>,
+    ) {
+        if self.browser_back_guard.is_none() {
+            let view = cx.entity().downgrade();
+            let app = cx.to_async();
+            self.browser_back_guard = crate::browser::BrowserBackGuard::install(move || {
+                let view = view.clone();
+                let app = app.clone();
+                let _ = app.update(|cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.dismiss_open_surface(cx);
+                    });
+                });
+            });
+        }
+        if let Some(guard) = self.browser_back_guard.as_ref() {
+            guard.sync(self.has_dismissible_surface(layout));
+        }
+    }
 }

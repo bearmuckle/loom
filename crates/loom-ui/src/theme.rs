@@ -635,6 +635,11 @@ pub(crate) fn apply_theme(appearance: WindowAppearance, cx: &mut App) {
     Theme::global_mut(cx).apply_config(&theme);
     Theme::change(mode, None, cx);
     sync_palette(cx);
+    #[cfg(target_family = "wasm")]
+    crate::browser::sync_browser_chrome_theme(
+        dark,
+        theme.colors.background.as_deref().unwrap_or("#161615"),
+    );
 }
 
 pub(crate) fn change_color(kind: loom_protocol::WorkspaceChangeKind) -> Rgba {
