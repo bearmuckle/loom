@@ -148,6 +148,7 @@ impl axum::serve::Listener for TlsListener {
                             continue;
                         }
                     };
+                    let _ = stream.set_nodelay(true);
                     let Ok(permit) = Arc::clone(&self.handshake_permits).try_acquire_owned() else {
                         log::warn!(
                             "dropping TLS connection from {address}: {MAX_CONCURRENT_TLS_HANDSHAKES} handshakes already in flight"

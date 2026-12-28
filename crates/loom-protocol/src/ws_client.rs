@@ -31,11 +31,13 @@ pub const DEFAULT_MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_FRAME_BYTES_FLAG: &str = "--max-frame-bytes";
 /// Environment variable that sets the frame-size limit when the flag is absent.
 pub const MAX_FRAME_BYTES_ENV: &str = "LOOM_MAX_FRAME_BYTES";
-/// How long the socket may stay silent while a response is awaited before the
-/// client checks that it is still alive.
+/// How long the socket may stay silent before the client checks that it is
+/// still alive. Slightly longer than the server's 15 s heartbeat so healthy
+/// connections are kept warm by server pings without redundant client pings.
 const CLIENT_QUIET_BEFORE_PING: Duration = Duration::from_secs(20);
-/// How long that check waits for any frame back.
-const CLIENT_PING_DEADLINE: Duration = Duration::from_secs(10);
+/// How long that check waits for any frame back. Generous enough to ride out
+/// brief Tailscale DERP/direct path switches or mobile network handoffs.
+const CLIENT_PING_DEADLINE: Duration = Duration::from_secs(20);
 /// Most events buffered while a request is in flight.
 const CLIENT_EVENT_BUFFER_CAPACITY: usize = 1024;
 
@@ -211,7 +213,7 @@ impl WebSocketTransport {
         apply_wire_protocol(&mut request)?;
         let connector = self.tls_client_config.clone().map(Connector::Rustls);
         let secure_for_secrets = remote_url_is_secure_for_secrets(&self.url);
-        let (socket, _) = connect_async_tls_with_config(request, None, false, connector)
+        let (socket, _) = connect_async_tls_with_config(request, None, true, connector)
             .await
             .map_err(websocket_connect_error)?;
         Ok(WebSocketConnection {

@@ -220,12 +220,15 @@ impl RemoteServer {
                         .map_err(server_stopped_error)
                 })
             }
-            None => tokio::spawn(async move {
-                axum::serve(listener, app)
-                    .with_graceful_shutdown(shutdown)
-                    .await
-                    .map_err(server_stopped_error)
-            }),
+            None => {
+                let listener = NoDelayListener(listener);
+                tokio::spawn(async move {
+                    axum::serve(listener, app)
+                        .with_graceful_shutdown(shutdown)
+                        .await
+                        .map_err(server_stopped_error)
+                })
+            }
         };
         Ok(RunningRemoteServer {
             local_addr,
@@ -255,6 +258,35 @@ impl RemoteServer {
              allowed; every bearer token and protocol frame on this listener is sent in plaintext"
         );
         Ok(())
+    }
+}
+
+/// Wraps a plain `TcpListener` so accepted sockets enable `TCP_NODELAY` before
+/// axum upgrades them to WebSockets, avoiding Nagle/delayed-ACK stalls on small
+/// RPC and heartbeat frames over loopback reverse proxies such as Tailscale Serve.
+struct NoDelayListener(TcpListener);
+
+impl axum::serve::Listener for NoDelayListener {
+    type Io = TcpStream;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            match self.0.accept().await {
+                Ok((stream, addr)) => {
+                    let _ = stream.set_nodelay(true);
+                    return (stream, addr);
+                }
+                Err(error) => {
+                    log::warn!("TCP listener could not accept a connection: {error}");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<Self::Addr> {
+        self.0.local_addr()
     }
 }
 
@@ -716,11 +748,12 @@ pub(super) async fn handle_socket(
     let mut pending = HashMap::<RequestId, JoinHandle<()>>::new();
     let limits = ConnectionLimits::new(&state.config);
     let mut heartbeat = interval(state.config.heartbeat_interval);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut last_activity = Instant::now();
     let heartbeat_timeout = state
         .config
         .heartbeat_interval
-        .checked_mul(3)
+        .checked_mul(HEARTBEAT_TIMEOUT_MULTIPLIER)
         .unwrap_or(state.config.heartbeat_interval);
     // A person losing access ends this connection, and with it every live
     // event subscription it carries. The client reconnects and is then held to
@@ -772,6 +805,10 @@ pub(super) async fn handle_socket(
             }
             _ = heartbeat.tick() => {
                 if last_activity.elapsed() > heartbeat_timeout {
+                    log::debug!(
+                        "closing inactive WebSocket connection after {:?} without inbound activity",
+                        last_activity.elapsed()
+                    );
                     break;
                 }
                 // A connection that was accepted without a credential must sign
@@ -788,8 +825,13 @@ pub(super) async fn handle_socket(
                         .await;
                     break;
                 }
-                if message_sender.try_send(Message::Ping(Vec::new().into())).is_err() {
-                    break;
+                match message_sender.try_send(Message::Ping(Vec::new().into())) {
+                    Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => {
+                        // A full outgoing queue means data frames are already
+                        // being written to the socket; skipping a ping avoids
+                        // tearing down a busy healthy connection.
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => break,
                 }
             }
             incoming = receiver.next() => {
@@ -831,8 +873,17 @@ pub(super) async fn handle_socket(
                     Ok(Message::Ping(payload)) => {
                         last_activity = Instant::now();
                         touch();
-                        if message_sender.try_send(Message::Pong(payload)).is_err() {
-                            break;
+                        match message_sender.try_send(Message::Pong(payload)) {
+                            Ok(()) => {}
+                            Err(mpsc::error::TrySendError::Full(pong)) => {
+                                if timeout(Duration::from_secs(2), message_sender.send(pong))
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                            Err(mpsc::error::TrySendError::Closed(_)) => break,
                         }
                     }
                     Ok(Message::Pong(_)) => {

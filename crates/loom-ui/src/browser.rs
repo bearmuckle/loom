@@ -444,6 +444,7 @@ struct SocketState {
     pending: HashMap<RequestId, oneshot::Sender<ResponseEnvelope>>,
     outbox: Vec<Vec<u8>>,
     streams: HashMap<RequestId, futures_channel::mpsc::UnboundedSender<ResponseEnvelope>>,
+    close_waiters: Vec<oneshot::Sender<String>>,
 }
 
 /// Ends one event subscription when dropped.
@@ -485,8 +486,12 @@ fn fail_all(state: &Rc<RefCell<SocketState>>, reason: &str) {
     if state.closed.is_none() {
         state.closed = Some(reason.to_owned());
     }
+    let closed_reason = state.closed.clone().unwrap_or_else(|| reason.to_owned());
     state.outbox.clear();
     state.streams.clear();
+    for waiter in state.close_waiters.drain(..) {
+        let _ = waiter.send(closed_reason.clone());
+    }
     for (request_id, sender) in state.pending.drain() {
         let _ = sender.send(ResponseEnvelope::failure(
             request_id,
@@ -536,6 +541,7 @@ impl BrowserConnection {
             pending: HashMap::new(),
             outbox: Vec::new(),
             streams: HashMap::new(),
+            close_waiters: Vec::new(),
         }));
 
         let open_state = state.clone();
@@ -606,10 +612,26 @@ impl BrowserConnection {
     /// The reason this connection is closed, if it has been closed.
     ///
     /// The browser transport is single-use: once `onclose`/`onerror` fires the
-    /// socket cannot be reopened, so the view replaces it with a reconnect
-    /// screen instead of silently failing every later request.
+    /// socket cannot be reopened, so the view replaces it seamlessly in place
+    /// instead of silently failing every later request.
     pub(crate) fn closed_reason(&self) -> Option<String> {
         self.state.borrow().closed.clone()
+    }
+
+    /// Resolves with the close reason as soon as the underlying WebSocket
+    /// closes or errors, so the view can start reconnecting immediately even
+    /// while idle.
+    pub(crate) async fn wait_closed(&self) -> Option<String> {
+        let receiver = {
+            let mut state = self.state.borrow_mut();
+            if let Some(reason) = state.closed.clone() {
+                return Some(reason);
+            }
+            let (sender, receiver) = oneshot::channel();
+            state.close_waiters.push(sender);
+            receiver
+        };
+        receiver.await.ok()
     }
 
     /// Sends a request and awaits its matching response. Requests issued
@@ -963,6 +985,37 @@ impl Drop for BrowserBackGuard {
         if let Some(window) = web_sys::window() {
             let _ = window.remove_event_listener_with_callback(
                 "popstate",
+                self.listener.as_ref().unchecked_ref(),
+            );
+        }
+    }
+}
+
+/// Observes the browser's `online` event so a network handoff (Wi-Fi/cellular
+/// switch, laptop wake, or Tailscale reconnect) triggers immediate worker
+/// recovery instead of waiting for the reconnect backoff timer.
+pub(crate) struct BrowserOnlineGuard {
+    listener: Closure<dyn FnMut(web_sys::Event)>,
+}
+
+impl BrowserOnlineGuard {
+    pub(crate) fn install(mut on_online: impl FnMut() + 'static) -> Option<Self> {
+        let window = web_sys::window()?;
+        let listener = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+            on_online();
+        });
+        window
+            .add_event_listener_with_callback("online", listener.as_ref().unchecked_ref())
+            .ok()?;
+        Some(Self { listener })
+    }
+}
+
+impl Drop for BrowserOnlineGuard {
+    fn drop(&mut self) {
+        if let Some(window) = web_sys::window() {
+            let _ = window.remove_event_listener_with_callback(
+                "online",
                 self.listener.as_ref().unchecked_ref(),
             );
         }

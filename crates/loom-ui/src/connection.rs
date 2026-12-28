@@ -339,15 +339,25 @@ impl ClientConnection {
     }
 
     /// The reason the transport is known to be closed, if any.
-    ///
-    /// The browser transport reports the close so the view can replace a
-    /// silently-dead workspace with a reconnect screen instead of failing
-    /// every later request. Native transports manage their own lifecycle.
-    #[cfg(target_family = "wasm")]
     pub(crate) fn closed_reason(&self) -> Option<String> {
         match self {
+            #[cfg(all(not(target_family = "wasm"), test))]
+            Self::InProcess(_) => None,
+            #[cfg(not(target_family = "wasm"))]
+            Self::Remote(connection) => connection.closed_error().map(|error| error.message),
             Self::Disconnected => Some("no worker is connected".to_owned()),
+            #[cfg(target_family = "wasm")]
             Self::Browser(connection) => connection.closed_reason(),
+        }
+    }
+
+    /// Resolves with the close reason as soon as the underlying browser socket
+    /// closes or errors.
+    #[cfg(target_family = "wasm")]
+    pub(crate) async fn wait_closed(&self) -> Option<String> {
+        match self {
+            Self::Disconnected => Some("no worker is connected".to_owned()),
+            Self::Browser(connection) => connection.wait_closed().await,
         }
     }
 

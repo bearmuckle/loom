@@ -996,6 +996,17 @@ pub(crate) struct LoomView {
     /// overlays instead of exiting the PWA.
     #[cfg(target_family = "wasm")]
     browser_back_guard: Option<crate::browser::BrowserBackGuard>,
+    /// Observes browser `online` events to trigger immediate recovery after
+    /// Wi-Fi/cellular or Tailscale network handoffs.
+    #[cfg(target_family = "wasm")]
+    browser_online_guard: Option<crate::browser::BrowserOnlineGuard>,
+    /// Monotonic generation for the active browser socket close watcher so a
+    /// stale close notification from a replaced socket is ignored.
+    #[cfg(target_family = "wasm")]
+    browser_close_watcher_generation: u64,
+    /// True while a first quick in-place reconnect attempt is running before
+    /// surfacing a visible outage banner.
+    silent_reconnect_in_flight: bool,
     node_input_initial: String,
     node_token_initial: String,
     node_input_state: Option<Entity<InputState>>,
@@ -2468,6 +2479,11 @@ impl LoomView {
             phone_settings_scroll: gpui_kit::ScrollHandle::new(),
             #[cfg(target_family = "wasm")]
             browser_back_guard: None,
+            #[cfg(target_family = "wasm")]
+            browser_online_guard: None,
+            #[cfg(target_family = "wasm")]
+            browser_close_watcher_generation: 0,
+            silent_reconnect_in_flight: false,
             node_input_initial: String::new(),
             node_token_initial: String::new(),
             node_input_state: None,

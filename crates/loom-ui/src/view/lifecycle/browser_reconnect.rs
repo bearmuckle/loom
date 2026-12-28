@@ -46,6 +46,7 @@ impl LoomView {
                         // in one paint instead of growing row by row.
                         initialized.browser_starting = !initialized.sessions.is_empty();
                         *view = initialized;
+                        view.watch_browser_connection_close(cx);
                         if !view.sessions.is_empty() {
                             view.open_browser_landing_session(active_session, cx);
                         }
@@ -103,27 +104,104 @@ impl LoomView {
         .detach();
     }
 
-    /// Detects a closed browser transport and swaps the live workspace for a
-    /// reconnect screen. Safe to call after any request and on each poll, so a
-    /// dropped socket is never mistaken for a working connection.
+    /// Watches the active browser WebSocket for `onclose`/`onerror` so the view
+    /// starts seamless recovery immediately even when idle with no active poll.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn watch_browser_connection_close(&mut self, cx: &mut Context<Self>) {
+        if !self.connected || self.browser_demo_mode {
+            return;
+        }
+        self.browser_close_watcher_generation =
+            self.browser_close_watcher_generation.wrapping_add(1);
+        let generation = self.browser_close_watcher_generation;
+        let connection = self.connection.clone();
+        cx.spawn(async move |view, cx| {
+            let Some(reason) = connection.wait_closed().await else {
+                return;
+            };
+            view.update(cx, |view, cx| {
+                if view.browser_close_watcher_generation == generation {
+                    view.handle_browser_socket_closed(reason, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Detects a closed browser transport and starts seamless recovery. Safe to
+    /// call after any request and on each poll, so a dropped socket is never
+    /// mistaken for a working connection.
     ///
     /// The demo page has no transport at all: its connection is the canned
     /// state it starts with, so there is no socket whose close could be
     /// reported and nothing to reconnect to.
     #[cfg(target_family = "wasm")]
     pub(crate) fn detect_browser_connection_loss(&mut self, cx: &mut Context<Self>) {
-        if !self.connected || self.browser_demo_mode {
+        if !self.connected || self.browser_demo_mode || self.silent_reconnect_in_flight {
             return;
         }
         if let Some(reason) = self.backend.connection_closed_reason() {
-            self.on_browser_connection_lost(reason, cx);
+            self.handle_browser_socket_closed(reason, cx);
+        }
+    }
+
+    /// Reacts to a dropped browser socket: on an active workspace, attempts a
+    /// silent immediate in-place transport swap first so brief Tailscale or
+    /// mobile blips recover without flashing an outage banner or losing drafts.
+    #[cfg(target_family = "wasm")]
+    fn handle_browser_socket_closed(&mut self, reason: String, cx: &mut Context<Self>) {
+        if !self.connected || self.browser_demo_mode {
+            return;
+        }
+        if self.can_reconnect_in_place()
+            && self.reconnecting.is_none()
+            && !self.silent_reconnect_in_flight
+            && !self.browser_resume_in_flight
+        {
+            self.begin_seamless_browser_reconnect(reason, cx);
+            return;
+        }
+        self.on_browser_connection_lost(reason.clone(), cx);
+        if self.reconnecting.is_none() {
+            let error = LoomError::new(ErrorCode::RequestCancelled, reason, true);
+            self.record_connectivity_failure(
+                "worker connection",
+                ConnectivityFailure::ConnectionLost,
+                &error,
+            );
+            self.schedule_connectivity_retry(cx);
         }
     }
 
     /// Registers the observer that stops polling while the window is hidden
     /// and, in the browser, resumes the worker connection once the tab is
-    /// visible again. A no-op once registered.
+    /// visible again or when the browser reports that network access returned.
+    /// A no-op once registered.
     pub(crate) fn observe_page_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_family = "wasm")]
+        {
+            if self.connected
+                && !self.browser_demo_mode
+                && self.browser_close_watcher_generation == 0
+            {
+                self.watch_browser_connection_close(cx);
+            }
+            if self.browser_online_guard.is_none() {
+                let view = cx.entity().downgrade();
+                let app = cx.to_async();
+                self.browser_online_guard =
+                    crate::browser::BrowserOnlineGuard::install(move || {
+                        let view = view.clone();
+                        let app = app.clone();
+                        let _ = app.update(|cx| {
+                            let _ = view.update(cx, |view, cx| {
+                                view.on_browser_online(cx);
+                            });
+                        });
+                    });
+            }
+        }
         if self.visibility_subscription.is_some() {
             return;
         }
@@ -140,6 +218,23 @@ impl LoomView {
                 });
             },
         ));
+    }
+
+    /// Triggered immediately when the browser fires `window.online` (for
+    /// example after a Wi-Fi/cellular switch, laptop wake, or Tailscale roam).
+    #[cfg(target_family = "wasm")]
+    fn on_browser_online(&mut self, cx: &mut Context<Self>) {
+        if self.browser_demo_mode {
+            return;
+        }
+        if self.reconnecting.is_some() {
+            log::info!("[loom-ui] browser is back online; retrying worker connection now");
+            self.retry_status_action(cx);
+        } else if !self.connected || self.browser_connection_lost.is_some() {
+            self.resume_browser_connection(cx);
+        } else {
+            self.verify_browser_connection(cx);
+        }
     }
 
     /// Restores the browser connection after the page became visible again.
@@ -170,13 +265,13 @@ impl LoomView {
         }
     }
 
-    /// Probes a connection the view still believes is open, and reconnects when
-    /// the probe fails. A socket that died while the tab was hidden reports no
-    /// close, so without the probe every later request would wait out its
-    /// timeout before the view noticed.
+    /// Probes a connection the view still believes is open, and reconnects in
+    /// place when the probe fails. A socket that died while the tab was hidden
+    /// reports no close, so without the probe every later request would wait
+    /// out its timeout before the view noticed.
     #[cfg(target_family = "wasm")]
     fn verify_browser_connection(&mut self, cx: &mut Context<Self>) {
-        if self.browser_resume_in_flight {
+        if self.browser_resume_in_flight || self.silent_reconnect_in_flight {
             return;
         }
         self.browser_resume_in_flight = true;
@@ -187,12 +282,21 @@ impl LoomView {
             view.update(cx, |view, cx| {
                 view.browser_resume_in_flight = false;
                 match result {
-                    Ok(()) => log::debug!("[loom-ui] the worker answered the resume probe"),
+                    Ok(()) => {
+                        log::debug!("[loom-ui] the worker answered the resume probe");
+                        view.wake_session_poll();
+                        view.wake_workspace_feed_poll();
+                        view.schedule_run_poll(cx);
+                        view.schedule_workspace_feed_poll(cx);
+                    }
                     Err(error) => {
                         log::warn!("[loom-ui] the worker did not answer the resume probe: {error}");
-                        view.record_status("Worker did not answer; reconnecting");
-                        view.on_browser_connection_lost(error.to_string(), cx);
-                        view.reconnect_browser(cx);
+                        if view.can_reconnect_in_place() {
+                            view.begin_seamless_browser_reconnect(error.to_string(), cx);
+                        } else {
+                            view.on_browser_connection_lost(error.to_string(), cx);
+                            view.reconnect_browser(cx);
+                        }
                     }
                 }
             });
@@ -200,17 +304,31 @@ impl LoomView {
         .detach();
     }
 
+    /// Starts one immediate silent in-place browser reconnect before surfacing
+    /// an outage banner. If the socket comes straight back (the common case on
+    /// Tailscale roams or tab resumes), the user sees zero interruption.
+    #[cfg(target_family = "wasm")]
+    fn begin_seamless_browser_reconnect(&mut self, reason: String, cx: &mut Context<Self>) {
+        log::debug!(
+            "[loom-ui] browser socket closed ({reason}); attempting seamless in-place reconnect"
+        );
+        self.silent_reconnect_in_flight = true;
+        self.event_push.end_all();
+        self.run_poll_scheduled = false;
+        self.workspace_feed_poll_scheduled = false;
+        self.worker_node_polls_scheduled.clear();
+        self.reconnect_browser_in_place(cx, Some(reason));
+    }
+
     #[cfg(target_family = "wasm")]
     fn on_browser_connection_lost(&mut self, reason: String, cx: &mut Context<Self>) {
-        if !self.connected {
+        if !self.connected && self.browser_connection_lost.is_some() {
             return;
         }
         self.connected = false;
         // The reason is a transport string: it is logged here and then kept for
         // the reconnect screen's details, so the log does not need a copy.
-        log::warn!(
-            "[loom-ui] worker connection lost ({reason}); showing the reconnect screen and reconnecting automatically"
-        );
+        log::warn!("[loom-ui] worker connection lost ({reason}); reconnecting automatically");
         self.browser_connection_lost = Some(reason);
         self.event_push.end_all();
         self.wake_session_poll();
@@ -221,12 +339,16 @@ impl LoomView {
         cx.notify();
     }
 
-    /// Reconnects the browser client to the saved worker by re-running the same
-    /// bootstrap as a first connect, so projects, sessions, and models reload
-    /// from the backend instead of from client state that may be stale. Refuses
-    /// to start a second bootstrap while one is already in flight.
+    /// Reconnects the browser client to the saved worker. When a workspace is
+    /// already on screen, swaps only the WebSocket transport in place so
+    /// unsent drafts, scroll position, inspector state, and open dialogs stay
+    /// untouched; on a cold disconnected screen, runs the full bootstrap.
     #[cfg(target_family = "wasm")]
     pub(crate) fn reconnect_browser(&mut self, cx: &mut Context<Self>) {
+        if self.can_reconnect_in_place() {
+            self.reconnect_browser_in_place(cx, None);
+            return;
+        }
         if self.browser_resume_in_flight {
             log::debug!("[loom-ui] a browser reconnect attempt is already in flight");
             return;
@@ -273,6 +395,7 @@ impl LoomView {
                     // out once the reloaded session can take them.
                     initialized.offline_queue = std::mem::take(&mut view.offline_queue);
                     *view = initialized;
+                    view.watch_browser_connection_close(cx);
                     view.refresh_fleet_state(cx);
                     if !view.sessions.is_empty() {
                         view.open_browser_landing_session(active_session, cx);
@@ -295,7 +418,210 @@ impl LoomView {
                     } else {
                         view.record_backend_error("reconnect to the worker", error);
                     }
+                    view.schedule_connectivity_retry(cx);
                     cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Re-opens the browser WebSocket and swaps it into the live workspace in
+    /// place without wiping the UI state.
+    #[cfg(target_family = "wasm")]
+    fn reconnect_browser_in_place(
+        &mut self,
+        cx: &mut Context<Self>,
+        silent_initial_reason: Option<String>,
+    ) {
+        if self.browser_resume_in_flight {
+            log::debug!("[loom-ui] a browser reconnect attempt is already in flight");
+            return;
+        }
+        let options = match BrowserOptions::from_location() {
+            Ok(options) if options.is_configured() && !options.demo() => options,
+            Ok(_) => {
+                self.silent_reconnect_in_flight = false;
+                self.browser_connection_lost = None;
+                self.open_settings_from_menu(cx);
+                self.record_status("Enter a worker URL to reconnect");
+                cx.notify();
+                return;
+            }
+            Err(error) => {
+                self.silent_reconnect_in_flight = false;
+                self.record_status(format!("Could not read saved worker settings: {error}"));
+                cx.notify();
+                return;
+            }
+        };
+        let mut candidate_urls = Vec::new();
+        if let Some(current) = self.backend_endpoint.clone()
+            && !current.trim().is_empty()
+        {
+            candidate_urls.push(current);
+        }
+        let primary = options.remote().trim().to_owned();
+        if !primary.is_empty() && !candidate_urls.contains(&primary) {
+            candidate_urls.push(primary);
+        }
+        for fallback in options.failover_urls() {
+            let trimmed = fallback.trim().to_owned();
+            if !trimmed.is_empty() && !candidate_urls.contains(&trimmed) {
+                candidate_urls.push(trimmed);
+            }
+        }
+        let token = options.token().to_owned();
+        let silent = silent_initial_reason.is_some();
+        self.browser_resume_in_flight = true;
+        let focus_handle = self.composer_focus_handle.clone();
+        let view = cx.entity();
+        cx.spawn(async move |_, cx| {
+            let mut last_error = None;
+            let mut connected = None;
+            for url in candidate_urls {
+                if worker_url_embeds_credential(&url) {
+                    last_error = Some(LoomError::invalid_request(
+                        "remote URL must not contain credentials; provide the access token separately",
+                    ));
+                    continue;
+                }
+                let identity_key = crate::identity_store::worker_key(Some(url.as_str()));
+                let attempt = async {
+                    let (connection, negotiation) = connect_browser(&url, &token, &identity_key)
+                        .await
+                        .map_err(BrowserConnectFailure::into_error)?;
+                    let mut guard = ConnectionCleanupGuard::new(connection.clone());
+                    let node_status = worker_node_status_async(&connection, None).await?;
+                    let unsigned = token.trim().is_empty();
+                    let participant = current_participant_async(&connection).await?;
+                    let mut remembered = None;
+                    if participant.is_none()
+                        && let Some(saved) = crate::identity_store::load(&identity_key)
+                    {
+                        if unsigned {
+                            remembered = Some(saved);
+                        } else {
+                            match crate::connection::resume_github_identity_async(
+                                &connection,
+                                saved.id,
+                            )
+                            .await
+                            {
+                                Ok(Some(_)) => {}
+                                Ok(None) => crate::identity_store::clear(&identity_key),
+                                Err(error) => log::debug!(
+                                    "[loom-ui] could not resume the GitHub identity for worker \
+                                     '{}': {}",
+                                    identity_key,
+                                    error.message
+                                ),
+                            }
+                        }
+                    }
+                    let pre_login = unsigned && participant.is_none();
+                    guard.disarm();
+                    Ok::<_, LoomError>((
+                        url,
+                        connection,
+                        node_status,
+                        negotiation.protocol_version,
+                        negotiation
+                            .capabilities
+                            .contains(loom_core::Capability::GitHubSignIn),
+                        pre_login,
+                        unsigned,
+                        remembered,
+                    ))
+                }
+                .await;
+                match attempt {
+                    Ok(success) => {
+                        connected = Some(success);
+                        break;
+                    }
+                    Err(error) => last_error = Some(error),
+                }
+            }
+
+            view.update(cx, |view, cx| {
+                view.browser_resume_in_flight = false;
+                view.silent_reconnect_in_flight = false;
+                match connected {
+                    Some((
+                        url,
+                        connection,
+                        node_status,
+                        protocol_version,
+                        offers_sign_in,
+                        false,
+                        unsigned,
+                        remembered,
+                    )) => {
+                        view.apply_reconnected_startup_transport(
+                            connection,
+                            node_status,
+                            protocol_version,
+                            Some(url),
+                            offers_sign_in,
+                            unsigned,
+                            remembered,
+                            silent,
+                            cx,
+                        );
+                    }
+                    Some((
+                        url,
+                        connection,
+                        node_status,
+                        protocol_version,
+                        offers_sign_in,
+                        true,
+                        _,
+                        remembered,
+                    )) => {
+                        let node_id = node_status.node_id.clone();
+                        let mut pre_login_view = LoomView::new_pre_login(
+                            connection,
+                            node_status,
+                            WorkspaceConfig::default(),
+                            Some(protocol_version),
+                            Some(url),
+                            offers_sign_in,
+                            false,
+                            true,
+                            focus_handle,
+                        );
+                        if let Some(identity) = remembered {
+                            pre_login_view.remember_identity(node_id, identity);
+                        }
+                        *view = pre_login_view;
+                        view.watch_browser_connection_close(cx);
+                        cx.notify();
+                    }
+                    None => {
+                        let error = last_error.unwrap_or_else(|| {
+                            LoomError::new(
+                                ErrorCode::RequestCancelled,
+                                "the worker connection could not be restored",
+                                true,
+                            )
+                        });
+                        let reason = silent_initial_reason
+                            .unwrap_or_else(|| error.to_string());
+                        view.on_browser_connection_lost(reason, cx);
+                        if let Some(failure) = classify_connectivity_failure(&error) {
+                            view.record_connectivity_failure(
+                                "reconnect to the worker",
+                                failure,
+                                &error,
+                            );
+                        } else {
+                            view.record_backend_error("reconnect to the worker", error);
+                        }
+                        view.schedule_connectivity_retry(cx);
+                        cx.notify();
+                    }
                 }
             });
         })

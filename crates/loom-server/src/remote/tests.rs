@@ -1763,3 +1763,87 @@ fn wire_request(
     );
     request
 }
+
+#[tokio::test]
+async fn heartbeat_tolerates_brief_lulls_past_three_intervals_before_closing_dead_peers() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::time::timeout;
+
+    let backend = InProcessBackend::new();
+    let auth = Arc::new(AuthTokenStore::new());
+    let token = auth
+        .insert("heartbeat-tolerance", AuthorizationScope::all())
+        .unwrap()
+        .token;
+    let mut config = RemoteServerConfig::local_ephemeral();
+    config.heartbeat_interval = Duration::from_millis(60);
+    let server = RemoteServer::new(backend, auth, config)
+        .bind()
+        .await
+        .unwrap();
+
+    // Open a raw WebSocket and intentionally do NOT answer server pings for
+    // 4 heartbeat intervals (~240ms > 3x = 180ms, < 6x = 360ms). The server
+    // must keep the socket alive across that brief roam/throttle lull.
+    let mut request = wire_request(server.websocket_url());
+    request.headers_mut().insert(
+        AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+    );
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(240)).await;
+
+    // Answering with a Pong resets last_activity and keeps the socket usable.
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::Pong(
+            Vec::new().into(),
+        ))
+        .await
+        .unwrap();
+    let ping_req = RequestEnvelope::new(ClientRequest::Control(ControlRequest::Negotiate {
+        client_version: loom_protocol::CURRENT_PROTOCOL_VERSION,
+        capabilities: loom_core::CapabilitySet::default(),
+    }));
+    let frame = encode_request(&ping_req).unwrap();
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::Binary(
+            frame.into(),
+        ))
+        .await
+        .unwrap();
+    let mut got_response = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        match timeout(Duration::from_millis(500), socket.next()).await {
+            Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(bytes)))) => {
+                if let Ok(resp) = decode_response(&bytes)
+                    && resp.request_id == ping_req.request_id
+                {
+                    got_response = resp.result.is_ok();
+                    break;
+                }
+            }
+            Ok(Some(Ok(_))) => continue,
+            _ => break,
+        }
+    }
+    assert!(
+        got_response,
+        "socket must stay open across 4 missed heartbeat intervals"
+    );
+
+    // Now go completely silent well past 6 intervals (6 * 60ms = 360ms) so the
+    // server reaps the genuinely dead connection.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let closed = loop {
+        match timeout(Duration::from_millis(300), socket.next()).await {
+            Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Ping(_)))) => continue,
+            Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))))
+            | Ok(None)
+            | Ok(Some(Err(_))) => break true,
+            _ => break false,
+        }
+    };
+    assert!(closed, "dead peer must still be closed after 6 intervals");
+    server.stop().await.unwrap();
+}

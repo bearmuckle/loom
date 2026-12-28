@@ -22,7 +22,7 @@ impl LoomView {
             self.run_slash_command(&text, cx);
             return;
         }
-        if self.is_offline() {
+        if self.is_offline() || self.silent_reconnect_in_flight {
             if !self.queue_offline_prompt(text) {
                 // The queue is full, so the draft stays for a later send.
                 self.clear_composer_on_render = false;

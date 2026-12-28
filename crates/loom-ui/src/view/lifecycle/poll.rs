@@ -115,6 +115,8 @@ impl LoomView {
         } else {
             self.wake_session_poll();
             self.wake_workspace_feed_poll();
+            #[cfg(not(target_family = "wasm"))]
+            let _ = self.maybe_silent_native_reconnect(cx);
             cx.notify();
         }
     }
@@ -689,10 +691,9 @@ impl LoomView {
                     let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
                 }
                 #[cfg(not(target_family = "wasm"))]
-                cx.background_spawn(async {
-                    std::thread::sleep(Duration::from_millis(WORKER_NODE_POLL_MILLIS));
-                })
-                .await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(WORKER_NODE_POLL_MILLIS))
+                    .await;
                 view.update(cx, |view, cx| {
                     if view.page_hidden {
                         view.worker_node_polls_scheduled.remove(&id);
@@ -1095,6 +1096,7 @@ impl LoomView {
             view.update(cx, |view, cx| {
                 let mut recovered = false;
                 let mut answered = false;
+                let mut reconnect_secondary = false;
                 if let Some(node_index) = view.worker_nodes.iter().position(|node| node.id == id) {
                     let status_message = match results {
                         Ok(status) => {
@@ -1108,16 +1110,43 @@ impl LoomView {
                                 );
                             update_worker_node_status(&mut view.worker_nodes, id, status)
                         }
-                        Err(_) => {
+                        Err(error) => {
                             if view.worker_nodes[node_index].status.node_id == view.active_node_id()
                             {
                                 view.distrust_event_push();
                             }
                             let node = &mut view.worker_nodes[node_index];
                             node.severe_load_streak = 0;
+                            let dead_transport = classify_connectivity_failure(&error).is_some()
+                                || node
+                                    .connection
+                                    .as_ref()
+                                    .and_then(ClientConnection::closed_reason)
+                                    .is_some();
+                            if id != ACTIVE_BACKEND_NODE_ENTRY_ID
+                                && !node.is_local
+                                && node.url.is_some()
+                                && dead_transport
+                            {
+                                if let Some(dead) = node.connection.take() {
+                                    #[cfg(not(target_family = "wasm"))]
+                                    cx.background_spawn(async move {
+                                        let _ = dead.close();
+                                    })
+                                    .detach();
+                                    #[cfg(target_family = "wasm")]
+                                    let _ = dead.close();
+                                }
+                                node.connection_state = WorkerConnectionState::Disconnected;
+                                reconnect_secondary = true;
+                            }
                             if node.status.online {
                                 node.status.online = false;
-                                Some(format!("Worker node {} is unavailable", node.status.name))
+                                if reconnect_secondary {
+                                    None
+                                } else {
+                                    Some(format!("Worker node {} is unavailable", node.status.name))
+                                }
                             } else {
                                 None
                             }
@@ -1142,6 +1171,13 @@ impl LoomView {
                     if !view.connected {
                         return;
                     }
+                }
+                #[cfg(not(target_family = "wasm"))]
+                if id == ACTIVE_BACKEND_NODE_ENTRY_ID && !answered {
+                    let _ = view.maybe_silent_native_reconnect(cx);
+                }
+                if reconnect_secondary {
+                    view.reconnect_configured_worker_nodes(cx);
                 }
                 view.schedule_worker_node_poll(cx);
                 if recovered {

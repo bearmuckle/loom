@@ -356,6 +356,11 @@ impl LoomView {
             phone_settings_scroll: gpui_kit::ScrollHandle::new(),
             #[cfg(target_family = "wasm")]
             browser_back_guard: None,
+            #[cfg(target_family = "wasm")]
+            browser_online_guard: None,
+            #[cfg(target_family = "wasm")]
+            browser_close_watcher_generation: 0,
+            silent_reconnect_in_flight: false,
             node_input_initial: String::new(),
             node_token_initial: String::new(),
             node_input_state: None,
@@ -655,6 +660,11 @@ impl LoomView {
             phone_settings_scroll: gpui_kit::ScrollHandle::new(),
             #[cfg(target_family = "wasm")]
             browser_back_guard: None,
+            #[cfg(target_family = "wasm")]
+            browser_online_guard: None,
+            #[cfg(target_family = "wasm")]
+            browser_close_watcher_generation: 0,
+            silent_reconnect_in_flight: false,
             node_input_initial: String::new(),
             node_token_initial: String::new(),
             node_input_state: None,

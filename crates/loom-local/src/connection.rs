@@ -251,7 +251,8 @@ impl RemoteConnection {
         })
     }
 
-    fn closed_error(&self) -> Option<LoomError> {
+    /// Returns the error that ended this connection, if the socket has closed.
+    pub fn closed_error(&self) -> Option<LoomError> {
         self.inner
             .closed
             .lock()
@@ -512,7 +513,6 @@ async fn run_connection_actor(
     tokio::pin!(ping_timer);
 
     let close_reason = loop {
-        let has_active_waiters = !pending.is_empty() || !streams.is_empty();
         tokio::select! {
             command = commands.recv() => {
                 let Some(command) = command else {
@@ -525,12 +525,7 @@ async fn run_connection_actor(
                 };
                 match command {
                     ActorCommand::Request { request_id, frame, reply } => {
-                        let was_idle = pending.is_empty() && streams.is_empty();
                         pending.insert(request_id, reply);
-                        if was_idle {
-                            awaiting_pong = false;
-                            ping_timer.as_mut().reset(Instant::now() + quiet_before_ping);
-                        }
                         if let Err(error) = sink.send(ClientMessage::Binary(frame.into())).await {
                             break socket_error(error);
                         }
@@ -544,16 +539,11 @@ async fn run_connection_actor(
                         }
                     }
                     ActorCommand::Subscribe { request_id, frame, on_response } => {
-                        let was_idle = pending.is_empty() && streams.is_empty();
                         if let Err(error) = sink.send(ClientMessage::Binary(frame.into())).await {
                             drop(on_response);
                             break socket_error(error);
                         }
                         streams.insert(request_id, on_response);
-                        if was_idle {
-                            awaiting_pong = false;
-                            ping_timer.as_mut().reset(Instant::now() + quiet_before_ping);
-                        }
                     }
                     ActorCommand::Unsubscribe { request_id } => {
                         if streams.remove(&request_id).is_some()
@@ -651,7 +641,7 @@ async fn run_connection_actor(
                     }
                 }
             }
-            () = &mut ping_timer, if has_active_waiters => {
+            () = &mut ping_timer => {
                 if awaiting_pong {
                     break LoomError::new(
                         ErrorCode::RequestCancelled,
@@ -675,4 +665,64 @@ async fn run_connection_actor(
         let _ = reply.send(ResponseEnvelope::failure(request_id, close_reason.clone()));
     }
     streams.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_tungstenite::tungstenite::http::header::SEC_WEBSOCKET_PROTOCOL;
+
+    #[tokio::test]
+    async fn idle_connection_actor_detects_silent_peer_via_keepalive_ping() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let silent_peer = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let _socket = tokio_tungstenite::accept_hdr_async(
+                stream,
+                |_: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                 mut response: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                    response.headers_mut().insert(
+                        SEC_WEBSOCKET_PROTOCOL,
+                        loom_protocol::WIRE_SUBPROTOCOL.parse().unwrap(),
+                    );
+                    Ok(response)
+                },
+            )
+            .await
+            .unwrap();
+            // Never read frames, simulating a silently dropped NAT/Tailscale socket.
+            std::future::pending::<()>().await;
+        });
+
+        let mut ws = WebSocketTransport::new(url, "token")
+            .connect()
+            .await
+            .unwrap();
+        ws.set_keepalive_timings(Duration::from_millis(40), Duration::from_millis(80));
+        let (socket, max_frame_bytes, quiet_before_ping, ping_deadline) = ws.into_parts();
+        let (_commands, rx) = mpsc::unbounded_channel();
+        let closed = Arc::new(Mutex::new(None));
+        let actor = tokio::spawn(run_connection_actor(
+            socket,
+            rx,
+            Arc::clone(&closed),
+            max_frame_bytes,
+            quiet_before_ping,
+            ping_deadline,
+        ));
+
+        tokio::time::timeout(Duration::from_secs(2), actor)
+            .await
+            .expect("idle actor should detect the silent peer")
+            .unwrap();
+        let error = closed
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("closed error should be recorded");
+        assert_eq!(error.code, ErrorCode::RequestCancelled);
+        assert!(error.message.contains("stopped responding"), "{error:?}");
+        silent_peer.abort();
+    }
 }

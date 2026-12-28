@@ -132,13 +132,17 @@ impl BackendWorker {
     }
 
     /// The reason the underlying transport is closed, if known.
-    ///
-    /// The browser returns the socket's close reason so the view can show a
-    /// reconnect screen. Native transports manage their own lifecycle and
-    /// report availability through worker-node status instead.
-    #[cfg(target_family = "wasm")]
     pub(crate) fn connection_closed_reason(&self) -> Option<String> {
-        self.connection.closed_reason()
+        #[cfg(target_family = "wasm")]
+        {
+            self.connection.closed_reason()
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.connection
+                .as_ref()
+                .and_then(ClientConnection::closed_reason)
+        }
     }
 
     /// Asks the worker to push the answers to an events request, if this

@@ -38,6 +38,13 @@ use super::{AuthTokenStore, GitHubSignInConfig, InProcessBackend, InProcessConne
 
 const DEFAULT_WS_PATH: &str = "/ws";
 const DEFAULT_HEARTBEAT: Duration = Duration::from_secs(15);
+/// Missed heartbeat ticks tolerated before closing an inactive socket.
+///
+/// With the 15 s heartbeat this gives a 90 s inactivity window: pings still
+/// fire every 15 s to keep NATs and Tailscale proxies warm, while brief path
+/// switches or mobile browser background throttling do not tear down a healthy
+/// socket.
+const HEARTBEAT_TIMEOUT_MULTIPLIER: u32 = 6;
 /// Deadline applied to a request that transfers no source.
 ///
 /// A request that clones a repository or copies a folder lasts as long as the

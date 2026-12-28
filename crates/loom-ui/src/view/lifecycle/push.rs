@@ -146,6 +146,12 @@ impl LoomView {
                 if view.follows_session_key(key) {
                     view.event_push.session = None;
                     view.event_push.session_broken = true;
+                    #[cfg(target_family = "wasm")]
+                    view.detect_browser_connection_loss(cx);
+                    #[cfg(not(target_family = "wasm"))]
+                    if view.maybe_silent_native_reconnect(cx) {
+                        return;
+                    }
                     view.schedule_run_poll(cx);
                 }
             },
@@ -177,6 +183,12 @@ impl LoomView {
             log::debug!("[loom-ui] the session event subscription ended: {error}");
             self.event_push.session = None;
             self.event_push.session_broken = true;
+            #[cfg(target_family = "wasm")]
+            self.detect_browser_connection_loss(cx);
+            #[cfg(not(target_family = "wasm"))]
+            if self.maybe_silent_native_reconnect(cx) {
+                return false;
+            }
             self.schedule_run_poll(cx);
             return false;
         }
@@ -234,6 +246,12 @@ impl LoomView {
                 if view.follows_workspace_key(key) {
                     view.event_push.workspace = None;
                     view.event_push.workspace_broken = true;
+                    #[cfg(target_family = "wasm")]
+                    view.detect_browser_connection_loss(cx);
+                    #[cfg(not(target_family = "wasm"))]
+                    if view.maybe_silent_native_reconnect(cx) {
+                        return;
+                    }
                     view.schedule_workspace_feed_poll(cx);
                 }
             },
@@ -265,6 +283,12 @@ impl LoomView {
             log::debug!("[loom-ui] the workspace feed subscription ended: {error}");
             self.event_push.workspace = None;
             self.event_push.workspace_broken = true;
+            #[cfg(target_family = "wasm")]
+            self.detect_browser_connection_loss(cx);
+            #[cfg(not(target_family = "wasm"))]
+            if self.maybe_silent_native_reconnect(cx) {
+                return false;
+            }
             self.schedule_workspace_feed_poll(cx);
             return false;
         }

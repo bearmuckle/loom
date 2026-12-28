@@ -1,5 +1,55 @@
 use super::*;
 
+const CONNECTION_RESTORED_BANNER: &str = "Worker connection restored";
+const RESTORED_BANNER_DISMISS_MILLIS: u64 = 4_000;
+
+/// Adds lightweight ±15% jitter to a reconnect timer so multiple clients
+/// recovering from a worker restart or Tailscale blip do not retry in lockstep,
+/// while keeping [`RetrySchedule`] itself deterministic.
+pub(crate) fn jittered_reconnect_delay_millis(base_delay: u64, attempt: u32) -> u64 {
+    if base_delay == 0 {
+        return 0;
+    }
+    let spread = (base_delay * 15) / 100;
+    if spread == 0 {
+        return base_delay;
+    }
+    let seed = Timestamp::now()
+        .as_unix_millis()
+        .wrapping_add(u64::from(attempt).wrapping_mul(2_654_435_761));
+    let span = spread.saturating_mul(2).saturating_add(1);
+    let offset = seed % span;
+    base_delay
+        .saturating_sub(spread)
+        .saturating_add(offset)
+        .clamp(100, connectivity::RECONNECT_MAX_MILLIS)
+}
+
+fn remap_node_key<V>(map: &mut BTreeMap<String, V>, old_key: &str, new_key: &str) {
+    if old_key != new_key
+        && let Some(value) = map.remove(old_key)
+    {
+        map.insert(new_key.to_owned(), value);
+    }
+}
+
+fn remap_node_set_key(set: &mut BTreeSet<String>, old_key: &str, new_key: &str) {
+    if old_key != new_key && set.remove(old_key) {
+        set.insert(new_key.to_owned());
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct ReconnectedStartup {
+    connection: ClientConnection,
+    node_status: WorkerNodeStatus,
+    protocol_version: ProtocolVersion,
+    offers_sign_in: bool,
+    pre_login: bool,
+    unsigned: bool,
+    remembered: Option<loom_core::ParticipantIdentity>,
+}
+
 impl LoomView {
     pub(crate) fn record_status(&mut self, status: impl Into<String>) {
         self.status_banner = Some(SystemNote::status(status.into()));
@@ -50,6 +100,15 @@ impl LoomView {
         failure: ConnectivityFailure,
         error: &LoomError,
     ) {
+        if self.silent_reconnect_in_flight && self.reconnecting.is_none() {
+            log::debug!(
+                "[loom-ui] deferring connectivity failure during {operation} while a silent \
+                 reconnect is in flight: {}: {}",
+                error.code,
+                error.message
+            );
+            return;
+        }
         if let Some(state) = self.reconnecting.as_mut() {
             if state.failure() == failure {
                 // The state and its attempt counter are already showing; the
@@ -103,9 +162,14 @@ impl LoomView {
         if self.connectivity_attempt_in_flight {
             return;
         }
-        let Some(delay) = self.reconnecting.as_mut().map(Reconnecting::take_attempt) else {
+        let Some((delay, attempt)) = self
+            .reconnecting
+            .as_mut()
+            .map(|state| (state.take_attempt(), state.schedule().attempts()))
+        else {
             return;
         };
+        let wait_millis = jittered_reconnect_delay_millis(delay, attempt);
         self.connectivity_attempt_in_flight = true;
         self.show_reconnecting_notice();
         cx.spawn(async move |view, cx| {
@@ -115,7 +179,7 @@ impl LoomView {
                     if let Some(window) = web_sys::window() {
                         let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
                             &resolve,
-                            delay as i32,
+                            wait_millis as i32,
                         );
                     }
                 });
@@ -123,7 +187,7 @@ impl LoomView {
             }
             #[cfg(not(target_family = "wasm"))]
             cx.background_executor()
-                .timer(Duration::from_millis(delay))
+                .timer(Duration::from_millis(wait_millis))
                 .await;
             view.update(cx, |view, cx| {
                 view.connectivity_attempt_in_flight = false;
@@ -177,14 +241,218 @@ impl LoomView {
         self.reload_sessions(cx);
     }
 
-    /// Checks from a background thread that the startup worker answers, then
-    /// rebuilds the workspace from it. Connecting to a host that has gone quiet
-    /// can take many seconds, which must not freeze the window on every
-    /// attempt.
+    /// Whether this view already has an active workspace on screen whose
+    /// primary worker transport can be swapped in place without discarding the
+    /// composer draft, transcript scroll position, review panel, or dialogs.
+    pub(crate) fn can_reconnect_in_place(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        if self.setup.is_some() {
+            return false;
+        }
+        !self.awaits_sign_in() && !self.sessions.is_empty()
+    }
+
+    /// Replaces the primary worker transport in place after a reconnect while
+    /// keeping the active transcript, composer draft, scroll position, review
+    /// inspector, and open dialogs intact.
+    ///
+    /// If the worker restarted with a new process `node_id`, every map keyed by
+    /// the previous primary node id is remapped so follow-up polls, pushes, and
+    /// prompts keep targeting the same sessions.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_reconnected_startup_transport(
+        &mut self,
+        connection: ClientConnection,
+        node_status: WorkerNodeStatus,
+        protocol_version: ProtocolVersion,
+        endpoint_url: Option<String>,
+        offers_sign_in: bool,
+        unsigned: bool,
+        remembered: Option<loom_core::ParticipantIdentity>,
+        silent: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let old_connection = std::mem::replace(&mut self.connection, connection.clone());
+        #[cfg(not(target_family = "wasm"))]
+        cx.background_spawn(async move {
+            let _ = old_connection.close();
+        })
+        .detach();
+        #[cfg(target_family = "wasm")]
+        let _ = old_connection.close();
+
+        let old_node_id = self.default_backend_node_id.clone();
+        let new_node_id = node_status.node_id.clone();
+        let worker_restarted = !old_node_id.is_empty() && old_node_id != new_node_id;
+        let new_backend = BackendWorker::spawn(connection.clone());
+
+        self.backend = new_backend.clone();
+        self.server_protocol_version = Some(protocol_version);
+        if let Some(url) = endpoint_url.as_ref() {
+            self.backend_endpoint = Some(url.clone());
+        }
+        self.github_sign_in_available |= offers_sign_in;
+
+        self.unsigned_nodes.remove(&old_node_id);
+        self.awaiting_sign_in_nodes.remove(&old_node_id);
+        if unsigned {
+            self.mark_node_unsigned(new_node_id.clone());
+        }
+        if let Some(identity) = remembered {
+            self.remember_identity(new_node_id.clone(), identity);
+        } else if worker_restarted {
+            remap_node_key(&mut self.remembered_identities, &old_node_id, &new_node_id);
+        }
+
+        self.default_backend_node_id = new_node_id.clone();
+        if worker_restarted {
+            self.node_backends.remove(&old_node_id);
+            for node_id in self.session_node_ids.values_mut() {
+                if *node_id == old_node_id {
+                    *node_id = new_node_id.clone();
+                }
+            }
+            remap_node_key(&mut self.node_workspaces, &old_node_id, &new_node_id);
+            remap_node_key(&mut self.node_model_catalogs, &old_node_id, &new_node_id);
+            remap_node_key(
+                &mut self.node_model_provider_names,
+                &old_node_id,
+                &new_node_id,
+            );
+            remap_node_key(
+                &mut self.model_catalog_refreshed_at,
+                &old_node_id,
+                &new_node_id,
+            );
+            remap_node_key(&mut self.node_workspace_configs, &old_node_id, &new_node_id);
+            remap_node_key(
+                &mut self.node_session_load_errors,
+                &old_node_id,
+                &new_node_id,
+            );
+            remap_node_set_key(
+                &mut self.model_refreshes_in_flight,
+                &old_node_id,
+                &new_node_id,
+            );
+            if self.model_catalog_node_id.as_deref() == Some(old_node_id.as_str()) {
+                self.model_catalog_node_id = Some(new_node_id.clone());
+            }
+            if self.providers_node_id.as_deref() == Some(old_node_id.as_str()) {
+                self.providers_node_id = Some(new_node_id.clone());
+            }
+        }
+        self.node_backends.insert(new_node_id.clone(), new_backend);
+
+        if let Some(node) = self
+            .worker_nodes
+            .iter_mut()
+            .find(|node| node.id == ACTIVE_BACKEND_NODE_ENTRY_ID)
+        {
+            node.status = node_status;
+            node.connection = Some(connection);
+            node.connection_state = WorkerConnectionState::Connected;
+            node.connection_detail = None;
+            node.severe_load_streak = 0;
+            if let Some(url) = endpoint_url {
+                node.url = Some(url);
+            }
+            let display_name = worker_node_display_name(node);
+            self.node_names.insert(new_node_id.clone(), display_name);
+        } else {
+            self.node_names
+                .insert(new_node_id.clone(), node_status.name);
+        }
+
+        #[cfg(target_family = "wasm")]
+        {
+            self.connected = true;
+            self.browser_resume_in_flight = false;
+        }
+        self.browser_connection_lost = None;
+        self.browser_starting = false;
+        self.silent_reconnect_in_flight = false;
+        self.connectivity_attempt_in_flight = false;
+
+        // Re-arm server push subscriptions and polls on the fresh socket
+        // without clearing the transcript or resetting event cursors; if the
+        // worker restarted with a new stream epoch the next answer resyncs cleanly.
+        self.event_push.end_all();
+        self.event_push.session_broken = false;
+        self.event_push.workspace_broken = false;
+        self.run_poll_scheduled = false;
+        self.workspace_feed_poll_scheduled = false;
+        self.worker_node_polls_scheduled.clear();
+        self.wake_session_poll();
+        self.wake_workspace_feed_poll();
+        #[cfg(target_family = "wasm")]
+        self.watch_browser_connection_close(cx);
+        self.schedule_run_poll(cx);
+        self.schedule_workspace_feed_poll(cx);
+        self.schedule_worker_node_poll(cx);
+
+        self.reload_sessions(cx);
+        self.refresh_fleet_state(cx);
+        self.reconnect_configured_worker_nodes(cx);
+        if worker_restarted {
+            // Let the next model-picker open refresh against the restarted
+            // worker without firing external provider discovery in the background.
+            self.model_catalog_refreshed_at.remove(&new_node_id);
+        }
+
+        if silent && self.reconnecting.is_none() {
+            log::info!("[loom-ui] worker connection seamlessly restored in place");
+            self.flush_offline_queue(cx);
+        } else {
+            self.note_worker_answered(cx);
+        }
+        cx.notify();
+    }
+
+    /// Starts an immediate silent in-place reconnect on native builds when the
+    /// primary WebSocket closes while a live workspace is on screen, so brief
+    /// Tailscale or network blips recover without flashing an error banner.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn maybe_silent_native_reconnect(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.reconnecting.is_some()
+            || self.silent_reconnect_in_flight
+            || self.connectivity_attempt_in_flight
+            || !self.can_reconnect_in_place()
+        {
+            return false;
+        }
+        if self.backend.connection_closed_reason().is_none() {
+            return false;
+        }
+        let Some(startup) = self.startup.clone() else {
+            return false;
+        };
+        log::debug!(
+            "[loom-ui] primary worker socket closed; attempting seamless in-place reconnect"
+        );
+        self.silent_reconnect_in_flight = true;
+        self.event_push.end_all();
+        self.reach_startup_worker_with(startup, true, cx);
+        true
+    }
+
+    /// Reconnects to the startup worker off the UI thread and swaps the fresh
+    /// transport in place so the window never freezes and in-progress drafts,
+    /// transcript scroll, and open panels survive the reconnect.
     #[cfg(not(target_family = "wasm"))]
     fn reach_startup_worker(
         &mut self,
         startup: crate::worker_setup::StartupConnection,
+        cx: &mut Context<Self>,
+    ) {
+        self.reach_startup_worker_with(startup, false, cx);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn reach_startup_worker_with(
+        &mut self,
+        startup: crate::worker_setup::StartupConnection,
+        silent: bool,
         cx: &mut Context<Self>,
     ) {
         self.connectivity_attempt_in_flight = true;
@@ -202,27 +470,83 @@ impl LoomView {
                         );
                     }
                     let key = crate::identity_store::worker_key(Some(target.url.as_str()));
-                    crate::connection::connect_remote(
+                    let connection = crate::connection::connect_remote(
                         &target.url,
                         &target.token,
                         &remote_options,
                         &key,
-                    )
-                    .map(|connection| {
-                        let _ = connection.close();
+                    )?;
+                    let mut guard = ConnectionCleanupGuard::new(connection.clone());
+                    let negotiation = negotiate(&connection)?;
+                    let node_status = worker_node_status(&connection, None)?;
+                    let unsigned = target.token.trim().is_empty();
+                    let participant = current_participant(&connection)?;
+                    let mut remembered = None;
+                    if participant.is_none()
+                        && let Some(saved) = crate::identity_store::load(&key)
+                    {
+                        if unsigned {
+                            remembered = Some(saved);
+                        } else {
+                            match crate::connection::resume_github_identity(&connection, saved.id) {
+                                Ok(Some(_)) => {}
+                                Ok(None) => crate::identity_store::clear(&key),
+                                Err(error) => log::debug!(
+                                    "[loom-ui] could not resume the GitHub identity for worker \
+                                     '{}': {}",
+                                    key,
+                                    error.message
+                                ),
+                            }
+                        }
+                    }
+                    let pre_login = unsigned && participant.is_none();
+                    guard.disarm();
+                    Ok::<_, LoomError>(ReconnectedStartup {
+                        connection,
+                        node_status,
+                        protocol_version: negotiation.protocol_version,
+                        offers_sign_in: negotiation
+                            .capabilities
+                            .contains(loom_core::Capability::GitHubSignIn),
+                        pre_login,
+                        unsigned,
+                        remembered,
                     })
                 })
                 .await;
             view.update(cx, |view, cx| {
                 view.connectivity_attempt_in_flight = false;
-                if view.reconnecting.is_none() {
+                view.silent_reconnect_in_flight = false;
+                if !silent && view.reconnecting.is_none() {
+                    if let Ok(reconnected) = reached {
+                        cx.background_spawn(async move {
+                            let _ = reconnected.connection.close();
+                        })
+                        .detach();
+                    }
                     return;
                 }
                 match reached {
-                    Ok(()) => {
+                    Ok(reconnected) if !reconnected.pre_login && view.can_reconnect_in_place() => {
+                        view.apply_reconnected_startup_transport(
+                            reconnected.connection,
+                            reconnected.node_status,
+                            reconnected.protocol_version,
+                            Some(startup.url),
+                            reconnected.offers_sign_in,
+                            reconnected.unsigned,
+                            reconnected.remembered,
+                            silent,
+                            cx,
+                        );
+                    }
+                    Ok(reconnected) => {
+                        cx.background_spawn(async move {
+                            let _ = reconnected.connection.close();
+                        })
+                        .detach();
                         view.rebuild_from_startup(startup);
-                        // The rebuilt view lists its other workers as
-                        // disconnected until they are connected again.
                         if view.reconnecting.is_none() {
                             view.reconnect_configured_worker_nodes(cx);
                         }
@@ -287,10 +611,12 @@ impl LoomView {
     /// than silent.
     pub(crate) fn note_worker_answered(&mut self, cx: &mut Context<Self>) {
         self.connectivity_attempt_in_flight = false;
+        self.silent_reconnect_in_flight = false;
         if self.reconnecting.take().is_some() {
             self.browser_connection_lost = None;
             log::info!("[loom-ui] worker connection restored");
-            self.record_status("Worker connection restored");
+            self.record_status(CONNECTION_RESTORED_BANNER);
+            self.schedule_restored_banner_dismiss(cx);
             cx.notify();
         }
         // Any answer may be the one that makes a queued prompt sendable: the
@@ -298,10 +624,45 @@ impl LoomView {
         self.flush_offline_queue(cx);
     }
 
+    /// Clears the transient "Worker connection restored" confirmation banner
+    /// after a few seconds so it does not linger until manually dismissed.
+    fn schedule_restored_banner_dismiss(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |view, cx| {
+            #[cfg(target_family = "wasm")]
+            {
+                let promise = js_sys::Promise::new(&mut |resolve, _reject| {
+                    if let Some(window) = web_sys::window() {
+                        let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+                            &resolve,
+                            RESTORED_BANNER_DISMISS_MILLIS as i32,
+                        );
+                    }
+                });
+                let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+            }
+            #[cfg(not(target_family = "wasm"))]
+            cx.background_executor()
+                .timer(Duration::from_millis(RESTORED_BANNER_DISMISS_MILLIS))
+                .await;
+            view.update(cx, |view, cx| {
+                let is_restored_note = view.status_banner.as_ref().is_some_and(|note| {
+                    note.tone == SystemTone::Neutral && note.text == CONNECTION_RESTORED_BANNER
+                });
+                if is_restored_note {
+                    view.status_banner = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Forgets the reconnecting state, which stops the automatic attempts.
     pub(crate) fn clear_connectivity_state(&mut self) {
         self.reconnecting = None;
         self.connectivity_attempt_in_flight = false;
+        self.silent_reconnect_in_flight = false;
     }
 
     /// The attempt indicator the disconnected screen shows while the client is

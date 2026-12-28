@@ -10,4 +10,4 @@ pub(crate) mod poll;
 pub(crate) mod push;
 mod sessions;
 mod setup;
-mod status;
+pub(crate) mod status;

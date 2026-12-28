@@ -504,3 +504,204 @@ fn a_client_reconnects_after_its_worker_was_away_for_a_long_time(cx: &mut TestAp
     });
     runtime.block_on(server.stop()).unwrap();
 }
+
+#[test]
+fn jittered_reconnect_delay_stays_within_expected_bounds() {
+    assert_eq!(
+        crate::view::lifecycle::status::jittered_reconnect_delay_millis(0, 0),
+        0
+    );
+    for (base, attempt) in [(500, 1), (1_000, 2), (4_000, 4), (15_000, 10)] {
+        let jittered =
+            crate::view::lifecycle::status::jittered_reconnect_delay_millis(base, attempt);
+        let spread = (base * 15) / 100;
+        let low = base.saturating_sub(spread).max(100);
+        let high = base
+            .saturating_add(spread)
+            .min(crate::view::connectivity::RECONNECT_MAX_MILLIS);
+        assert!(
+            (low..=high).contains(&jittered),
+            "jittered delay {jittered} for base {base} fell outside [{low}, {high}]"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn in_place_reconnect_preserves_state_remaps_restarted_node_and_respects_silent_mode(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        let fresh_connection = view.connection.clone();
+        crate::connection::negotiate(&fresh_connection).unwrap();
+        let workspace = crate::connection::create_workspace(&fresh_connection, "Default").unwrap();
+        let session = crate::connection::create_session_in_workspace(
+            &fresh_connection,
+            workspace.id,
+            "Active session",
+        )
+        .unwrap();
+        let old_node_id = "worker-node-before-restart".to_owned();
+        let new_node_id = "worker-node-after-restart".to_owned();
+
+        // Populate live workspace state that must survive a reconnect untouched.
+        view.workspace_id = workspace.id;
+        view.workspaces = vec![workspace];
+        view.active_session = session.clone();
+        view.sessions = vec![session.clone()];
+        view.default_backend_node_id = old_node_id.clone();
+        view.node_backends
+            .insert(old_node_id.clone(), view.backend.clone());
+        view.session_node_ids
+            .insert(session.id, old_node_id.clone());
+        view.node_model_catalogs.insert(
+            old_node_id.clone(),
+            vec![ModelId::new("deterministic/demo")],
+        );
+        view.model_catalog_node_id = Some(old_node_id.clone());
+        view.providers_node_id = Some(old_node_id.clone());
+        if let Some(node) = view
+            .worker_nodes
+            .iter_mut()
+            .find(|node| node.id == ACTIVE_BACKEND_NODE_ENTRY_ID)
+        {
+            node.status.node_id = old_node_id.clone();
+        }
+        view.timeline
+            .push(TimelineItem::User("keep this conversation".to_owned()));
+        view.review.open = true;
+        view.covering_surface = Some(CoveringSurface::Settings(SettingsSection::Workers));
+        let input = cx.new(|cx| TextareaState::new(window, cx));
+        input.update(cx, |state, cx| {
+            state.set_value("unsent draft text", window, cx)
+        });
+        view.composer_input = Some(input);
+
+        // While a silent first reconnect attempt is in flight, redundant
+        // transport failures do not flash the red error banner.
+        view.silent_reconnect_in_flight = true;
+        view.record_backend_error("background poll", closed_connection());
+        assert!(view.reconnecting.is_none());
+        assert!(view.status_banner.is_none());
+
+        // Apply a silent in-place reconnect with a new process node_id.
+        let empty_resources = loom_protocol::WorkerNodeResources {
+            cpu_count: 4,
+            cpu_usage_percent: None,
+            memory_usage_percent: None,
+            memory_total_bytes: None,
+            memory_available_bytes: None,
+            disk_total_bytes: None,
+            disk_available_bytes: None,
+        };
+        let fresh_status = loom_protocol::WorkerNodeStatus {
+            node_id: new_node_id.clone(),
+            name: "tailscale-worker".to_owned(),
+            online: true,
+            capabilities: loom_core::CapabilitySet::default(),
+            resources: empty_resources.clone(),
+        };
+        view.apply_reconnected_startup_transport(
+            fresh_connection,
+            fresh_status,
+            loom_protocol::CURRENT_PROTOCOL_VERSION,
+            Some("wss://worker.ts.net/ws".to_owned()),
+            true,
+            false,
+            None,
+            true,
+            cx,
+        );
+
+        assert!(!view.silent_reconnect_in_flight);
+        assert!(view.reconnecting.is_none());
+        assert!(
+            view.status_banner.is_none(),
+            "a silent recovery must not flash a banner"
+        );
+        assert_eq!(view.default_backend_node_id, new_node_id);
+        assert_eq!(
+            view.session_node_ids.get(&session.id).map(String::as_str),
+            Some(new_node_id.as_str())
+        );
+        assert!(view.node_backends.contains_key(&new_node_id));
+        assert!(!view.node_backends.contains_key(&old_node_id));
+        assert!(view.node_model_catalogs.contains_key(&new_node_id));
+        assert_eq!(
+            view.model_catalog_node_id.as_deref(),
+            Some(new_node_id.as_str())
+        );
+        assert_eq!(
+            view.providers_node_id.as_deref(),
+            Some(new_node_id.as_str())
+        );
+        assert!(
+            matches!(
+                view.timeline.as_slice(),
+                [TimelineItem::User(text)] if text == "keep this conversation"
+            ),
+            "in-place reconnect must keep the timeline intact"
+        );
+        assert!(view.review.open);
+        assert_eq!(
+            view.covering_surface,
+            Some(CoveringSurface::Settings(SettingsSection::Workers))
+        );
+        assert_eq!(
+            view.composer_input
+                .as_ref()
+                .map(|input| input.read(cx).value().to_string())
+                .as_deref(),
+            Some("unsent draft text"),
+            "in-place reconnect must keep the composer draft"
+        );
+
+        // A visible outage that later recovers in place shows the restored
+        // confirmation banner and clears it after the auto-dismiss window.
+        view.record_backend_error("session poll", closed_connection());
+        assert!(view.reconnecting.is_some());
+        let second_connection = view.connection.clone();
+        let second_status = loom_protocol::WorkerNodeStatus {
+            node_id: new_node_id.clone(),
+            name: "tailscale-worker".to_owned(),
+            online: true,
+            capabilities: loom_core::CapabilitySet::default(),
+            resources: empty_resources,
+        };
+        view.apply_reconnected_startup_transport(
+            second_connection,
+            second_status,
+            loom_protocol::CURRENT_PROTOCOL_VERSION,
+            Some("wss://worker.ts.net/ws".to_owned()),
+            true,
+            false,
+            None,
+            false,
+            cx,
+        );
+        assert!(view.reconnecting.is_none());
+        assert_eq!(
+            view.status_banner.as_ref().map(|note| note.text.as_str()),
+            Some("Worker connection restored")
+        );
+        view
+    });
+    cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_secs(5));
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        let view = window
+            .root::<LoomView>()
+            .flatten()
+            .expect("the view is mounted");
+        let remaining_banner = view.read(cx).status_banner.clone();
+        assert!(
+            remaining_banner.is_none(),
+            "the restored banner auto-dismisses after the quiet interval, got {remaining_banner:?}"
+        );
+    })
+    .unwrap();
+}

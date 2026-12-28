@@ -28,6 +28,10 @@ impl LoomView {
             };
             let answered = response.result.is_ok();
             if let Err(error) = view.update(cx, |view, cx| {
+                #[cfg(not(target_family = "wasm"))]
+                if !answered {
+                    let _ = view.maybe_silent_native_reconnect(cx);
+                }
                 apply(view, response, cx);
                 // The reconnecting state follows the answers rather than the
                 // requests: an answer ends it, and a failure that did not come
@@ -76,6 +80,10 @@ impl LoomView {
             };
             let answered = response.result.is_ok();
             if let Err(error) = view.update(cx, |view, cx| {
+                #[cfg(not(target_family = "wasm"))]
+                if !answered {
+                    let _ = view.maybe_silent_native_reconnect(cx);
+                }
                 apply(view, response, cx);
                 if answered {
                     view.note_worker_answered(cx);
