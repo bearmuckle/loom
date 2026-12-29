@@ -52,11 +52,15 @@ struct ReconnectedStartup {
 
 impl LoomView {
     pub(crate) fn record_status(&mut self, status: impl Into<String>) {
-        self.status_banner = Some(SystemNote::status(status.into()));
-        // A fresh status supersedes the reconnecting notice: either the view
-        // has newer information than the failure, or the connection came back
-        // and the automatic attempts are done.
-        self.clear_connectivity_state();
+        let status = status.into();
+        // Never let an unrelated status message clear an active reconnect
+        // schedule or overwrite the reconnecting notice while offline; recovery
+        // clears `self.reconnecting` first in `note_worker_answered`.
+        if self.reconnecting.is_some() {
+            log::debug!("[loom-ui] suppressing status while reconnecting: {status}");
+            return;
+        }
+        self.status_banner = Some(SystemNote::status(status));
     }
 
     /// Records an operational failure.
@@ -580,14 +584,26 @@ impl LoomView {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
-    fn record_reconnect_failure(&mut self, error: LoomError) {
+    /// Records the failure of a reconnect attempt.
+    ///
+    /// Unlike an ordinary in-session RPC (where `DeadlineExceeded` means a slow
+    /// response over an open socket), a timeout while opening or negotiating a
+    /// new connection means the worker is still unreachable and automatic
+    /// retries must continue.
+    pub(crate) fn record_reconnect_attempt_failure(&mut self, error: LoomError) {
         if let Some(failure) = classify_connectivity_failure(&error) {
             self.record_connectivity_failure("reconnect", failure, &error);
+        } else if error.code == ErrorCode::DeadlineExceeded {
+            self.record_connectivity_failure("reconnect", ConnectivityFailure::Unreachable, &error);
         } else {
             log::warn!("[loom-ui] could not reconnect: {}", error.message);
             self.record_backend_error("Reconnect", error);
         }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn record_reconnect_failure(&mut self, error: LoomError) {
+        self.record_reconnect_attempt_failure(error);
     }
 
     /// Runs the retry control of the reconnecting notice and the reconnect
@@ -601,6 +617,11 @@ impl LoomView {
         };
         state.reset_schedule();
         self.connectivity_attempt_in_flight = false;
+        #[cfg(target_family = "wasm")]
+        {
+            self.browser_resume_in_flight = false;
+            self.silent_reconnect_in_flight = false;
+        }
         self.run_connectivity_attempt(cx);
     }
 

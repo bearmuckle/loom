@@ -1142,7 +1142,11 @@ impl LoomView {
                             }
                             if node.status.online {
                                 node.status.online = false;
-                                if reconnect_secondary {
+                                if reconnect_secondary
+                                    || (id == ACTIVE_BACKEND_NODE_ENTRY_ID
+                                        && (view.reconnecting.is_some()
+                                            || view.silent_reconnect_in_flight))
+                                {
                                     None
                                 } else {
                                     Some(format!("Worker node {} is unavailable", node.status.name))

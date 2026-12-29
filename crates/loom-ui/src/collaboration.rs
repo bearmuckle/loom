@@ -595,6 +595,7 @@ impl CollaborationState {
         self.roster.clear();
         self.revision = None;
         self.conflict = None;
+        self.restore_draft = None;
         self.session_credential = None;
         self.credential_loaded = false;
         self.run_pin = None;

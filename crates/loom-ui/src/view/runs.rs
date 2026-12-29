@@ -244,7 +244,9 @@ impl LoomView {
         self.set_run_state(state);
     }
     pub(crate) fn send_message(&mut self, message: String, cx: &mut Context<Self>) {
-        self.status_banner = None;
+        if self.reconnecting.is_none() {
+            self.status_banner = None;
+        }
         #[cfg(target_family = "wasm")]
         if self.browser_demo_mode {
             self.timeline.push(TimelineItem::User(message));
@@ -341,14 +343,17 @@ impl LoomView {
                 ),
             })
         };
+        let session_id = self.active_session.id;
         self.timeline.push(TimelineItem::User(message));
         let run_request = backend.submit(RequestEnvelope::new(request));
         cx.spawn(async move |view, cx| {
             let response = cx
                 .background_spawn(async move { run_request.wait().await })
                 .await;
-            view.update(cx, |view, cx| view.finish_send_response(response, cx))
-                .ok();
+            view.update(cx, |view, cx| {
+                view.finish_send_response_for_session(session_id, response, cx)
+            })
+            .ok();
         })
         .detach();
     }
@@ -371,36 +376,60 @@ impl LoomView {
         self.send_composer_text(answer, cx);
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn finish_send_response(
         &mut self,
         response: ResponseEnvelope,
         cx: &mut Context<Self>,
     ) {
-        self.sending_message = false;
+        let session_id = self.active_session.id;
+        self.finish_send_response_for_session(session_id, response, cx);
+    }
+
+    pub(crate) fn finish_send_response_for_session(
+        &mut self,
+        session_id: AgentSessionId,
+        response: ResponseEnvelope,
+        cx: &mut Context<Self>,
+    ) {
+        let same_session = self.active_session.id == session_id;
+        if same_session {
+            self.sending_message = false;
+        }
         match response.result {
             Ok(ServerResponse::Run(RunResponse::AgentRunStarted(run)))
             | Ok(ServerResponse::Run(RunResponse::AgentRun(run))) => {
-                self.session_task_cache
-                    .insert(self.active_session.id, run.task.clone());
-                self.adopt_active_run(run);
-                if let Some(run) = &self.active_run
-                    && !self
-                        .timeline
-                        .iter()
-                        .any(|item| matches!(item, TimelineItem::User(text) if text == &run.task))
-                {
-                    self.timeline
-                        .insert(0, TimelineItem::User(run.task.clone()));
+                self.session_task_cache.insert(session_id, run.task.clone());
+                if same_session {
+                    self.adopt_active_run(run);
+                    if let Some(run) = &self.active_run
+                        && !self.timeline.iter().any(
+                            |item| matches!(item, TimelineItem::User(text) if text == &run.task),
+                        )
+                    {
+                        self.timeline
+                            .insert(0, TimelineItem::User(run.task.clone()));
+                    }
+                    self.pending_input = None;
+                    self.start_run_polling(cx);
+                    self.refresh_review(cx);
                 }
-                self.pending_input = None;
-                self.start_run_polling(cx);
-                self.refresh_review(cx);
             }
-            Err(error) => self.record_backend_error("send message", error),
-            Ok(response) => self.record_backend_error(
-                "send message",
-                unexpected_response("send message", response),
-            ),
+            Err(error) => {
+                if same_session {
+                    self.record_backend_error("send message", error);
+                } else if let Some(failure) = classify_connectivity_failure(&error) {
+                    self.record_connectivity_failure("send message", failure, &error);
+                }
+            }
+            Ok(response) => {
+                if same_session {
+                    self.record_backend_error(
+                        "send message",
+                        unexpected_response("send message", response),
+                    );
+                }
+            }
         }
         cx.notify();
     }
@@ -470,24 +499,47 @@ impl LoomView {
         );
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn finish_approval_response(
         &mut self,
         response: ResponseEnvelope,
         cx: &mut Context<Self>,
     ) {
+        let session_id = self.active_session.id;
+        self.finish_approval_response_for_session(session_id, response, cx);
+    }
+
+    pub(crate) fn finish_approval_response_for_session(
+        &mut self,
+        session_id: AgentSessionId,
+        response: ResponseEnvelope,
+        cx: &mut Context<Self>,
+    ) {
+        let same_session = self.active_session.id == session_id;
         match response.result {
             Ok(ServerResponse::Run(RunResponse::AgentRun(run)))
             | Ok(ServerResponse::Run(RunResponse::AgentRunStarted(run))) => {
-                self.adopt_active_run(run);
-                self.start_run_polling(cx);
+                if same_session {
+                    self.adopt_active_run(run);
+                    self.start_run_polling(cx);
+                }
             }
             Err(error) => {
-                self.approval_request_in_flight = false;
-                self.record_backend_error("approval", error);
+                if same_session {
+                    self.approval_request_in_flight = false;
+                    self.record_backend_error("approval", error);
+                } else if let Some(failure) = classify_connectivity_failure(&error) {
+                    self.record_connectivity_failure("approval", failure, &error);
+                }
             }
             Ok(response) => {
-                self.approval_request_in_flight = false;
-                self.record_backend_error("approval", unexpected_response("approval", response))
+                if same_session {
+                    self.approval_request_in_flight = false;
+                    self.record_backend_error(
+                        "approval",
+                        unexpected_response("approval", response),
+                    );
+                }
             }
         }
         cx.notify();
@@ -527,26 +579,47 @@ impl LoomView {
     }
 
     /// Applies the response to a legacy interrupt, pause, resume, or retry.
-    pub(crate) fn finish_legacy_control_response(
+    pub(crate) fn finish_legacy_control_response_for_session(
         &mut self,
+        session_id: AgentSessionId,
         operation: &'static str,
         response: ResponseEnvelope,
         cx: &mut Context<Self>,
     ) {
+        let same_session = self.active_session.id == session_id;
         match response.result {
             Ok(ServerResponse::Run(RunResponse::AgentRun(run)))
             | Ok(ServerResponse::Run(RunResponse::AgentRunStarted(run))) => {
-                self.adopt_active_run(run);
-                if self.forced_directions.is_some() && !self.run_can_interrupt() {
-                    self.send_forced_directions(cx);
+                if same_session {
+                    self.adopt_active_run(run);
+                    if self
+                        .forced_directions
+                        .as_ref()
+                        .is_some_and(|(sid, _)| *sid == session_id)
+                        && !self.run_can_interrupt()
+                    {
+                        self.send_forced_directions(cx);
+                    }
                 }
             }
             Err(error) => {
-                self.abandon_forced_directions(cx);
-                self.record_backend_error(operation, error)
+                if self
+                    .forced_directions
+                    .as_ref()
+                    .is_some_and(|(sid, _)| *sid == session_id)
+                {
+                    self.abandon_forced_directions(cx);
+                }
+                if same_session {
+                    self.record_backend_error(operation, error);
+                } else if let Some(failure) = classify_connectivity_failure(&error) {
+                    self.record_connectivity_failure(operation, failure, &error);
+                }
             }
             Ok(response) => {
-                self.record_backend_error(operation, unexpected_response(operation, response))
+                if same_session {
+                    self.record_backend_error(operation, unexpected_response(operation, response));
+                }
             }
         }
         cx.notify();

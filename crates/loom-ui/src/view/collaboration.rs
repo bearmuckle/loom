@@ -491,7 +491,13 @@ impl LoomView {
                         }
                     }
                     Err(error) => {
-                        view.collaboration.restore_draft = Some(draft);
+                        if view.active_session.id == session_id {
+                            view.collaboration.restore_draft = Some(draft);
+                        } else {
+                            view.session_composer_drafts
+                                .entry(session_id)
+                                .or_insert(draft);
+                        }
                         view.record_backend_error("send to people", error);
                     }
                     Ok(response) => view.record_backend_error(
@@ -505,21 +511,34 @@ impl LoomView {
     }
 
     fn fetch_revision_then_send(&mut self, run_id: RunId, text: String, cx: &mut Context<Self>) {
+        let session_id = self.active_session.id;
         self.collaboration.request_in_flight = true;
         self.dispatch(
             cx,
             ClientRequest::Collaboration(CollaborationRequest::GetRunRevision { run_id }),
             move |view, response, cx| {
                 view.collaboration.request_in_flight = false;
+                if view.active_session.id != session_id {
+                    // The user switched sessions before the revision returned;
+                    // keep the draft with the session it was written for
+                    // instead of sending or restoring it into the new session.
+                    view.session_composer_drafts
+                        .entry(session_id)
+                        .or_insert(text);
+                    cx.notify();
+                    return;
+                }
                 match response.result {
                     Ok(ServerResponse::Collaboration(CollaborationResponse::RunRevision {
-                        run_id,
+                        run_id: response_run_id,
                         revision,
                     })) => {
-                        view.collaboration.observe_revision(run_id, revision);
+                        view.collaboration
+                            .observe_revision(response_run_id, revision);
                         let has_revision = view
                             .active_run
                             .as_ref()
+                            .filter(|run| run.id == run_id)
                             .and_then(|run| view.collaboration.revision_for(run))
                             .is_some();
                         if has_revision {
@@ -552,11 +571,12 @@ impl LoomView {
         queued: bool,
         cx: &mut Context<Self>,
     ) {
+        let session_id = self.active_session.id;
         self.sending_message = true;
         self.collaboration.conflict = None;
         if queued {
             self.queued_directions.push(QueuedDirection {
-                session_id: self.active_session.id,
+                session_id,
                 text: draft.clone(),
             });
         } else {
@@ -566,17 +586,34 @@ impl LoomView {
         self.dispatch(
             cx,
             ClientRequest::Collaboration(request),
-            move |view, response, cx| view.finish_ordered_send(response, draft, cx),
+            move |view, response, cx| {
+                view.finish_ordered_send_for_session(session_id, response, draft, cx)
+            },
         );
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn finish_ordered_send(
         &mut self,
         response: ResponseEnvelope,
         draft: String,
         cx: &mut Context<Self>,
     ) {
-        self.sending_message = false;
+        let session_id = self.active_session.id;
+        self.finish_ordered_send_for_session(session_id, response, draft, cx);
+    }
+
+    pub(crate) fn finish_ordered_send_for_session(
+        &mut self,
+        session_id: AgentSessionId,
+        response: ResponseEnvelope,
+        draft: String,
+        cx: &mut Context<Self>,
+    ) {
+        let same_session = self.active_session.id == session_id;
+        if same_session {
+            self.sending_message = false;
+        }
         match response.result {
             Ok(ServerResponse::Collaboration(CollaborationResponse::RunAction(outcome))) => {
                 match *outcome {
@@ -585,36 +622,59 @@ impl LoomView {
                         revision,
                         run,
                     } => {
-                        self.collaboration.observe_revision(run.id, revision);
-                        self.consume_collaboration_entry(&entry);
-                        self.adopt_run(run);
-                        self.pending_input = None;
-                        self.start_run_polling(cx);
+                        if same_session {
+                            self.collaboration.observe_revision(run.id, revision);
+                            self.consume_collaboration_entry(&entry);
+                            self.adopt_run(run);
+                            self.pending_input = None;
+                            self.start_run_polling(cx);
+                        }
                     }
                     RunActionOutcome::Conflict {
                         expected,
                         current,
                         run,
                     } => {
-                        self.withdraw_optimistic(&draft);
-                        self.collaboration
-                            .record_conflict(run.id, expected, current, draft);
-                        self.adopt_run(run);
+                        self.withdraw_optimistic_for_session(session_id, &draft);
+                        if same_session {
+                            self.collaboration
+                                .record_conflict(run.id, expected, current, draft);
+                            self.adopt_run(run);
+                        } else {
+                            self.session_composer_drafts
+                                .entry(session_id)
+                                .or_insert(draft);
+                        }
                     }
                 }
             }
             Err(error) => {
-                self.withdraw_optimistic(&draft);
-                self.collaboration.restore_draft = Some(draft);
-                self.record_backend_error("send to agent", error);
+                self.withdraw_optimistic_for_session(session_id, &draft);
+                if same_session {
+                    self.collaboration.restore_draft = Some(draft);
+                    self.record_backend_error("send to agent", error);
+                } else {
+                    self.session_composer_drafts
+                        .entry(session_id)
+                        .or_insert(draft);
+                    if let Some(failure) = classify_connectivity_failure(&error) {
+                        self.record_connectivity_failure("send to agent", failure, &error);
+                    }
+                }
             }
             Ok(response) => {
-                self.withdraw_optimistic(&draft);
-                self.collaboration.restore_draft = Some(draft);
-                self.record_backend_error(
-                    "send to agent",
-                    unexpected_response("send to agent", response),
-                );
+                self.withdraw_optimistic_for_session(session_id, &draft);
+                if same_session {
+                    self.collaboration.restore_draft = Some(draft);
+                    self.record_backend_error(
+                        "send to agent",
+                        unexpected_response("send to agent", response),
+                    );
+                } else {
+                    self.session_composer_drafts
+                        .entry(session_id)
+                        .or_insert(draft);
+                }
             }
         }
         cx.notify();
@@ -675,7 +735,14 @@ impl LoomView {
                         view.queued_directions
                             .retain(|queued| queued.session_id != session_id);
                         if !remaining.is_empty() {
-                            view.collaboration.restore_draft = Some(remaining.join("\n\n"));
+                            let restored = remaining.join("\n\n");
+                            if view.active_session.id == session_id {
+                                view.collaboration.restore_draft = Some(restored);
+                            } else {
+                                view.session_composer_drafts
+                                    .entry(session_id)
+                                    .or_insert(restored);
+                            }
                         }
                     }
                     Err(error) if is_unsupported_error(&error) => view.record_status(
@@ -707,7 +774,7 @@ impl LoomView {
         }
         self.queued_directions
             .retain(|queued| queued.session_id != session_id);
-        self.forced_directions = Some(texts.join("\n\n"));
+        self.forced_directions = Some((session_id, texts.join("\n\n")));
         self.interrupt_active_run(cx);
         cx.notify();
     }
@@ -715,9 +782,16 @@ impl LoomView {
     /// Sends the forced directions once the interrupt has landed. Nothing is
     /// lost when the send cannot go out: the text returns to the composer.
     pub(crate) fn send_forced_directions(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = self.forced_directions.take() else {
+        let Some((session_id, text)) = self.forced_directions.take() else {
             return;
         };
+        if self.active_session.id != session_id {
+            self.session_composer_drafts
+                .entry(session_id)
+                .or_insert(text);
+            cx.notify();
+            return;
+        }
         if !self.send_composer_text(text.clone(), cx) {
             self.collaboration.restore_draft = Some(text);
         }
@@ -726,21 +800,29 @@ impl LoomView {
 
     /// The interrupt did not land, so the directions stay with the person.
     pub(crate) fn abandon_forced_directions(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = self.forced_directions.take() {
-            self.collaboration.restore_draft = Some(text);
+        if let Some((session_id, text)) = self.forced_directions.take() {
+            if self.active_session.id == session_id {
+                self.collaboration.restore_draft = Some(text);
+            } else {
+                self.session_composer_drafts
+                    .entry(session_id)
+                    .or_insert(text);
+            }
             cx.notify();
         }
     }
 
     /// Removes the optimistic row for a send the server did not apply.
-    fn withdraw_optimistic(&mut self, draft: &str) {
-        let session_id = self.active_session.id;
+    fn withdraw_optimistic_for_session(&mut self, session_id: AgentSessionId, draft: &str) {
         if let Some(index) = self
             .queued_directions
             .iter()
             .rposition(|queued| queued.session_id == session_id && queued.text == draft)
         {
             self.queued_directions.remove(index);
+            return;
+        }
+        if self.active_session.id != session_id {
             return;
         }
         if let Some(index) = self
@@ -819,13 +901,16 @@ impl LoomView {
                 self.fetch_revision_then_control(run_id, action, cx)
             }
             ControlRoute::Ordered(request) => {
+                let session_id = self.active_session.id;
                 self.collaboration.conflict = None;
                 let run = run.clone();
                 self.dispatch(
                     cx,
                     ClientRequest::Collaboration(request),
                     move |view, response, cx| {
-                        view.finish_ordered_control(response, &run, action, cx)
+                        view.finish_ordered_control_for_session(
+                            session_id, response, &run, action, cx,
+                        )
                     },
                 );
             }
@@ -838,15 +923,17 @@ impl LoomView {
         action: RunControlAction,
         cx: &mut Context<Self>,
     ) {
+        let session_id = self.active_session.id;
         let approval = is_approval(&action);
         self.dispatch(
             cx,
             ClientRequest::Run(request),
             move |view, response, cx| {
                 if approval {
-                    view.finish_approval_response(response, cx);
+                    view.finish_approval_response_for_session(session_id, response, cx);
                 } else {
-                    view.finish_legacy_control_response(
+                    view.finish_legacy_control_response_for_session(
+                        session_id,
                         crate::collaboration::control_label(&action),
                         response,
                         cx,
@@ -862,16 +949,23 @@ impl LoomView {
         action: RunControlAction,
         cx: &mut Context<Self>,
     ) {
+        let session_id = self.active_session.id;
         self.dispatch(
             cx,
             ClientRequest::Collaboration(CollaborationRequest::GetRunRevision { run_id }),
             move |view, response, cx| {
+                if view.active_session.id != session_id {
+                    view.clear_control_in_flight_for_session(session_id, &action);
+                    cx.notify();
+                    return;
+                }
                 match response.result {
                     Ok(ServerResponse::Collaboration(CollaborationResponse::RunRevision {
-                        run_id,
+                        run_id: response_run_id,
                         revision,
                     })) => {
-                        view.collaboration.observe_revision(run_id, revision);
+                        view.collaboration
+                            .observe_revision(response_run_id, revision);
                         let known = view
                             .active_run
                             .as_ref()
@@ -883,7 +977,7 @@ impl LoomView {
                         } else {
                             // The run moved to another attempt meanwhile; let
                             // the person decide again.
-                            view.clear_control_in_flight(&action);
+                            view.clear_control_in_flight_for_session(session_id, &action);
                         }
                     }
                     Err(error) if is_unsupported_error(&error) => {
@@ -891,11 +985,11 @@ impl LoomView {
                         view.control_run(action, cx);
                     }
                     Err(error) => {
-                        view.clear_control_in_flight(&action);
+                        view.clear_control_in_flight_for_session(session_id, &action);
                         view.record_backend_error("read run revision", error);
                     }
                     Ok(response) => {
-                        view.clear_control_in_flight(&action);
+                        view.clear_control_in_flight_for_session(session_id, &action);
                         view.record_backend_error(
                             "read run revision",
                             unexpected_response("read run revision", response),
@@ -910,6 +1004,7 @@ impl LoomView {
     /// Applies the outcome of an ordered run control. A conflict adopts the
     /// current revision and run and shows the notice; the action is not
     /// applied or retried.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn finish_ordered_control(
         &mut self,
         response: ResponseEnvelope,
@@ -917,9 +1012,27 @@ impl LoomView {
         action: RunControlAction,
         cx: &mut Context<Self>,
     ) {
+        let session_id = self.active_session.id;
+        self.finish_ordered_control_for_session(session_id, response, run, action, cx);
+    }
+
+    pub(crate) fn finish_ordered_control_for_session(
+        &mut self,
+        session_id: AgentSessionId,
+        response: ResponseEnvelope,
+        run: &AgentRunSnapshot,
+        action: RunControlAction,
+        cx: &mut Context<Self>,
+    ) {
+        let same_session = self.active_session.id == session_id;
         let operation = crate::collaboration::control_label(&action);
         match response.result {
             Ok(ServerResponse::Collaboration(CollaborationResponse::RunAction(outcome))) => {
+                if !same_session {
+                    self.clear_control_in_flight_for_session(session_id, &action);
+                    cx.notify();
+                    return;
+                }
                 match *outcome {
                     RunActionOutcome::Accepted {
                         entry,
@@ -930,7 +1043,12 @@ impl LoomView {
                         self.consume_collaboration_entry(&entry);
                         self.adopt_run(run);
                         self.start_run_polling(cx);
-                        if self.forced_directions.is_some() && !self.run_can_interrupt() {
+                        if self
+                            .forced_directions
+                            .as_ref()
+                            .is_some_and(|(sid, _)| *sid == session_id)
+                            && !self.run_can_interrupt()
+                        {
                             self.send_forced_directions(cx);
                         }
                     }
@@ -939,40 +1057,65 @@ impl LoomView {
                         current,
                         run,
                     } => {
-                        self.clear_control_in_flight(&action);
+                        self.clear_control_in_flight_for_session(session_id, &action);
                         self.collaboration
                             .record_control_conflict(run.id, expected, current, action);
                         self.adopt_run(run);
                     }
                 }
             }
-            Err(error) if is_unsupported_error(&error) => {
+            Err(error) if is_unsupported_error(&error) && same_session => {
                 // The worker does not know the ordered request after all.
                 self.collaboration.support = CollaborationSupport::Legacy;
                 let request = crate::collaboration::legacy_control_request(run, action.clone());
                 self.send_legacy_control(request, action, cx);
             }
             Err(error) => {
-                self.clear_control_in_flight(&action);
-                self.record_backend_error(operation, error);
+                self.clear_control_in_flight_for_session(session_id, &action);
+                if same_session {
+                    self.record_backend_error(operation, error);
+                } else if let Some(failure) = classify_connectivity_failure(&error) {
+                    self.record_connectivity_failure(operation, failure, &error);
+                }
             }
             Ok(response) => {
-                self.clear_control_in_flight(&action);
-                self.record_backend_error(operation, unexpected_response(operation, response));
+                self.clear_control_in_flight_for_session(session_id, &action);
+                if same_session {
+                    self.record_backend_error(operation, unexpected_response(operation, response));
+                }
             }
         }
         cx.notify();
     }
 
     fn clear_control_in_flight(&mut self, action: &RunControlAction) {
+        let session_id = self.active_session.id;
+        self.clear_control_in_flight_for_session(session_id, action);
+    }
+
+    fn clear_control_in_flight_for_session(
+        &mut self,
+        session_id: AgentSessionId,
+        action: &RunControlAction,
+    ) {
         // The interrupt a forced send waited on failed, so the directions go
         // back to the person instead of being lost.
         if matches!(action, RunControlAction::Interrupt)
-            && let Some(text) = self.forced_directions.take()
+            && self
+                .forced_directions
+                .as_ref()
+                .is_some_and(|(sid, _)| *sid == session_id)
+            && let Some((forced_session, text)) = self.forced_directions.take()
         {
-            self.collaboration.restore_draft = Some(text);
+            if self.active_session.id == forced_session {
+                self.collaboration.restore_draft = Some(text);
+            } else {
+                self.session_composer_drafts
+                    .entry(forced_session)
+                    .or_insert(text);
+            }
         }
-        if is_approval(action) {
+        if is_approval(action) && self.active_session.id == session_id {
             self.approval_request_in_flight = false;
         }
     }

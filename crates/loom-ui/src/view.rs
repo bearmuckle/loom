@@ -708,8 +708,14 @@ pub(crate) struct LoomView {
     /// move into it when the agent receives them.
     pub(crate) queued_directions: Vec<crate::view::collaboration::QueuedDirection>,
     /// The queued directions an interrupt was sent for: they go out as one
-    /// message once the run has stopped, so the agent reads them now.
-    pub(crate) forced_directions: Option<String>,
+    /// message once the run has stopped, scoped to the session they came from.
+    pub(crate) forced_directions: Option<(AgentSessionId, String)>,
+    /// Unsent composer drafts preserved per session so switching sessions
+    /// never carries one session's typed direction into another.
+    pub(crate) session_composer_drafts: BTreeMap<AgentSessionId, String>,
+    /// Pending composer text to synchronize on the next render after switching
+    /// sessions.
+    pub(crate) sync_composer_draft_on_render: Option<String>,
     pub(crate) sending_message: bool,
     /// The latest operational status or backend error, shown as a dismissible
     /// banner above the composer rather than inside the conversation.
@@ -1004,6 +1010,11 @@ pub(crate) struct LoomView {
     /// stale close notification from a replaced socket is ignored.
     #[cfg(target_family = "wasm")]
     browser_close_watcher_generation: u64,
+    /// Monotonic generation for in-flight browser reconnect attempts so an
+    /// explicit retry or `window.online` event can supersede a hung socket
+    /// handshake immediately.
+    #[cfg(target_family = "wasm")]
+    browser_reconnect_generation: u64,
     /// True while a first quick in-place reconnect attempt is running before
     /// surfacing a visible outage banner.
     silent_reconnect_in_flight: bool,
@@ -2325,6 +2336,8 @@ impl LoomView {
             optimistic_messages: Vec::new(),
             queued_directions: Vec::new(),
             forced_directions: None,
+            session_composer_drafts: BTreeMap::new(),
+            sync_composer_draft_on_render: None,
             sending_message: false,
             status_banner: None,
             reconnecting: None,
@@ -2483,6 +2496,8 @@ impl LoomView {
             browser_online_guard: None,
             #[cfg(target_family = "wasm")]
             browser_close_watcher_generation: 0,
+            #[cfg(target_family = "wasm")]
+            browser_reconnect_generation: 0,
             silent_reconnect_in_flight: false,
             node_input_initial: String::new(),
             node_token_initial: String::new(),

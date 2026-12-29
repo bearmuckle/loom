@@ -948,3 +948,233 @@ fn the_active_sessions_worker_answers_who_the_client_is(cx: &mut TestAppContext)
         assert!(view.collaboration.identity_loaded);
     });
 }
+
+#[gpui_kit::test]
+fn stale_ordered_send_after_session_switch_does_not_leak_into_new_session(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let _handle = cx.open_window(size(px(1280.), px(800.)), |_window, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        let session_a = view.active_session.clone();
+        let mut session_b = session_a.clone();
+        session_b.id = AgentSessionId::new();
+        session_b.name = "Session B".to_owned();
+        view.sessions = vec![session_a.clone(), session_b.clone()];
+
+        let run_a = run_snapshot(&view, AgentRunState::Executing);
+        // Switch to Session B with its own active run and pending question.
+        view.active_session = session_b.clone();
+        let run_b = run_snapshot(&view, AgentRunState::NeedsInput);
+        view.active_run_id = Some(run_b.id);
+        view.active_run = Some(run_b.clone());
+        view.pending_input = Some("Question for B".to_owned());
+
+        let expected = RunRevision {
+            attempt_id: run_a.attempt_id,
+            control_revision: 1,
+            action_sequence: 1,
+        };
+        let current = RunRevision {
+            action_sequence: 2,
+            ..expected
+        };
+        // A Conflict response for Session A lands while Session B is active.
+        view.finish_ordered_send_for_session(
+            session_a.id,
+            ResponseEnvelope::success(
+                loom_core::RequestId::new(),
+                ServerResponse::Collaboration(CollaborationResponse::RunAction(Box::new(
+                    RunActionOutcome::Conflict {
+                        expected,
+                        current,
+                        run: run_a.clone(),
+                    },
+                ))),
+            ),
+            "direction for A".to_owned(),
+            cx,
+        );
+
+        assert!(
+            view.collaboration.conflict.is_none(),
+            "Session A's conflict must not show on Session B"
+        );
+        assert!(
+            view.collaboration.restore_draft.is_none(),
+            "Session A's draft must not restore into Session B's composer"
+        );
+        assert_eq!(view.active_run.as_ref(), Some(&run_b));
+        assert_eq!(view.pending_input.as_deref(), Some("Question for B"));
+        assert_eq!(
+            view.session_composer_drafts
+                .get(&session_a.id)
+                .map(String::as_str),
+            Some("direction for A")
+        );
+
+        // An Accepted response for Session A must also leave Session B untouched.
+        let entry_a = CollaborationEntry {
+            session_id: session_a.id,
+            run_id: Some(run_a.id),
+            author: Author::Operator,
+            recipient: Recipient::Agent,
+            kind: CollaborationEntryKind::AgentDirection {
+                text: "accepted for A".to_owned(),
+            },
+            revision: Some(current),
+            created_at: Timestamp::now(),
+        };
+        view.finish_ordered_send_for_session(
+            session_a.id,
+            ResponseEnvelope::success(
+                loom_core::RequestId::new(),
+                ServerResponse::Collaboration(CollaborationResponse::RunAction(Box::new(
+                    RunActionOutcome::Accepted {
+                        entry: entry_a,
+                        revision: current,
+                        run: run_a,
+                    },
+                ))),
+            ),
+            "accepted for A".to_owned(),
+            cx,
+        );
+        assert_eq!(view.active_run.as_ref(), Some(&run_b));
+        assert_eq!(view.pending_input.as_deref(), Some("Question for B"));
+        view
+    });
+}
+
+#[gpui_kit::test]
+fn stale_send_and_forced_directions_do_not_cross_sessions(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let _handle = cx.open_window(size(px(1280.), px(800.)), |_window, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        let session_a = view.active_session.clone();
+        let mut session_b = session_a.clone();
+        session_b.id = AgentSessionId::new();
+        session_b.name = "Session B".to_owned();
+        view.sessions = vec![session_a.clone(), session_b.clone()];
+
+        let run_a = run_snapshot(&view, AgentRunState::Executing);
+        view.forced_directions = Some((session_a.id, "forced for A".to_owned()));
+
+        // Switch to Session B before Session A's interrupt settles.
+        view.active_session = session_b.clone();
+        let run_b = run_snapshot(&view, AgentRunState::Completed);
+        view.active_run_id = Some(run_b.id);
+        view.active_run = Some(run_b.clone());
+
+        view.send_forced_directions(cx);
+        assert!(
+            view.timeline.is_empty(),
+            "Session A's forced directions must not be sent into Session B"
+        );
+        assert_eq!(
+            view.session_composer_drafts
+                .get(&session_a.id)
+                .map(String::as_str),
+            Some("forced for A")
+        );
+
+        // A late StartSessionAgentRun / SendAgentMessage response for Session A
+        // must not adopt run_a into Session B.
+        view.finish_send_response_for_session(
+            session_a.id,
+            ResponseEnvelope::success(
+                loom_core::RequestId::new(),
+                ServerResponse::Run(loom_protocol::RunResponse::AgentRunStarted(run_a)),
+            ),
+            cx,
+        );
+        assert_eq!(view.active_run_id, Some(run_b.id));
+        assert!(view.timeline.is_empty());
+        view
+    });
+}
+
+#[gpui_kit::test]
+fn composer_drafts_and_restore_draft_stay_isolated_per_session(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        let session_a = view.active_session.clone();
+        let mut session_b = session_a.clone();
+        session_b.id = AgentSessionId::new();
+        session_b.name = "Session B".to_owned();
+        let node_id = view.default_backend_node_id.clone();
+        view.session_node_ids.insert(session_a.id, node_id.clone());
+        view.session_node_ids.insert(session_b.id, node_id);
+        view.sessions = vec![session_a, session_b];
+
+        let input = cx.new(|cx| TextareaState::new(window, cx));
+        input.update(cx, |state, cx| state.set_value("draft for A", window, cx));
+        view.composer_input = Some(input);
+        view.collaboration.restore_draft = Some("stale restore".to_owned());
+        view
+    });
+
+    let (session_a, session_b) = handle
+        .update(cx, |view, _window, cx| {
+            let session_a = view.sessions[0].clone();
+            let session_b = view.sessions[1].clone();
+            view.select_session(session_b.clone(), cx);
+            assert!(
+                view.collaboration.restore_draft.is_none(),
+                "switching sessions must clear any pending restore_draft"
+            );
+            assert_eq!(
+                view.session_composer_drafts
+                    .get(&session_a.id)
+                    .map(String::as_str),
+                Some("draft for A")
+            );
+            (session_a, session_b)
+        })
+        .unwrap();
+
+    cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+        .unwrap();
+
+    handle
+        .update(cx, |view, window, cx| {
+            let value = view
+                .composer_input
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .value()
+                .to_string();
+            assert_eq!(
+                value, "",
+                "Session B starts with an empty composer instead of Session A's draft"
+            );
+            view.composer_input
+                .as_ref()
+                .unwrap()
+                .update(cx, |state, cx| state.set_value("draft for B", window, cx));
+            view.select_session(session_a.clone(), cx);
+        })
+        .unwrap();
+
+    cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
+        .unwrap();
+
+    handle
+        .update(cx, |view, _window, cx| {
+            let value = view
+                .composer_input
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .value()
+                .to_string();
+            assert_eq!(value, "draft for A");
+            assert_eq!(
+                view.session_composer_drafts
+                    .get(&session_b.id)
+                    .map(String::as_str),
+                Some("draft for B")
+            );
+        })
+        .unwrap();
+}

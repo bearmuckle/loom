@@ -231,6 +231,8 @@ impl LoomView {
             log::info!("[loom-ui] browser is back online; retrying worker connection now");
             self.retry_status_action(cx);
         } else if !self.connected || self.browser_connection_lost.is_some() {
+            self.browser_resume_in_flight = false;
+            self.silent_reconnect_in_flight = false;
             self.resume_browser_connection(cx);
         } else {
             self.verify_browser_connection(cx);
@@ -291,6 +293,9 @@ impl LoomView {
                     }
                     Err(error) => {
                         log::warn!("[loom-ui] the worker did not answer the resume probe: {error}");
+                        // Close the zombie socket so pending requests do not
+                        // keep sitting on a half-open connection.
+                        let _ = connection.close();
                         if view.can_reconnect_in_place() {
                             view.begin_seamless_browser_reconnect(error.to_string(), cx);
                         } else {
@@ -370,56 +375,60 @@ impl LoomView {
         };
         let focus_handle = self.composer_focus_handle.clone();
         self.browser_resume_in_flight = true;
+        self.connectivity_attempt_in_flight = true;
+        self.browser_reconnect_generation = self.browser_reconnect_generation.wrapping_add(1);
+        let generation = self.browser_reconnect_generation;
         let view = cx.entity();
         cx.spawn(async move |_, cx| {
             let result = LoomView::try_new_browser(&options, focus_handle).await;
-            view.update(cx, |view, cx| match result {
-                Ok(mut initialized) => {
-                    // A reconnect returns to the session that was open, when
-                    // the worker still has it, rather than the landing one.
-                    let active_session = initialized
-                        .sessions
-                        .iter()
-                        .find(|session| session.id == view.active_session.id)
-                        .cloned()
-                        .unwrap_or_else(|| initialized.active_session.clone());
-                    initialized.covering_surface = None;
-                    initialized.browser_window_initialized = false;
-                    // A workspace that stayed on screen through the outage is
-                    // reloaded in place; only a client with nothing on screen
-                    // holds the startup screen, like the first connect.
-                    let had_workspace = !view.sessions.is_empty();
-                    initialized.browser_starting =
-                        !had_workspace && !initialized.sessions.is_empty();
-                    // Prompts queued while offline survive the rebuild and go
-                    // out once the reloaded session can take them.
-                    initialized.offline_queue = std::mem::take(&mut view.offline_queue);
-                    *view = initialized;
-                    view.watch_browser_connection_close(cx);
-                    view.refresh_fleet_state(cx);
-                    if !view.sessions.is_empty() {
-                        view.open_browser_landing_session(active_session, cx);
+            view.update(cx, |view, cx| {
+                if view.browser_reconnect_generation != generation {
+                    if let Ok(initialized) = result {
+                        let _ = initialized.connection.close();
                     }
+                    return;
                 }
-                Err(error) => {
-                    view.browser_resume_in_flight = false;
-                    view.connected = false;
-                    view.browser_starting = false;
-                    // The raw reason stays as the reconnect screen's details;
-                    // the notice itself is plain language and keeps the
-                    // automatic attempts running.
-                    view.browser_connection_lost = Some(error.to_string());
-                    if let Some(failure) = classify_connectivity_failure(&error) {
-                        view.record_connectivity_failure(
-                            "reconnect to the worker",
-                            failure,
-                            &error,
-                        );
-                    } else {
-                        view.record_backend_error("reconnect to the worker", error);
+                view.browser_resume_in_flight = false;
+                view.connectivity_attempt_in_flight = false;
+                match result {
+                    Ok(mut initialized) => {
+                        // A reconnect returns to the session that was open, when
+                        // the worker still has it, rather than the landing one.
+                        let active_session = initialized
+                            .sessions
+                            .iter()
+                            .find(|session| session.id == view.active_session.id)
+                            .cloned()
+                            .unwrap_or_else(|| initialized.active_session.clone());
+                        initialized.covering_surface = None;
+                        initialized.browser_window_initialized = false;
+                        // A workspace that stayed on screen through the outage is
+                        // reloaded in place; only a client with nothing on screen
+                        // holds the startup screen, like the first connect.
+                        let had_workspace = !view.sessions.is_empty();
+                        initialized.browser_starting =
+                            !had_workspace && !initialized.sessions.is_empty();
+                        // Prompts queued while offline survive the rebuild and go
+                        // out once the reloaded session can take them.
+                        initialized.offline_queue = std::mem::take(&mut view.offline_queue);
+                        *view = initialized;
+                        view.watch_browser_connection_close(cx);
+                        view.refresh_fleet_state(cx);
+                        if !view.sessions.is_empty() {
+                            view.open_browser_landing_session(active_session, cx);
+                        }
                     }
-                    view.schedule_connectivity_retry(cx);
-                    cx.notify();
+                    Err(error) => {
+                        view.connected = false;
+                        view.browser_starting = false;
+                        // The raw reason stays as the reconnect screen's details;
+                        // the notice itself is plain language and keeps the
+                        // automatic attempts running.
+                        view.browser_connection_lost = Some(error.to_string());
+                        view.record_reconnect_attempt_failure(error);
+                        view.schedule_connectivity_retry(cx);
+                        cx.notify();
+                    }
                 }
             });
         })
@@ -474,6 +483,9 @@ impl LoomView {
         let token = options.token().to_owned();
         let silent = silent_initial_reason.is_some();
         self.browser_resume_in_flight = true;
+        self.connectivity_attempt_in_flight = true;
+        self.browser_reconnect_generation = self.browser_reconnect_generation.wrapping_add(1);
+        let generation = self.browser_reconnect_generation;
         let focus_handle = self.composer_focus_handle.clone();
         let view = cx.entity();
         cx.spawn(async move |_, cx| {
@@ -545,8 +557,15 @@ impl LoomView {
             }
 
             view.update(cx, |view, cx| {
+                if view.browser_reconnect_generation != generation {
+                    if let Some((_, connection, ..)) = connected {
+                        let _ = connection.close();
+                    }
+                    return;
+                }
                 view.browser_resume_in_flight = false;
                 view.silent_reconnect_in_flight = false;
+                view.connectivity_attempt_in_flight = false;
                 match connected {
                     Some((
                         url,
@@ -610,15 +629,7 @@ impl LoomView {
                         let reason = silent_initial_reason
                             .unwrap_or_else(|| error.to_string());
                         view.on_browser_connection_lost(reason, cx);
-                        if let Some(failure) = classify_connectivity_failure(&error) {
-                            view.record_connectivity_failure(
-                                "reconnect to the worker",
-                                failure,
-                                &error,
-                            );
-                        } else {
-                            view.record_backend_error("reconnect to the worker", error);
-                        }
+                        view.record_reconnect_attempt_failure(error);
                         view.schedule_connectivity_retry(cx);
                         cx.notify();
                     }

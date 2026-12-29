@@ -211,6 +211,8 @@ impl LoomView {
             optimistic_messages: Vec::new(),
             queued_directions: Vec::new(),
             forced_directions: None,
+            session_composer_drafts: BTreeMap::new(),
+            sync_composer_draft_on_render: None,
             sending_message: false,
             status_banner: None,
             reconnecting: None,
@@ -360,6 +362,8 @@ impl LoomView {
             browser_online_guard: None,
             #[cfg(target_family = "wasm")]
             browser_close_watcher_generation: 0,
+            #[cfg(target_family = "wasm")]
+            browser_reconnect_generation: 0,
             silent_reconnect_in_flight: false,
             node_input_initial: String::new(),
             node_token_initial: String::new(),
@@ -511,6 +515,8 @@ impl LoomView {
             optimistic_messages: Vec::new(),
             queued_directions: Vec::new(),
             forced_directions: None,
+            session_composer_drafts: BTreeMap::new(),
+            sync_composer_draft_on_render: None,
             sending_message: false,
             status_banner: None,
             reconnecting: None,
@@ -664,6 +670,8 @@ impl LoomView {
             browser_online_guard: None,
             #[cfg(target_family = "wasm")]
             browser_close_watcher_generation: 0,
+            #[cfg(target_family = "wasm")]
+            browser_reconnect_generation: 0,
             silent_reconnect_in_flight: false,
             node_input_initial: String::new(),
             node_token_initial: String::new(),

@@ -40,6 +40,8 @@ impl LoomView {
             .copied()
             .unwrap_or(false);
         self.approval_settings_request_in_flight = false;
+        self.sending_message = false;
+        self.composer_completion = None;
         self.model = self
             .session_models
             .get(&self.active_session.id)
@@ -305,7 +307,9 @@ impl LoomView {
             }),
             move |view, response, cx| match response.result {
                 Ok(ServerResponse::Session(SessionResponse::AgentSessionRenamed(snapshot))) => {
-                    view.active_session = snapshot;
+                    if view.active_session.id == snapshot.id {
+                        view.active_session = snapshot;
+                    }
                     view.reload_sessions(cx);
                 }
                 Err(error) => {
@@ -610,7 +614,9 @@ impl LoomView {
             return;
         }
         self.dismiss_surfaces();
-        self.status_banner = None;
+        if self.reconnecting.is_none() {
+            self.status_banner = None;
+        }
         self.review.open = false;
         self.project_child_review = None;
         let project_context = self.project_snapshot.clone().filter(|snapshot| {
@@ -620,6 +626,27 @@ impl LoomView {
                 .any(|agent| agent.session_id == session.id)
         });
         if session.id != self.active_session.id {
+            let previous_session_id = self.active_session.id;
+            if let Some(input) = self.composer_input.as_ref() {
+                let draft = if self.clear_composer_on_render {
+                    String::new()
+                } else {
+                    input.read(cx).value().to_string()
+                };
+                if draft.trim().is_empty() {
+                    self.session_composer_drafts.remove(&previous_session_id);
+                } else {
+                    self.session_composer_drafts
+                        .insert(previous_session_id, draft);
+                }
+            }
+            self.clear_composer_on_render = false;
+            self.sync_composer_draft_on_render = Some(
+                self.session_composer_drafts
+                    .get(&session.id)
+                    .cloned()
+                    .unwrap_or_default(),
+            );
             self.stash_active_session();
         }
         self.activate_session(session.clone());

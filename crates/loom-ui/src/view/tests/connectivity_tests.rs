@@ -705,3 +705,81 @@ fn in_place_reconnect_preserves_state_remaps_restarted_node_and_respects_silent_
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn reconnect_attempt_timeout_keeps_automatic_retries_running(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let _handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        // A connect/negotiate timeout during reconnect must stay in the
+        // reconnecting state instead of dropping into a non-retryable banner.
+        view.record_reconnect_attempt_failure(LoomError::new(
+            ErrorCode::DeadlineExceeded,
+            "worker did not answer handshake within 15s",
+            true,
+        ));
+        let reconnecting = view
+            .reconnecting
+            .as_ref()
+            .expect("a reconnect timeout keeps reconnecting active");
+        assert_eq!(reconnecting.failure(), ConnectivityFailure::Unreachable);
+        let banner = view
+            .status_banner
+            .as_ref()
+            .expect("reconnecting banner is shown");
+        assert!(banner.retryable);
+        assert_eq!(banner.heading.as_deref(), Some("Worker is unreachable"));
+        view
+    });
+}
+
+#[gpui_kit::test]
+fn status_messages_and_session_switches_do_not_cancel_reconnecting(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let _handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        let first = view.active_session.clone();
+        let mut second = first.clone();
+        second.id = AgentSessionId::new();
+        second.name = "Second session".to_owned();
+        let node_id = view.default_backend_node_id.clone();
+        view.session_node_ids.insert(second.id, node_id);
+        view.sessions = vec![first, second.clone()];
+
+        view.record_backend_error("session poll", closed_connection());
+        assert!(view.reconnecting.is_some());
+
+        // Incidental status updates while offline must not clear `reconnecting`
+        // or replace the reconnecting banner.
+        view.record_status("Worker node primary is unavailable");
+        assert!(view.reconnecting.is_some());
+        assert_eq!(
+            view.status_banner
+                .as_ref()
+                .and_then(|banner| banner.heading.as_deref()),
+            Some("Worker connection lost")
+        );
+
+        // Switching sessions while offline keeps the reconnecting state and banner.
+        view.select_session(second, cx);
+        assert!(view.reconnecting.is_some());
+        assert_eq!(
+            view.status_banner
+                .as_ref()
+                .and_then(|banner| banner.heading.as_deref()),
+            Some("Worker connection lost")
+        );
+
+        // Once the worker actually answers, reconnecting clears and the
+        // restored banner is displayed.
+        view.note_worker_answered(cx);
+        assert!(view.reconnecting.is_none());
+        assert_eq!(
+            view.status_banner
+                .as_ref()
+                .map(|banner| banner.text.as_str()),
+            Some("Worker connection restored")
+        );
+        view
+    });
+}

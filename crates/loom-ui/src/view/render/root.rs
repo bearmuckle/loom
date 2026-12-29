@@ -106,6 +106,11 @@ impl Render for LoomView {
             }
             self.clear_composer_on_render = false;
         }
+        if let Some(draft) = self.sync_composer_draft_on_render.take()
+            && let Some(input) = self.composer_input.as_ref()
+        {
+            input.update(cx, |state, cx| state.set_value(draft, window, cx));
+        }
         // A refused send hands the text back so the person can review the run
         // and send again without retyping it. Only an empty composer is
         // refilled, so newer typing is never overwritten.
