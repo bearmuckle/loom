@@ -36,7 +36,16 @@ fn a_unit_is_pointed_at_the_new_tag() {
                     ExecStart=\"/state/loom/server/v1.0.0/loom-server\" --bind 127.0.0.1:8765\n";
     let updated = rewritten_unit_text(absolute, "v1.0.0", "v1.1.0").expect("the unit matches");
     assert!(updated.contains("/server/v1.1.0/loom-server"), "{updated}");
+    assert!(updated.contains("OOMPolicy=continue\n"), "{updated}");
     assert!(!updated.contains("v1.0.0"), "{updated}");
+
+    // An operator's explicit OOMPolicy is preserved verbatim.
+    let custom_policy = "[Service]\n\
+                         OOMPolicy=kill\n\
+                         ExecStart=\"/state/loom/server/v1.0.0/loom-server\" --bind 127.0.0.1:8765\n";
+    let updated = rewritten_unit_text(custom_policy, "v1.0.0", "v1.1.0").expect("the unit matches");
+    assert!(updated.contains("OOMPolicy=kill\n"), "{updated}");
+    assert!(!updated.contains("OOMPolicy=continue"), "{updated}");
 
     // The SSH provisioner uses the `%h` specifier rather than an absolute path.
     let ssh = "ExecStart=%h/.loom/server/v1.0.0/loom-server --bind 127.0.0.1:8765\n";

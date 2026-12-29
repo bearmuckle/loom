@@ -83,6 +83,89 @@ pub fn baseline_path(_inherited: Option<&OsStr>) -> Option<OsString> {
     None
 }
 
+/// Linux `oom_score_adj` applied to spawned agent harnesses (`agy`, `claude`) so
+/// the kernel OOM killer targets runaway harness or tool subtrees before
+/// terminating `loom-server`.
+#[cfg(not(target_family = "wasm"))]
+pub const HARNESS_OOM_SCORE_ADJ: i16 = 500;
+
+/// Linux `oom_score_adj` applied to spawned shell commands, background tasks,
+/// and rebase checks so memory spikes in builds or tests are reaped before
+/// both `loom-server` and agent harnesses.
+#[cfg(not(target_family = "wasm"))]
+pub const CHILD_TOOL_OOM_SCORE_ADJ: i16 = 700;
+
+/// Formats a clamped non-negative Linux `oom_score_adj` (`0..=1000`) into a
+/// stack buffer with no heap allocation so it is safe to call inside `pre_exec`.
+#[cfg(any(target_os = "linux", test))]
+#[cfg(not(target_family = "wasm"))]
+fn format_oom_score_adj(score_adj: i16, buf: &mut [u8; 8]) -> usize {
+    let mut value = score_adj.clamp(0, 1000) as u16;
+    if value == 0 {
+        buf[0] = b'0';
+        return 1;
+    }
+    let mut digits = [0u8; 4];
+    let mut len = 0;
+    while value > 0 {
+        digits[len] = b'0' + (value % 10) as u8;
+        value /= 10;
+        len += 1;
+    }
+    for i in 0..len {
+        buf[i] = digits[len - 1 - i];
+    }
+    len
+}
+
+/// Raises the current process's Linux `oom_score_adj` to `score_adj`
+/// (`0..=1000`) using only async-signal-safe syscalls.
+///
+/// Raising `oom_score_adj` requires no elevated privileges on Linux; failures
+/// (for example if the inherited score is already higher for an unprivileged
+/// user, or `/proc` is unavailable) are ignored so spawning never fails.
+#[cfg(target_os = "linux")]
+pub fn apply_current_oom_score_adj(score_adj: i16) {
+    let mut buf = [0u8; 8];
+    let len = format_oom_score_adj(score_adj, &mut buf);
+    // SAFETY: `open`, `write`, and `close` are async-signal-safe and operate
+    // only on static / stack buffers.
+    unsafe {
+        let fd = libc::open(
+            c"/proc/self/oom_score_adj".as_ptr(),
+            libc::O_WRONLY | libc::O_CLOEXEC,
+        );
+        if fd >= 0 {
+            let _ = libc::write(fd, buf.as_ptr().cast(), len);
+            let _ = libc::close(fd);
+        }
+    }
+}
+
+/// No-op on non-Linux platforms.
+#[cfg(all(not(target_os = "linux"), not(target_family = "wasm")))]
+pub fn apply_current_oom_score_adj(_score_adj: i16) {}
+
+/// Configures `command` so the spawned child tree is preferred over
+/// `loom-server` by the Linux OOM killer.
+#[cfg(target_os = "linux")]
+pub fn prefer_child_oom_kill(command: &mut std::process::Command, score_adj: i16) {
+    use std::os::unix::process::CommandExt;
+
+    // SAFETY: `apply_current_oom_score_adj` uses only async-signal-safe
+    // syscalls (`open`, `write`, `close`) with no heap allocation.
+    unsafe {
+        command.pre_exec(move || {
+            apply_current_oom_score_adj(score_adj);
+            Ok(())
+        });
+    }
+}
+
+/// No-op on non-Linux platforms.
+#[cfg(all(not(target_os = "linux"), not(target_family = "wasm")))]
+pub fn prefer_child_oom_kill(_command: &mut std::process::Command, _score_adj: i16) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,5 +225,51 @@ mod tests {
     fn child_path_matches_the_environment_it_reads() {
         let expected = baseline_path(std::env::var_os("PATH").as_deref());
         assert_eq!(child_path(), expected);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn oom_score_adj_formatting_clamps_to_valid_positive_range() {
+        let fmt = |score: i16| {
+            let mut buf = [0u8; 8];
+            let len = format_oom_score_adj(score, &mut buf);
+            std::str::from_utf8(&buf[..len]).unwrap().to_owned()
+        };
+        assert_eq!(fmt(-500), "0");
+        assert_eq!(fmt(0), "0");
+        assert_eq!(fmt(500), "500");
+        assert_eq!(fmt(700), "700");
+        assert_eq!(fmt(1000), "1000");
+        assert_eq!(fmt(2500), "1000");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn prefer_child_oom_kill_raises_child_score_without_changing_parent() {
+        let parent_before = std::fs::read_to_string("/proc/self/oom_score_adj")
+            .unwrap()
+            .trim()
+            .parse::<i16>()
+            .unwrap();
+        let mut command = std::process::Command::new("/bin/cat");
+        command.arg("/proc/self/oom_score_adj");
+        prefer_child_oom_kill(&mut command, CHILD_TOOL_OOM_SCORE_ADJ);
+        let output = command.output().expect("child command runs");
+        assert!(output.status.success());
+        let child_score = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse::<i16>()
+            .unwrap();
+        assert!(
+            child_score >= CHILD_TOOL_OOM_SCORE_ADJ.max(parent_before),
+            "expected child oom_score_adj >= {}, got {child_score}",
+            CHILD_TOOL_OOM_SCORE_ADJ.max(parent_before)
+        );
+        let parent_after = std::fs::read_to_string("/proc/self/oom_score_adj")
+            .unwrap()
+            .trim()
+            .parse::<i16>()
+            .unwrap();
+        assert_eq!(parent_before, parent_after);
     }
 }

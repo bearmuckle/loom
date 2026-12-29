@@ -655,6 +655,7 @@ fn run_project_child_check(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+    loom_core::prefer_child_oom_kill(&mut command, loom_core::CHILD_TOOL_OOM_SCORE_ADJ);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {

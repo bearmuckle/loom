@@ -396,6 +396,7 @@ After=network-online.target\n\
 [Service]\n\
 ExecStart=%h/.loom/server/{tag}/loom-server --bind 127.0.0.1:{port} --token-file %h/.loom/token --persistence %h/.loom/state.db --advertise {advertise_url}\n\
 Restart=on-failure\n\
+OOMPolicy=continue\n\
 \n\
 [Install]\n\
 WantedBy=default.target\n\

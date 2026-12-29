@@ -151,6 +151,7 @@ fn the_systemd_unit_names_the_installed_binary_and_port() {
     assert!(script.contains("ExecStart=%h/.loom/server/v1.2.3/loom-server --bind 127.0.0.1:9100"));
     assert!(script.contains("--token-file %h/.loom/token"));
     assert!(script.contains("--advertise wss://box.tail1234.ts.net/ws"));
+    assert!(script.contains("OOMPolicy=continue"));
 }
 
 #[test]

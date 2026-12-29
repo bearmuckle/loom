@@ -669,6 +669,7 @@ impl TaskSupervisor {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
+        loom_core::prefer_child_oom_kill(&mut command, loom_core::CHILD_TOOL_OOM_SCORE_ADJ);
         let mut child = command.spawn().map_err(|error| {
             LoomError::new(
                 ErrorCode::ToolExecution,

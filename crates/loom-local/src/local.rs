@@ -531,6 +531,7 @@ fn unit_contents(binary: &Path, token: &Path, persistence: &Path, port: u16) -> 
          [Service]\n\
          ExecStart={} --bind 127.0.0.1:{port} --token-file {} --persistence {}\n\
          Restart=on-failure\n\
+         OOMPolicy=continue\n\
          \n\
          [Install]\n\
          WantedBy=default.target\n",

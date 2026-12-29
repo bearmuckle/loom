@@ -144,6 +144,10 @@ impl AcpClient {
             command.env(key, value);
         }
 
+        // Prefer terminating the harness (and any tool commands it spawns)
+        // before `loom-server` under Linux memory pressure.
+        loom_core::prefer_child_oom_kill(&mut command, loom_core::HARNESS_OOM_SCORE_ADJ);
+
         let mut child = command.spawn().map_err(|error| {
             LoomError::new(
                 ErrorCode::ProviderUnavailable,

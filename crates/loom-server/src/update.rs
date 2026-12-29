@@ -361,9 +361,12 @@ fn apply_unit(old_tag: &str, new_tag: &str) -> Result<()> {
     run_systemctl(&["restart", "--no-block", SERVICE_NAME])
 }
 
-/// Replaces the `server/<old>/loom-server` suffix in a unit. Both the installer's
-/// absolute `ExecStart` and the SSH provisioner's `%h` form contain it, so one
-/// rule updates either.
+/// Replaces the `server/<old>/loom-server` suffix in a unit and ensures
+/// `[Service]` carries `OOMPolicy=continue` (unless the operator already
+/// configured an explicit `OOMPolicy=`) so an OOM kill in a single agent
+/// subprocess does not tear down the whole worker service. Both the
+/// installer's absolute `ExecStart` and the SSH provisioner's `%h` form contain
+/// the suffix, so one rule updates either.
 fn rewritten_unit_text(text: &str, old_tag: &str, new_tag: &str) -> Option<String> {
     let name = server_executable_name();
     let from = format!("/server/{old_tag}/{name}");
@@ -371,7 +374,25 @@ fn rewritten_unit_text(text: &str, old_tag: &str, new_tag: &str) -> Option<Strin
     if !text.contains(&from) {
         return None;
     }
-    Some(text.replace(&from, &to))
+    let replaced = text.replace(&from, &to);
+    let has_oom_policy = replaced
+        .lines()
+        .any(|line| line.trim_start().starts_with("OOMPolicy="));
+    if has_oom_policy {
+        return Some(replaced);
+    }
+    let mut lines = Vec::new();
+    for line in replaced.lines() {
+        lines.push(line);
+        if line.trim() == "[Service]" {
+            lines.push("OOMPolicy=continue");
+        }
+    }
+    let mut out = lines.join("\n");
+    if replaced.ends_with('\n') {
+        out.push('\n');
+    }
+    Some(out)
 }
 
 fn run_systemctl(arguments: &[&str]) -> Result<()> {

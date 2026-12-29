@@ -1513,11 +1513,12 @@ impl ToolExecutor {
             // clients on the same machine, or a slow response looks like a
             // lost connection. The whole process tree inherits the lower CPU
             // priority.
-            // SAFETY: the closure calls only the async-signal-safe
-            // `setpriority`.
+            // SAFETY: the closure calls only async-signal-safe syscalls
+            // (`setpriority` and `/proc/self/oom_score_adj` write).
             unsafe {
                 command.pre_exec(|| {
                     libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                    loom_core::apply_current_oom_score_adj(loom_core::CHILD_TOOL_OOM_SCORE_ADJ);
                     Ok(())
                 });
             }

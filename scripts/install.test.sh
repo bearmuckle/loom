@@ -162,6 +162,7 @@ FAKE
     unit="$h1/.config/systemd/user/loom-server.service"
     expect "--service installs into the self-updating layout" test -x "$h1/.loom/server/$tag/loom-server"
     expect "--service writes the unit" grep -q "ExecStart=%h/.loom/server/$tag/loom-server --bind 127.0.0.1:8765" "$unit"
+    expect "--service sets OOMPolicy=continue" grep -q "^OOMPolicy=continue$" "$unit"
     expect "--service starts at login-independent boot" grep -q "enable-linger" "$work/loginctl.log"
     expect "--service enables the unit" grep -q -- "--user enable loom-server.service" "$work/systemctl.log"
     expect "--service creates a private token" test "$(ls -l "$h1/.loom/token" | cut -c1-10)" = "-rw-------"
