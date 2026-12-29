@@ -33,8 +33,21 @@ use loom_tools::ToolExtension;
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 
-/// Logical MCP server name reported to ACP `session/new` (`mcpServers[].name`).
+/// Logical MCP server name prefix reported to ACP `session/new` and
+/// `session/load` (`mcpServers[].name`).
 pub(crate) const LOOM_PROJECT_MCP_NAME: &str = "loom-project";
+
+/// Per-session MCP server name (`loom-project-<8hex>`).
+///
+/// External ACP harnesses such as `agy acp` cache Lazy MCP tool schemas under
+/// `<appDataDir>/mcp/<serverName>/`. Scoping the server name per session
+/// prevents concurrent sessions — or a manager and its delegated children,
+/// which carry different tool sets — from clobbering each other's schema files.
+pub(crate) fn session_mcp_server_name(session_id: AgentSessionId) -> String {
+    let raw = session_id.to_string();
+    let short = raw.split('-').next().unwrap_or(&raw);
+    format!("{LOOM_PROJECT_MCP_NAME}-{short}")
+}
 
 /// Maximum accepted JSON-RPC request body size (256 KiB).
 const MAX_MCP_BODY_BYTES: usize = 256 * 1024;
@@ -126,15 +139,15 @@ impl AcpMcpBridge {
             }
         };
         Ok(McpHttpServerConfig {
-            name: LOOM_PROJECT_MCP_NAME.to_owned(),
+            name: session_mcp_server_name(session_id),
             url: format!("http://{addr}/mcp/{session_id}"),
             bearer_token,
         })
     }
 
     /// Returns the currently registered MCP server descriptor for `session_id`,
-    /// if any (used when switching models within a session that already has
-    /// project tools bound).
+    /// if any.
+    #[cfg(test)]
     pub(crate) fn server_config_for_session(
         &self,
         session_id: AgentSessionId,
@@ -143,7 +156,7 @@ impl AcpMcpBridge {
         let routes = self.routes.read().ok()?;
         let route = routes.get(&session_id)?;
         Some(McpHttpServerConfig {
-            name: LOOM_PROJECT_MCP_NAME.to_owned(),
+            name: session_mcp_server_name(session_id),
             url: format!("http://{addr}/mcp/{session_id}"),
             bearer_token: route.bearer_token.clone(),
         })
@@ -392,7 +405,7 @@ async fn handle_mcp_post(
                         "tools": {}
                     },
                     "serverInfo": {
-                        "name": LOOM_PROJECT_MCP_NAME,
+                        "name": session_mcp_server_name(session_id),
                         "version": env!("CARGO_PKG_VERSION")
                     }
                 }),
@@ -667,7 +680,10 @@ mod tests {
         let cfg_b = bridge
             .register_session(session_b, Arc::new(EchoExtension))
             .unwrap();
-        assert_eq!(cfg_a.name, LOOM_PROJECT_MCP_NAME);
+        assert_eq!(cfg_a.name, session_mcp_server_name(session_a));
+        assert_eq!(cfg_b.name, session_mcp_server_name(session_b));
+        assert_ne!(cfg_a.name, cfg_b.name);
+        assert!(cfg_a.name.starts_with(&format!("{LOOM_PROJECT_MCP_NAME}-")));
         assert_ne!(cfg_a.bearer_token, cfg_b.bearer_token);
         assert!(format!("{cfg_a:?}").contains("<redacted>"));
         assert!(!format!("{cfg_a:?}").contains(&cfg_a.bearer_token));
@@ -1502,6 +1518,141 @@ for line in sys.stdin:
                 .any(|task| task.child_name == "Switched Child"),
             "{snapshot:?}"
         );
+
+        drop(connection);
+        backend.shutdown().unwrap();
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn empty_grants_do_not_register_mcp_server_and_stale_false_grants_upgrade_for_acp() {
+        let temp = std::env::temp_dir().join(format!(
+            "loom-acp-mcp-grant-upgrade-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&temp).unwrap();
+        let path = temp.join("state.sqlite");
+        let registry = loom_providers::ProviderRegistry::demo();
+        registry
+            .register(loom_model::ProviderConfig::antigravity("agy"))
+            .unwrap();
+        let backend = InProcessBackend::with_provider_registry_persistent(registry, &path).unwrap();
+        let connection = backend.connect();
+        negotiate_all(&connection);
+
+        let workspace_id = match connection
+            .request(RequestEnvelope::new(ClientRequest::Workspace(
+                WorkspaceRequest::CreateWorkspace {
+                    name: "Grant Upgrade".to_owned(),
+                },
+            )))
+            .result
+            .unwrap()
+        {
+            ServerResponse::Workspace(WorkspaceResponse::WorkspaceCreated(ws)) => ws.id,
+            other => panic!("unexpected workspace response: {other:?}"),
+        };
+        let root = match connection
+            .request(RequestEnvelope::new(ClientRequest::Workspace(
+                WorkspaceRequest::CreateAgentSessionInWorkspace {
+                    workspace_id,
+                    name: "Legacy Agy Manager".to_owned(),
+                },
+            )))
+            .result
+            .unwrap()
+        {
+            ServerResponse::Session(SessionResponse::AgentSessionCreated(session)) => session.id,
+            other => panic!("unexpected session response: {other:?}"),
+        };
+        let model = ModelId::for_provider(
+            &loom_model::ProviderId::new(loom_model::ANTIGRAVITY_PROVIDER_ID),
+            &ModelId::new(loom_model::ANTIGRAVITY_DEFAULT_MODEL),
+        );
+        let mut provider = backend
+            .providers
+            .create_provider_for_session(root, &model, 0, None)
+            .unwrap();
+        assert!(provider.supports_mcp_project_tools());
+
+        // 1. All-false grants produce zero tool definitions and must NOT
+        // register an empty MCP server on the bridge.
+        let workspace = backend.restore_session_filesystem(root).unwrap();
+        let tools = loom_tools::ToolExecutor::new_with_workspace(workspace);
+        let _ = backend
+            .with_project_agent_tools_for_provider(
+                tools,
+                provider.as_mut(),
+                root,
+                model.clone(),
+                ProjectAgentToolGrants::default(),
+            )
+            .unwrap();
+        assert!(
+            backend.acp_mcp.server_config_for_session(root).is_none(),
+            "empty project grants must not register a zero-tool MCP route"
+        );
+
+        // 2. Re-deriving grants for a legacy all-false persisted run upgrades
+        // the root manager to its permitted capabilities while respecting
+        // narrower allowed_capabilities sets.
+        let upgraded = backend
+            .effective_project_agent_tool_grants(
+                root,
+                ProjectAgentToolGrants::default(),
+                &backend.supported_capabilities,
+                provider.as_ref(),
+            )
+            .unwrap();
+        assert!(upgraded.delegation);
+        assert!(upgraded.worktree);
+        assert!(upgraded.messaging);
+        assert!(upgraded.inspection);
+        assert!(upgraded.review);
+        assert!(upgraded.integration);
+
+        let read_only_caps =
+            loom_core::CapabilitySet::from_iter([loom_core::Capability::ReadProject]);
+        let restricted = backend
+            .effective_project_agent_tool_grants(
+                root,
+                ProjectAgentToolGrants::default(),
+                &read_only_caps,
+                provider.as_ref(),
+            )
+            .unwrap();
+        assert!(restricted.inspection);
+        assert!(!restricted.delegation);
+        assert!(!restricted.worktree);
+
+        // 3. Binding with upgraded grants registers a per-session MCP server
+        // with non-empty tools.
+        let workspace = backend.restore_session_filesystem(root).unwrap();
+        let tools = loom_tools::ToolExecutor::new_with_workspace(workspace);
+        let _ = backend
+            .with_project_agent_tools_for_provider(tools, provider.as_mut(), root, model, upgraded)
+            .unwrap();
+        let cfg = backend
+            .acp_mcp
+            .server_config_for_session(root)
+            .expect("upgraded grants should register an MCP route");
+        assert_eq!(cfg.name, session_mcp_server_name(root));
+        let (status, text) = http_post(
+            &cfg.url,
+            Some(&cfg.bearer_token),
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}),
+        );
+        assert_eq!(status, 200);
+        let list_resp: Value = serde_json::from_str(&text).unwrap();
+        let names: Vec<&str> = list_resp["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(names.contains(&"delegate_project_task"), "{names:?}");
+        assert!(names.contains(&"delegate_project_code_task"), "{names:?}");
 
         drop(connection);
         backend.shutdown().unwrap();

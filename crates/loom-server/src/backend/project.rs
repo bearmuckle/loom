@@ -505,6 +505,78 @@ impl InProcessBackend {
         })))
     }
 
+    /// Resolves effective project-agent tool grants when restoring a persisted
+    /// run or switching models.
+    ///
+    /// Runs created before ACP MCP project-tool support (or started on a model
+    /// without tool support) persisted all-false project grants. When the
+    /// current provider supports native or MCP project tools, this re-derives
+    /// the session's permitted grants from the durable project snapshot without
+    /// exceeding `allowed_capabilities` or a delegated child's permissions.
+    pub(crate) fn effective_project_agent_tool_grants(
+        &self,
+        session_id: AgentSessionId,
+        persisted: ProjectAgentToolGrants,
+        allowed_capabilities: &CapabilitySet,
+        provider: &dyn ModelProvider,
+    ) -> Result<ProjectAgentToolGrants> {
+        if persisted.any() {
+            return Ok(persisted);
+        }
+        let supports_tools = provider.descriptor().capabilities.tool_calling
+            || provider.supports_mcp_project_tools();
+        if !supports_tools {
+            return Ok(persisted);
+        }
+        let Some(persistence) = &self.persistence else {
+            return Ok(persisted);
+        };
+        let Some(project) = persistence.load_project_snapshot_for_session(session_id)? else {
+            return Ok(persisted);
+        };
+        let Some(agent) = project
+            .agents
+            .iter()
+            .find(|agent| agent.session_id == session_id)
+        else {
+            return Ok(persisted);
+        };
+        let permissions = if project.root_session_id == session_id {
+            loom_core::ProjectAgentPermissions {
+                delegation: true,
+                branch_messaging: true,
+                child_control: true,
+                inspection: true,
+                worktree_creation: true,
+                review: true,
+                integration: true,
+            }
+        } else {
+            persistence
+                .load_delegated_task_for_target(session_id)?
+                .map(|task| task.permissions)
+                .unwrap_or_default()
+        };
+        let has_cap = |cap: Capability| {
+            self.supported_capabilities.contains(cap) && allowed_capabilities.contains(cap)
+        };
+        let delegation_allowed = permissions.delegation
+            && has_cap(Capability::CreateProjectChild)
+            && agent.depth < MAX_PROJECT_AGENT_DEPTH
+            && (agent.depth <= 1 || has_cap(Capability::CreateNestedProjectChild));
+        Ok(ProjectAgentToolGrants {
+            delegation: delegation_allowed,
+            messaging: has_cap(Capability::SendProjectAgentMessage),
+            branch_messaging: permissions.branch_messaging
+                && has_cap(Capability::SendProjectBranchMessage),
+            inspection: permissions.inspection && has_cap(Capability::ReadProject),
+            child_control: permissions.child_control && has_cap(Capability::ControlProjectChild),
+            worktree: permissions.worktree_creation && has_cap(Capability::CreateProjectWorktree),
+            review: permissions.review && has_cap(Capability::ReadProjectChildReview),
+            integration: permissions.integration && has_cap(Capability::IntegrateProjectChild),
+        })
+    }
+
     /// Attaches Loom's session-scoped project tools to `tools`, and when
     /// `provider` drives an external ACP harness (`supports_mcp_project_tools`)
     /// also exposes the exact same `ToolExtension` over the worker's loopback
@@ -520,7 +592,7 @@ impl InProcessBackend {
     ) -> Result<ToolExecutor> {
         match self.project_agent_tools(session_id, model_id, grants)? {
             Some(extension) => {
-                if provider.supports_mcp_project_tools() {
+                if provider.supports_mcp_project_tools() && !extension.definitions().is_empty() {
                     let server = self
                         .acp_mcp
                         .register_session(session_id, Arc::clone(&extension))?;

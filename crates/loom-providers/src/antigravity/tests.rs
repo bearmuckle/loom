@@ -1368,4 +1368,18 @@ fn project_mcp_tools_classify_read_and_write_for_approval_policy() {
         ),
         PolicyDecision::RequireApproval
     );
+    assert_eq!(
+        evaluate_acp_permission(
+            &read_only_policy,
+            &ask("loom-project-0e7cb74b/list_project_children")
+        ),
+        PolicyDecision::Allow
+    );
+    assert_eq!(
+        evaluate_acp_permission(
+            &read_only_policy,
+            &ask("loom-project-0e7cb74b/delegate_project_task")
+        ),
+        PolicyDecision::RequireApproval
+    );
 }

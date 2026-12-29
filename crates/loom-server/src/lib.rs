@@ -757,6 +757,43 @@ struct ProjectAgentToolGrants {
     integration: bool,
 }
 
+impl ProjectAgentToolGrants {
+    fn any(self) -> bool {
+        self.delegation
+            || self.messaging
+            || self.branch_messaging
+            || self.inspection
+            || self.child_control
+            || self.worktree
+            || self.review
+            || self.integration
+    }
+
+    fn from_options(options: &loom_agent::AgentRuntimeOptions) -> Self {
+        Self {
+            delegation: options.project_delegation_enabled,
+            messaging: options.project_messaging_enabled,
+            branch_messaging: options.project_branch_messaging_enabled,
+            inspection: options.project_inspection_enabled,
+            child_control: options.project_child_control_enabled,
+            worktree: options.project_worktree_enabled,
+            review: options.project_review_enabled,
+            integration: options.project_integration_enabled,
+        }
+    }
+
+    fn apply_to_options(self, options: &mut loom_agent::AgentRuntimeOptions) {
+        options.project_delegation_enabled = self.delegation;
+        options.project_messaging_enabled = self.messaging;
+        options.project_branch_messaging_enabled = self.branch_messaging;
+        options.project_inspection_enabled = self.inspection;
+        options.project_child_control_enabled = self.child_control;
+        options.project_worktree_enabled = self.worktree;
+        options.project_review_enabled = self.review;
+        options.project_integration_enabled = self.integration;
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ProjectAgentPermission {
     Delegation,

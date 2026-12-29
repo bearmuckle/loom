@@ -693,21 +693,19 @@ impl InProcessBackend {
                 .with_github_repository_access(self.providers.github_repository_token().is_ok());
             let tools = self.with_read_only_command_policy(tools);
             let mut provider = provider;
+            let grants = self.effective_project_agent_tool_grants(
+                runtime_state.session_id,
+                ProjectAgentToolGrants::from_options(&runtime_state.options),
+                &self.supported_capabilities,
+                provider.as_ref(),
+            )?;
+            grants.apply_to_options(&mut runtime_state.options);
             let tools = self.with_project_agent_tools_for_provider(
                 tools,
                 provider.as_mut(),
                 runtime_state.session_id,
                 runtime_state.task.model.clone(),
-                ProjectAgentToolGrants {
-                    delegation: runtime_state.options.project_delegation_enabled,
-                    messaging: runtime_state.options.project_messaging_enabled,
-                    branch_messaging: runtime_state.options.project_branch_messaging_enabled,
-                    inspection: runtime_state.options.project_inspection_enabled,
-                    child_control: runtime_state.options.project_child_control_enabled,
-                    worktree: runtime_state.options.project_worktree_enabled,
-                    review: runtime_state.options.project_review_enabled,
-                    integration: runtime_state.options.project_integration_enabled,
-                },
+                grants,
             )?;
             // The pinned Jev switches are not durable yet, so a restored run
             // re-resolves them against the workspace and the credential that

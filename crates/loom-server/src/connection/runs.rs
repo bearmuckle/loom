@@ -83,21 +83,20 @@ impl InProcessConnection {
                 self.backend.providers.github_repository_token().is_ok(),
             );
         let tools = self.backend.with_read_only_command_policy(tools);
+        let mut state = state;
+        let grants = self.backend.effective_project_agent_tool_grants(
+            state.session_id,
+            ProjectAgentToolGrants::from_options(&state.options),
+            &self.authorized_capabilities(),
+            provider.as_ref(),
+        )?;
+        grants.apply_to_options(&mut state.options);
         let tools = self.backend.with_project_agent_tools_for_provider(
             tools,
             provider.as_mut(),
             state.session_id,
             state.task.model.clone(),
-            ProjectAgentToolGrants {
-                delegation: state.options.project_delegation_enabled,
-                messaging: state.options.project_messaging_enabled,
-                branch_messaging: state.options.project_branch_messaging_enabled,
-                inspection: state.options.project_inspection_enabled,
-                child_control: state.options.project_child_control_enabled,
-                worktree: state.options.project_worktree_enabled,
-                review: state.options.project_review_enabled,
-                integration: state.options.project_integration_enabled,
-            },
+            grants,
         )?;
         // A restored run resolves Jev again: the pinned switches are not durable
         // yet, so the tool is re-gated against the workspace and the credential
@@ -642,7 +641,19 @@ impl InProcessConnection {
                 if input.options.project_delegation_enabled {
                     instructions.push_str(" Delegate bounded non-code tasks when useful with `delegate_project_task`. Delegated children run in the background and report back with a durable message, so you do not have to wait for them: reply to the user and end your turn instead. Use `wait_for_project_children` only when you have nothing else to do and want to collect results now, and never call it when the user asks you to continue or gives a new direction. When the project has one clean Git repository, every child receives its own isolated checkout of your current revision, so delegate by objective and reference files by path; do not paste file contents into a task intent.");
                     if provider.supports_mcp_project_tools() {
-                        instructions.push_str(" Prefer Loom's `loom-project` MCP tools (`delegate_project_task`, `delegate_project_code_task`, `list_project_children`, `review_project_child`, `integrate_project_child`, `send_project_agent_message`, `control_project_child`) over any private harness sub-agent tool when delegating project work so sub-agents, worktrees, and reviews appear in Loom.");
+                        let mcp_server = crate::acp_mcp::session_mcp_server_name(session.id);
+                        instructions.push_str(&format!(
+                            " Loom's project sub-agent tools are exposed on the `{mcp_server}` \
+                             MCP server (`delegate_project_task`, `delegate_project_code_task`, \
+                             `list_project_children`, `wait_for_project_children`, \
+                             `review_project_child`, `integrate_project_child`, \
+                             `send_project_agent_message`, `control_project_child`). If your \
+                             harness lists them as Lazy MCP tools, read their schema in \
+                             `<appDataDir>/mcp/{mcp_server}/<tool>.json` and invoke them with \
+                             `call_mcp_tool` targeting server `{mcp_server}` rather than any \
+                             private harness sub-agent tool (`invoke_subagent`, `run_workflow`, \
+                             etc.) so sub-agents, worktrees, and reviews appear in Loom."
+                        ));
                     }
                 }
                 if input.options.project_worktree_enabled {
@@ -864,20 +875,16 @@ impl InProcessConnection {
                 handle.snapshot(),
             )));
         }
-        let grants = ProjectAgentToolGrants {
-            delegation: state.options.project_delegation_enabled,
-            messaging: state.options.project_messaging_enabled,
-            branch_messaging: state.options.project_branch_messaging_enabled,
-            inspection: state.options.project_inspection_enabled,
-            child_control: state.options.project_child_control_enabled,
-            worktree: state.options.project_worktree_enabled,
-            review: state.options.project_review_enabled,
-            integration: state.options.project_integration_enabled,
-        };
+        let grants = ProjectAgentToolGrants::from_options(&state.options);
         let switch = {
-            let (pin, provider, input_cost_micros_per_1k, output_cost_micros_per_1k) = self
-                .backend
-                .provider_for_model_switch(run_id, handle.session_id, &model, grants)?;
+            let (pin, provider, input_cost_micros_per_1k, output_cost_micros_per_1k) =
+                self.backend.provider_for_model_switch(
+                    run_id,
+                    handle.session_id,
+                    &model,
+                    grants,
+                    &self.authorized_capabilities(),
+                )?;
             PendingModelSwitch {
                 model: model.clone(),
                 provider,
