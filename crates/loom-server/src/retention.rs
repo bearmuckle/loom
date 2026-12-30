@@ -228,6 +228,24 @@ pub(crate) fn run_archive_maintenance(backend: &InProcessBackend) -> Result<Arch
             error.message
         );
     }
+    // Demote settled idle runs and clean idle session filesystems back to lazy
+    // persistence so long-running workers keep RSS bounded.
+    match backend.evict_idle_resources(ARCHIVE_RETENTION_SWEEP_INTERVAL) {
+        Ok((runs, filesystems)) if runs > 0 || filesystems > 0 => log::info!(
+            "[loom-server] idle resource sweep evicted {runs} run(s) and {filesystems} filesystem(s) back to lazy storage"
+        ),
+        Ok(_) => {}
+        Err(error) => log::warn!(
+            "[loom-server] idle resource sweep failed: {}",
+            error.message
+        ),
+    }
+    if let Err(error) = backend.run_persistence_maintenance() {
+        log::warn!(
+            "[loom-server] persistence maintenance failed: {}",
+            error.message
+        );
+    }
     backend.sweep_archive_retention()
 }
 

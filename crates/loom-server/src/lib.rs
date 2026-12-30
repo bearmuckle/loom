@@ -325,6 +325,9 @@ struct RunHandle {
     /// flight. The run worker drops everything up to it at its next boundary,
     /// before delivering, so a withdrawn direction never reaches the agent.
     discard_directions_through: AtomicU64,
+    /// Unix timestamp (ms) when this handle was last accessed or mutated, used
+    /// to evict settled idle runtimes back to lazy persistence.
+    last_touched_ms: AtomicU64,
 }
 
 /// A resolved model switch waiting for the run to reach its next turn.

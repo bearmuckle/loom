@@ -123,3 +123,37 @@ fn only_a_newer_stable_release_is_installed() {
 
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn prune_old_releases_keeps_newest_and_pinned_tags_and_ignores_non_release_dirs() {
+    let root = std::env::temp_dir().join(format!("loom-update-prune-{}", uuid::Uuid::new_v4()));
+    let server_dir = root.join("server");
+    for name in [
+        "v0.28.0",
+        "v0.29.0",
+        "v0.30.0",
+        "v0.31.0",
+        "v0.32.0",
+        "v0.33.0",
+        "custom-dir",
+    ] {
+        fs::create_dir_all(server_dir.join(name)).unwrap();
+    }
+    let layout = InstallLayout {
+        state: root.clone(),
+        tag: "v0.29.0".to_owned(),
+    };
+    let pruned = prune_old_releases(&layout, &["v0.29.0"]);
+    assert_eq!(pruned, 2);
+    // Newest 3 + pinned running tag + unrelated directory remain.
+    for kept in ["v0.33.0", "v0.32.0", "v0.31.0", "v0.29.0", "custom-dir"] {
+        assert!(server_dir.join(kept).is_dir(), "expected {kept} to stay");
+    }
+    for removed in ["v0.28.0", "v0.30.0"] {
+        assert!(
+            !server_dir.join(removed).exists(),
+            "expected {removed} to be pruned"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}

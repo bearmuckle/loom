@@ -187,6 +187,10 @@ impl InProcessBackend {
             format!("loom-run-{run_id}"),
             admission_timeout,
             move || {
+                if let Err(error) = backend.wait_for_run_memory_headroom(run_id, admission_timeout) {
+                    backend.settle_rejected_run(&task_handle, error);
+                    return;
+                }
                 let fragment_flusher = backend.persistence.clone().map(|persistence| {
                     let handle = Arc::downgrade(&task_handle);
                     backend.run_executor.spawn_blocking(
@@ -445,6 +449,85 @@ impl InProcessBackend {
         *handle.worker.lock().unwrap_or_else(PoisonError::into_inner) = Some(worker);
         Ok(())
     }
+
+    /// Waits for host available RAM to meet `LOOM_MIN_AVAILABLE_MEMORY_MB`
+    /// before starting a concurrent run. Reclaims idle Loom runtimes first so
+    /// cached state does not falsely trigger deferral.
+    pub(crate) fn wait_for_run_memory_headroom(
+        &self,
+        run_id: loom_core::RunId,
+        timeout: std::time::Duration,
+    ) -> Result<()> {
+        let Some(min_bytes) = configured_min_available_memory_bytes() else {
+            return Ok(());
+        };
+        let deadline = Instant::now() + timeout;
+        let mut evicted_once = false;
+        loop {
+            if self.shutting_down.load(Ordering::SeqCst) {
+                return Err(LoomError::conflict("backend is shutting down"));
+            }
+            // Only gate when at least one other run is already active so a lone
+            // run on a small host is never deadlocked waiting on itself.
+            if self.active_runs() <= 1 {
+                return Ok(());
+            }
+            let available = self
+                .resource_monitor
+                .lock()
+                .ok()
+                .and_then(|mut monitor| monitor.available_memory_bytes());
+            let Some(available) = available else {
+                return Ok(());
+            };
+            if available >= min_bytes {
+                return Ok(());
+            }
+            if !evicted_once {
+                evicted_once = true;
+                if let Ok((runs, filesystems)) = self.evict_idle_resources(Duration::ZERO)
+                    && (runs > 0 || filesystems > 0)
+                {
+                    log::info!(
+                        "[loom-server] memory pressure before run {run_id}: evicted {runs} idle run(s) and {filesystems} filesystem(s)"
+                    );
+                    continue;
+                }
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(LoomError::new(
+                    ErrorCode::ProviderUnavailable,
+                    format!(
+                        "deferred run {run_id}: host available memory ({} MiB) stayed below {} MiB threshold",
+                        available / (1024 * 1024),
+                        min_bytes / (1024 * 1024)
+                    ),
+                    true,
+                ));
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(250)));
+        }
+    }
+}
+
+/// Environment variable setting the minimum available host RAM (in MiB, or a
+/// byte suffix like `512M` / `1G`) required before admitting an additional
+/// concurrent run.
+pub const MIN_AVAILABLE_MEMORY_MB_ENV: &str = "LOOM_MIN_AVAILABLE_MEMORY_MB";
+
+pub(crate) fn parse_min_available_memory_bytes(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.chars().all(|ch| ch.is_ascii_digit()) {
+        let mb = trimmed.parse::<u64>().ok()?;
+        return (mb > 0).then(|| mb.saturating_mul(1024 * 1024));
+    }
+    loom_core::parse_memory_limit_bytes(trimmed)
+}
+
+fn configured_min_available_memory_bytes() -> Option<u64> {
+    let raw = std::env::var(MIN_AVAILABLE_MEMORY_MB_ENV).ok()?;
+    parse_min_available_memory_bytes(&raw)
 }
 
 /// The tool call a parked run names, or `None` when it has no call to name.

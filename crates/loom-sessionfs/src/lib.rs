@@ -469,6 +469,13 @@ impl Workspace {
         ))
     }
 
+    /// Whether this workspace has been persisted at least once and has no
+    /// unpersisted mutations in memory.
+    pub fn is_persisted_clean(&self) -> Result<bool> {
+        let state = self.lock_state()?;
+        Ok(state.persisted_generation > 0 && state.generation == state.persisted_generation)
+    }
+
     /// Avoid cloning checkpoint and undo history when no durable state changed.
     pub fn export_state_if_dirty(&self) -> Result<Option<VersionedWorkspaceStateSnapshot>> {
         let state = self.lock_state()?;

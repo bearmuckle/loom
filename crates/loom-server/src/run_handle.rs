@@ -28,7 +28,65 @@ impl RunHandle {
             pending_model: Mutex::new(None),
             pending_provider: Mutex::new(None),
             discard_directions_through: AtomicU64::new(0),
+            last_touched_ms: AtomicU64::new(Timestamp::now().as_unix_millis()),
         }
+    }
+
+    pub(crate) fn touch(&self) {
+        self.last_touched_ms
+            .store(Timestamp::now().as_unix_millis(), Ordering::Relaxed);
+    }
+
+    /// Whether this handle is settled, clean, idle for at least `min_idle`,
+    /// and safe to demote back to lazy persistence to reclaim RAM.
+    pub(crate) fn is_evictable(&self, now_ms: u64, min_idle: Duration) -> bool {
+        if self.is_running() {
+            return false;
+        }
+        let touched = self.last_touched_ms.load(Ordering::Relaxed);
+        let min_idle_ms = u64::try_from(min_idle.as_millis()).unwrap_or(u64::MAX);
+        if now_ms.saturating_sub(touched) < min_idle_ms {
+            return false;
+        }
+        let terminal = matches!(
+            self.locked_state().run.state,
+            AgentRunState::Completed | AgentRunState::Failed | AgentRunState::Cancelled
+        );
+        if !terminal {
+            return false;
+        }
+        if self
+            .pending_model
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+            || self
+                .pending_provider
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some()
+            || self
+                .failure
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some()
+            || !self
+                .activity_deltas
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .by_id
+                .is_empty()
+            || !self
+                .message_fragments
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pending
+                .is_empty()
+        {
+            return false;
+        }
+        // Only evict when no caller is actively holding the runtime mutex.
+        self.runtime.try_lock().is_ok()
     }
 
     /// Withdraws the queued directions up to `sequence`; the run worker drops
@@ -64,6 +122,7 @@ impl RunHandle {
     }
 
     pub(crate) fn refresh(&self, runtime: &AgentRuntime) {
+        self.touch();
         let state = runtime.export_state();
         let mut fragments = self
             .message_fragments
@@ -459,6 +518,7 @@ impl RunHandle {
             }
             _ => {}
         }
+        self.touch();
     }
 
     pub(crate) fn is_running(&self) -> bool {

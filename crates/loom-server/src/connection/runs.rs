@@ -34,6 +34,7 @@ impl InProcessConnection {
     /// Looks a run up without touching its runtime lock.
     pub(crate) fn run_handle(&self, run_id: loom_core::RunId) -> Result<Arc<RunHandle>> {
         if let Some(handle) = self.backend.runs()?.get(&run_id).cloned() {
+            handle.touch();
             if let Some(error) = handle.take_failure() {
                 return Err(error);
             }

@@ -34,4 +34,12 @@ impl ResourceMonitor {
             disk_available_bytes,
         }
     }
+
+    /// Reads current host available RAM without refreshing CPU counters.
+    pub(crate) fn available_memory_bytes(&mut self) -> Option<u64> {
+        let system = self.system.as_mut()?;
+        system.refresh_memory();
+        let total = system.total_memory();
+        (total > 0).then(|| system.available_memory().min(total))
+    }
 }

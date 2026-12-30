@@ -95,6 +95,110 @@ pub const HARNESS_OOM_SCORE_ADJ: i16 = 500;
 #[cfg(not(target_family = "wasm"))]
 pub const CHILD_TOOL_OOM_SCORE_ADJ: i16 = 700;
 
+/// Optional environment variable specifying a per-command physical RAM ceiling
+/// (for example `3G`, `2048M`, or `off`) enforced via `systemd-run --user --scope`
+/// on Linux hosts with a user systemd instance.
+#[cfg(not(target_family = "wasm"))]
+pub const TOOL_MEMORY_MAX_ENV: &str = "LOOM_TOOL_MEMORY_MAX";
+
+/// Parses a human-readable byte ceiling (`512M`, `3G`, `2048MiB`, or raw bytes).
+/// Returns `None` for empty values, `0`, `off`, `none`, or malformed input.
+#[cfg(not(target_family = "wasm"))]
+pub fn parse_memory_limit_bytes(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("off")
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("unlimited")
+    {
+        return None;
+    }
+    let split = trimmed
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(trimmed.len());
+    let number = trimmed[..split].parse::<u64>().ok()?;
+    if number == 0 {
+        return None;
+    }
+    let suffix = trimmed[split..].trim().to_ascii_lowercase();
+    let multiplier: u64 = match suffix.as_str() {
+        "" | "b" => 1,
+        "k" | "kb" | "kib" => 1024,
+        "m" | "mb" | "mib" => 1024 * 1024,
+        "g" | "gb" | "gib" => 1024 * 1024 * 1024,
+        _ => return None,
+    };
+    number.checked_mul(multiplier)
+}
+
+/// Reads the configured per-command memory ceiling from [`TOOL_MEMORY_MAX_ENV`].
+#[cfg(not(target_family = "wasm"))]
+pub fn tool_memory_limit_bytes() -> Option<u64> {
+    let raw = std::env::var(TOOL_MEMORY_MAX_ENV).ok()?;
+    parse_memory_limit_bytes(&raw)
+}
+
+#[cfg(target_os = "linux")]
+fn user_systemd_run_available() -> bool {
+    use std::process::{Command, Stdio};
+    use std::sync::OnceLock;
+
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        let has_systemd_run = Command::new("systemd-run")
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !has_systemd_run {
+            return false;
+        }
+        Command::new("systemctl")
+            .args(["--user", "show-environment"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    })
+}
+
+/// Builds a `std::process::Command` for a tool subprocess, wrapping it in a
+/// transient user systemd cgroup scope with `MemoryMax` when a byte limit is
+/// configured and `systemd-run --user` is available on Linux.
+#[cfg(not(target_family = "wasm"))]
+pub fn build_tool_command(
+    program: &str,
+    args: &[String],
+    memory_limit_bytes: Option<u64>,
+) -> std::process::Command {
+    #[cfg(target_os = "linux")]
+    if let Some(limit) = memory_limit_bytes
+        && user_systemd_run_available()
+    {
+        let mut command = std::process::Command::new("systemd-run");
+        command
+            .args([
+                "--user",
+                "--scope",
+                "--quiet",
+                "--collect",
+                "-p",
+                &format!("MemoryMax={limit}"),
+                "--",
+                program,
+            ])
+            .args(args);
+        return command;
+    }
+    let _ = memory_limit_bytes;
+    let mut command = std::process::Command::new(program);
+    command.args(args);
+    command
+}
+
 /// Formats a clamped non-negative Linux `oom_score_adj` (`0..=1000`) into a
 /// stack buffer with no heap allocation so it is safe to call inside `pre_exec`.
 #[cfg(any(target_os = "linux", test))]
@@ -271,5 +375,22 @@ mod tests {
             .parse::<i16>()
             .unwrap();
         assert_eq!(parent_before, parent_after);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn memory_limit_parser_handles_units_and_disabling_values() {
+        assert_eq!(parse_memory_limit_bytes(""), None);
+        assert_eq!(parse_memory_limit_bytes("0"), None);
+        assert_eq!(parse_memory_limit_bytes("off"), None);
+        assert_eq!(parse_memory_limit_bytes("NONE"), None);
+        assert_eq!(parse_memory_limit_bytes("bad"), None);
+        assert_eq!(parse_memory_limit_bytes("1024"), Some(1024));
+        assert_eq!(parse_memory_limit_bytes("512K"), Some(512 * 1024));
+        assert_eq!(parse_memory_limit_bytes("256m"), Some(256 * 1024 * 1024));
+        assert_eq!(
+            parse_memory_limit_bytes("3GiB"),
+            Some(3 * 1024 * 1024 * 1024)
+        );
     }
 }

@@ -39,8 +39,9 @@ pub use collaboration::{
 pub use command_env::BASELINE_PATH_DIRECTORIES;
 #[cfg(not(target_family = "wasm"))]
 pub use command_env::{
-    CHILD_TOOL_OOM_SCORE_ADJ, HARNESS_OOM_SCORE_ADJ, apply_current_oom_score_adj,
-    prefer_child_oom_kill,
+    CHILD_TOOL_OOM_SCORE_ADJ, HARNESS_OOM_SCORE_ADJ, TOOL_MEMORY_MAX_ENV,
+    apply_current_oom_score_adj, build_tool_command, parse_memory_limit_bytes,
+    prefer_child_oom_kill, tool_memory_limit_bytes,
 };
 pub use command_env::{baseline_path, child_path};
 pub use context::{

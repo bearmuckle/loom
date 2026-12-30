@@ -51,6 +51,9 @@ const IDLE_POLL: Duration = Duration::from_secs(10);
 /// just as the worker becomes idle is not interrupted.
 const IDLE_SAMPLES: u8 = 3;
 const PID_WAIT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Number of newest installed `<state>/server/<tag>` releases retained when
+/// pruning historical versions after startup or self-update.
+const MAX_RETAINED_RELEASES: usize = 3;
 
 /// The cadence of the update check.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -181,6 +184,13 @@ fn run(
     running: String,
     options: UpdateOptions,
 ) {
+    let pruned = prune_old_releases(&layout, &[&layout.tag, &running]);
+    if pruned > 0 {
+        log::info!(
+            "pruned {pruned} old loom-server release(s) from '{}'",
+            layout.state.join("server").display()
+        );
+    }
     thread::sleep(options.initial_delay);
     loop {
         match check_and_install(&GitHubReleases::default(), &layout, &running) {
@@ -242,7 +252,63 @@ pub fn check_and_install(
     })?;
     let (archive, kind) = loom_release::fetch_verified(source, &release, platform)?;
     install_verified(&target, &archive, kind)?;
+    let _ = prune_old_releases(layout, &[&layout.tag, running, latest]);
     Ok(Some(latest.to_owned()))
+}
+
+/// Removes historical `<state>/server/<tag>` release directories beyond
+/// [`MAX_RETAINED_RELEASES`], always keeping every tag listed in `keep_tags`
+/// and any directory targeted by a `<state>/server/current` symlink.
+pub fn prune_old_releases(layout: &InstallLayout, keep_tags: &[&str]) -> usize {
+    let server_dir = layout.state.join("server");
+    let Ok(entries) = fs::read_dir(&server_dir) else {
+        return 0;
+    };
+    let current_target = fs::read_link(server_dir.join("current"))
+        .ok()
+        .and_then(|target| {
+            target
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        });
+
+    let mut releases = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(version) = parse_release_tag(&name) else {
+            continue;
+        };
+        releases.push((version, name, entry.path()));
+    }
+    // Newest releases first so the retention slice keeps the most recent versions.
+    releases.sort_by_key(|a| std::cmp::Reverse(a.0));
+
+    let mut pruned = 0;
+    for (index, (_, tag, path)) in releases.into_iter().enumerate() {
+        if index < MAX_RETAINED_RELEASES {
+            continue;
+        }
+        if keep_tags.contains(&tag.as_str()) {
+            continue;
+        }
+        if current_target.as_deref() == Some(tag.as_str()) {
+            continue;
+        }
+        match fs::remove_dir_all(&path) {
+            Ok(()) => pruned += 1,
+            Err(error) => log::warn!(
+                "could not remove old loom-server release '{}': {error}",
+                path.display()
+            ),
+        }
+    }
+    pruned
 }
 
 fn install_verified(

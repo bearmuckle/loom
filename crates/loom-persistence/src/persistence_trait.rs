@@ -14,6 +14,11 @@ pub trait CatalogRepository: Send + Sync {
     fn path(&self) -> &Path;
     fn prune_expired_idempotency_records(&self, now: Timestamp) -> Result<usize>;
     fn release_exclusive_writer(&self) -> Result<()>;
+    /// Runs lightweight non-blocking maintenance (`PRAGMA optimize` and a
+    /// passive WAL checkpoint). Default no-op for non-SQLite stores.
+    fn run_maintenance(&self) -> Result<()> {
+        Ok(())
+    }
     fn save_state(&self, write: DurableStateWrite<'_>) -> Result<()>;
 }
 
@@ -50,6 +55,9 @@ impl CatalogRepository for FilePersistence {
     }
     fn release_exclusive_writer(&self) -> Result<()> {
         FilePersistence::release_exclusive_writer(self)
+    }
+    fn run_maintenance(&self) -> Result<()> {
+        FilePersistence::run_maintenance(self)
     }
     fn save_state(&self, write: DurableStateWrite<'_>) -> Result<()> {
         FilePersistence::save_state(self, write)
@@ -89,6 +97,9 @@ impl<T: CatalogRepository + ?Sized> CatalogRepository for Arc<T> {
     }
     fn release_exclusive_writer(&self) -> Result<()> {
         (**self).release_exclusive_writer()
+    }
+    fn run_maintenance(&self) -> Result<()> {
+        (**self).run_maintenance()
     }
     fn save_state(&self, write: DurableStateWrite<'_>) -> Result<()> {
         (**self).save_state(write)

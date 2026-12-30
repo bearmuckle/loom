@@ -309,8 +309,10 @@ impl InProcessBackend {
             }
         };
 
-        let mut journal = self.journal()?;
-        let (feed, captured_event_sequences) = journal.capture_session_feed(session_id);
+        let (feed, captured_event_sequences) = {
+            let journal = self.journal()?;
+            journal.capture_session_feed(session_id)
+        };
         // Full retention ranking scans the retained feed, so amortize it until
         // at least 64 new global event sequences or 4 MiB of pending payloads
         // have arrived. The byte threshold prevents large event bodies from
@@ -330,8 +332,10 @@ impl InProcessBackend {
         let accumulated_feed_bytes = prior_feed_bytes.saturating_add(pending_feed_bytes);
         let prune_feed =
             should_prune_worker_feed(sequence, last_pruned, prior_feed_bytes, pending_feed_bytes);
-        let session = self.sessions()?.get(session_id)?;
-        let session_next_sequence = self.sessions()?.next_sequence();
+        let (session, session_next_sequence) = {
+            let sessions = self.sessions()?;
+            (sessions.get(session_id)?, sessions.next_sequence())
+        };
         let checkpoint = DurableRunCheckpointWrite {
             session: &session,
             session_next_sequence,
@@ -397,7 +401,8 @@ impl InProcessBackend {
                 .appended_order
                 .retain(|activity_id| still_pending.contains(activity_id));
         }
-        journal.acknowledge_session_feed(&captured_event_sequences);
+        self.journal()?
+            .acknowledge_session_feed(&captured_event_sequences);
         Ok(())
     }
 
@@ -606,12 +611,28 @@ impl InProcessBackend {
             filesystem_generations.push((filesystem.clone(), versioned.generation));
         }
         let sessions = self.sessions()?.export_state();
-        let mut journal = self.journal()?;
-        let feed = DurableFeedState {
-            next_sequence: journal.next_sequence,
-            retention_limit: journal.retention_limit,
-            events: journal.pending_events.clone(),
-            workspace_events: journal.pending_workspace_events.clone(),
+        let (feed, captured_event_sequences, captured_workspace_sequences) = {
+            let journal = self.journal()?;
+            let captured_events = journal
+                .pending_events
+                .iter()
+                .map(|event| event.sequence)
+                .collect::<BTreeSet<_>>();
+            let captured_workspace = journal
+                .pending_workspace_events
+                .iter()
+                .map(|event| event.sequence)
+                .collect::<BTreeSet<_>>();
+            (
+                DurableFeedState {
+                    next_sequence: journal.next_sequence,
+                    retention_limit: journal.retention_limit,
+                    events: journal.pending_events.clone(),
+                    workspace_events: journal.pending_workspace_events.clone(),
+                },
+                captured_events,
+                captured_workspace,
+            )
         };
         let archive_retention = self.archive_retention();
         let (participants, session_grants) = self.access.export();
@@ -691,8 +712,15 @@ impl InProcessBackend {
             for (filesystem, generation) in filesystem_generations {
                 filesystem.acknowledge_persisted_generation(generation)?;
             }
-            journal.pending_events.clear();
-            journal.pending_workspace_events.clear();
+            {
+                let mut journal = self.journal()?;
+                journal
+                    .pending_events
+                    .retain(|event| !captured_event_sequences.contains(&event.sequence));
+                journal
+                    .pending_workspace_events
+                    .retain(|event| !captured_workspace_sequences.contains(&event.sequence));
+            }
             self.last_feed_pruned_sequence
                 .store(feed.next_sequence.value(), Ordering::Relaxed);
             self.feed_bytes_since_prune.store(0, Ordering::Relaxed);
@@ -850,5 +878,120 @@ impl InProcessBackend {
             }
         }
         Ok(())
+    }
+
+    /// Runs lightweight non-blocking SQLite maintenance (`PRAGMA optimize` and
+    /// passive WAL checkpoint) when persistence is attached.
+    pub(crate) fn run_persistence_maintenance(&self) -> Result<()> {
+        let Some(persistence) = self.persistence.as_ref() else {
+            return Ok(());
+        };
+        if self.persistence_failed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        persistence.run_maintenance()
+    }
+
+    /// Demotes idle settled `RunHandle`s and clean idle `SessionFilesystem`s
+    /// back to lazy persistence so long-running workers reclaim RAM instead of
+    /// retaining every historical transcript and workspace in memory.
+    ///
+    /// Returns `(evicted_runs, evicted_filesystems)`.
+    pub(crate) fn evict_idle_resources(&self, min_idle: Duration) -> Result<(usize, usize)> {
+        let Some(persistence) = self.persistence.as_ref() else {
+            return Ok((0, 0));
+        };
+        if self.persistence_failed.load(Ordering::SeqCst)
+            || self.shutting_down.load(Ordering::SeqCst)
+        {
+            return Ok((0, 0));
+        }
+        let _state_persist_guard = self.state_persist_gate.write().map_err(|_| {
+            LoomError::new(
+                ErrorCode::Internal,
+                "state persistence lock was poisoned",
+                true,
+            )
+        })?;
+        let now_ms = Timestamp::now().as_unix_millis();
+
+        // 1. Identify settled, clean, idle runs that are already durable in SQLite.
+        let run_candidates = {
+            let runs = self.runs()?;
+            runs.iter()
+                .filter(|(_, handle)| handle.is_evictable(now_ms, min_idle))
+                .map(|(run_id, handle)| (*run_id, Arc::clone(handle)))
+                .collect::<Vec<_>>()
+        };
+
+        let mut evicted_runs = 0;
+        for (run_id, handle) in run_candidates {
+            // Confirm durable storage exists before dropping the in-memory runtime.
+            if persistence.load_run_summary(run_id)?.is_none() {
+                continue;
+            }
+            let summary = {
+                let state = handle.locked_state();
+                PersistedRunSummary {
+                    snapshot: state.run.clone(),
+                    usage: state.usage.clone(),
+                }
+            };
+            self.persisted_runs()?.insert(run_id, summary);
+            if self.runs()?.remove(&run_id).is_some() {
+                evicted_runs += 1;
+            }
+        }
+
+        // 2. Demote clean session filesystems not referenced by any remaining loaded run.
+        let active_run_sessions = self
+            .runs()?
+            .values()
+            .map(|handle| handle.session_id)
+            .collect::<BTreeSet<_>>();
+        let fs_candidates = {
+            let filesystems = self.session_filesystems()?;
+            filesystems
+                .iter()
+                .filter(|(session_id, _)| !active_run_sessions.contains(session_id))
+                .filter_map(|(session_id, workspace)| {
+                    workspace
+                        .is_persisted_clean()
+                        .ok()
+                        .filter(|clean| *clean)
+                        .map(|_| *session_id)
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let mut evicted_filesystems = 0;
+        if !fs_candidates.is_empty() {
+            let _restore_guard = self.session_filesystem_service.restore_guard()?;
+            for session_id in fs_candidates {
+                if persistence.load_filesystem_record(session_id)?.is_none() {
+                    continue;
+                }
+                let removed = {
+                    let mut filesystems = self.session_filesystems()?;
+                    let still_clean = filesystems
+                        .get(&session_id)
+                        .and_then(|workspace| workspace.is_persisted_clean().ok())
+                        .unwrap_or(false);
+                    if still_clean {
+                        filesystems.remove(&session_id).is_some()
+                    } else {
+                        false
+                    }
+                };
+                if removed {
+                    self.session_repositories()?.remove(&session_id);
+                    self.session_vcs()?.retain(|(sid, _), _| *sid != session_id);
+                    self.persisted_session_filesystems()?.insert(session_id);
+                    evicted_filesystems += 1;
+                }
+            }
+        }
+
+        Ok((evicted_runs, evicted_filesystems))
     }
 }

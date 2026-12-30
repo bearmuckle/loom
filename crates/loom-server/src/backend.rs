@@ -25,6 +25,8 @@ pub(crate) use migration::{ProjectImportChunk, ProjectImportOutcome, ProjectTran
 pub(crate) use process_service::ProcessService;
 pub(crate) use repository_service::{CachedMirrorRefresh, MirrorFreshness, RepositoryService};
 pub(crate) use run_service::RunService;
+#[cfg(test)]
+pub(crate) use runs::parse_min_available_memory_bytes;
 pub(crate) use runs::{log_parked_run, parked_run_last_tool_call};
 pub(crate) use session_filesystem_service::SessionFilesystemService;
 pub(crate) use session_service::SessionService;

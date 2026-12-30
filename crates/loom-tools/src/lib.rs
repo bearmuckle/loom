@@ -3,7 +3,7 @@ use std::{
     fs,
     io::Read,
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -1478,9 +1478,9 @@ impl ToolExecutor {
         timeout_ms: u64,
         cancel: &CancellationToken,
     ) -> std::result::Result<CommandOutput, String> {
-        let mut command = Command::new(program);
+        let mut command =
+            loom_core::build_tool_command(program, args, loom_core::tool_memory_limit_bytes());
         command
-            .args(args)
             .current_dir(cwd)
             // Commands must never block waiting for terminal input.
             .stdin(Stdio::null())

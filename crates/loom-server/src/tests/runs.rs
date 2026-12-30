@@ -1732,3 +1732,131 @@ fn a_run_checkpoint_cannot_commit_inside_a_full_state_save() {
     drop(backend);
     fs::remove_file(&path).unwrap();
 }
+
+#[test]
+fn idle_resource_eviction_demotes_settled_runs_and_filesystems_and_rehydrates_on_demand() {
+    let temp = std::env::temp_dir().join(format!("loom-idle-evict-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&temp).unwrap();
+    let db_path = temp.join("state.sqlite");
+    let backend = InProcessBackend::new_persistent(&db_path).unwrap();
+    let connection = backend.connect();
+    negotiate(&connection);
+
+    let workspace = match connection
+        .request(RequestEnvelope::new(ClientRequest::Workspace(
+            WorkspaceRequest::CreateWorkspace {
+                name: "Idle eviction".to_owned(),
+            },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Workspace(WorkspaceResponse::WorkspaceCreated(workspace)) => workspace,
+        other => panic!("unexpected workspace response: {other:?}"),
+    };
+    let session = match connection
+        .request(RequestEnvelope::new(ClientRequest::Workspace(
+            WorkspaceRequest::CreateAgentSessionInWorkspace {
+                workspace_id: workspace.id,
+                name: "Evictable".to_owned(),
+            },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Session(SessionResponse::AgentSessionCreated(session)) => session,
+        other => panic!("unexpected session response: {other:?}"),
+    };
+    let run_id = match connection
+        .request(RequestEnvelope::new(ClientRequest::Run(
+            RunRequest::StartSessionAgentRun {
+                session_id: session.id,
+                task: "Inspect workspace and summarize.".to_owned(),
+                model: ModelId::new("deterministic/demo"),
+                system_instructions: None,
+                repository_instructions: None,
+            },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Run(RunResponse::AgentRunStarted(snapshot)) => snapshot.id,
+        other => panic!("unexpected run response: {other:?}"),
+    };
+    let settled = await_settled_run(&connection, run_id);
+    assert_eq!(settled.state, AgentRunState::Completed);
+
+    // Ensure durable state is flushed, then evict with zero idle cutoff.
+    backend.persist_state().unwrap();
+    assert!(backend.runs().unwrap().contains_key(&run_id));
+    assert!(
+        backend
+            .session_filesystems()
+            .unwrap()
+            .contains_key(&session.id)
+    );
+
+    // A long cutoff leaves freshly completed runs loaded in memory.
+    let (runs_early, _) = backend
+        .evict_idle_resources(Duration::from_secs(60 * 60))
+        .unwrap();
+    assert_eq!(runs_early, 0);
+    assert!(backend.runs().unwrap().contains_key(&run_id));
+
+    // Once past the cutoff, both the run handle and clean filesystem are demoted.
+    let (evicted_runs, evicted_fs) = backend.evict_idle_resources(Duration::ZERO).unwrap();
+    assert_eq!(evicted_runs, 1);
+    assert_eq!(evicted_fs, 1);
+    assert!(!backend.runs().unwrap().contains_key(&run_id));
+    assert!(backend.persisted_runs().unwrap().contains_key(&run_id));
+    assert!(
+        !backend
+            .session_filesystems()
+            .unwrap()
+            .contains_key(&session.id)
+    );
+    assert!(
+        backend
+            .persisted_session_filesystems()
+            .unwrap()
+            .contains(&session.id)
+    );
+
+    // SQLite maintenance runs cleanly against the durable database.
+    backend.run_persistence_maintenance().unwrap();
+
+    // Accessing the run transparently rehydrates both run and filesystem.
+    let hydrated = connection
+        .request(RequestEnvelope::new(ClientRequest::Run(
+            RunRequest::GetAgentRun { run_id },
+        )))
+        .result
+        .unwrap();
+    assert!(matches!(
+        hydrated,
+        ServerResponse::Run(RunResponse::AgentRun(snapshot))
+            if snapshot.id == run_id && snapshot.state == AgentRunState::Completed
+    ));
+
+    drop(connection);
+    backend.shutdown().unwrap();
+    drop(backend);
+    fs::remove_dir_all(&temp).unwrap();
+}
+
+#[test]
+fn memory_headroom_parser_accepts_megabytes_and_byte_suffixes() {
+    use crate::backend::parse_min_available_memory_bytes;
+
+    assert_eq!(parse_min_available_memory_bytes(""), None);
+    assert_eq!(parse_min_available_memory_bytes("0"), None);
+    assert_eq!(parse_min_available_memory_bytes("off"), None);
+    assert_eq!(
+        parse_min_available_memory_bytes("512"),
+        Some(512 * 1024 * 1024)
+    );
+    assert_eq!(
+        parse_min_available_memory_bytes("2G"),
+        Some(2 * 1024 * 1024 * 1024)
+    );
+}

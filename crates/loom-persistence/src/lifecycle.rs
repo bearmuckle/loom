@@ -468,15 +468,22 @@ impl FilePersistence {
                 )
             })?;
             connection
-                .busy_timeout(std::time::Duration::from_secs(5))
+                .busy_timeout(std::time::Duration::from_secs(15))
                 .map_err(|error| {
                     persistence_error(format!("could not configure persistence: {error}"), true)
                 })?;
             // In WAL mode (`journal_mode = WAL` set in `initialize_schema`),
             // `synchronous = NORMAL` preserves crash durability while avoiding
-            // a blocking fsync on every transaction commit.
+            // a blocking fsync on every transaction commit. Keep temporary
+            // tables in memory and bound WAL growth with an explicit
+            // autocheckpoint threshold.
             connection
-                .execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")
+                .execute_batch(
+                    "PRAGMA foreign_keys = ON; \
+                     PRAGMA synchronous = NORMAL; \
+                     PRAGMA temp_store = MEMORY; \
+                     PRAGMA wal_autocheckpoint = 1000;",
+                )
                 .map_err(|error| {
                     persistence_error(format!("could not configure persistence: {error}"), true)
                 })?;
@@ -484,5 +491,23 @@ impl FilePersistence {
             *cached = Some(connection);
         }
         Ok(CachedConnection(cached))
+    }
+
+    /// Runs lightweight non-blocking SQLite maintenance (`PRAGMA optimize` and
+    /// a passive WAL checkpoint) so query planner statistics stay fresh and the
+    /// WAL file stays bounded over long worker uptimes.
+    pub fn run_maintenance(&self) -> Result<()> {
+        if self.in_memory || !self.path.is_file() {
+            return Ok(());
+        }
+        let connection = self.connection()?;
+        connection
+            .execute_batch("PRAGMA optimize; PRAGMA wal_checkpoint(PASSIVE);")
+            .map_err(|error| {
+                persistence_error(
+                    format!("could not run persistence maintenance: {error}"),
+                    true,
+                )
+            })
     }
 }
