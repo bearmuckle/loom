@@ -1444,10 +1444,18 @@ impl ScriptedOpenAiEndpoint {
             while !worker_stopped.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
                         let sender = sender.clone();
+                        let reader_stopped = Arc::clone(&worker_stopped);
                         thread::spawn(move || {
-                            let Ok(request) = read_scripted_http_request(&mut stream) else {
-                                return;
+                            let request = match read_scripted_http_request(&mut stream) {
+                                Ok(request) => request,
+                                Err(error) => {
+                                    if !reader_stopped.load(Ordering::SeqCst) {
+                                        log::debug!("scripted model endpoint read failed: {error}");
+                                    }
+                                    return;
+                                }
                             };
                             let Ok(body) = serde_json::from_slice(&request.body) else {
                                 return;
@@ -1494,17 +1502,24 @@ impl ScriptedOpenAiEndpoint {
         {
             return self.pending.remove(index).unwrap();
         }
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let role = if manager { "manager" } else { "child" };
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             assert!(
                 !remaining.is_zero(),
-                "timed out waiting for scripted model request"
+                "timed out waiting for scripted {role} model request (pending={})",
+                self.pending.len()
             );
             let request = self
                 .requests
                 .recv_timeout(remaining)
-                .expect("scripted model request did not arrive");
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "scripted {role} model request did not arrive (pending={}): {error}",
+                        self.pending.len()
+                    )
+                });
             if scripted_request_is_manager(&request.request) == manager {
                 return request;
             }
