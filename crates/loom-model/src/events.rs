@@ -45,18 +45,16 @@ pub enum WorkspaceEvent {
 /// Unified entries in a workspace reconnect stream.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
-#[allow(clippy::large_enum_variant)]
 pub enum WorkspaceFeedEvent {
-    Session(ServerEventEnvelope),
+    Session(Box<ServerEventEnvelope>),
     Workspace(WorkspaceEventEnvelope),
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
-#[allow(clippy::large_enum_variant)]
 pub enum ServerEvent {
     ProjectChildWorktreeUpdated {
-        worktree: ProjectWorktreeRecord,
+        worktree: Box<ProjectWorktreeRecord>,
     },
     ProjectTaskUpdated {
         task: DelegatedTaskRecord,

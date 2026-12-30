@@ -349,7 +349,7 @@ impl FilePersistence {
         let mut events = self
             .load_feed_events_by_workspace(workspace_id, after_sequence)?
             .into_iter()
-            .map(WorkspaceFeedEvent::Session)
+            .map(|event| WorkspaceFeedEvent::Session(Box::new(event)))
             .collect::<Vec<_>>();
         events.extend(self.load_workspace_only_events_since(workspace_id, after_sequence)?);
         events.sort_by_key(|event| match event {

@@ -396,7 +396,7 @@ impl InProcessConnection {
                         .into_iter()
                         .filter_map(|event| match event {
                             WorkspaceFeedEvent::Session(event) => {
-                                session_lifecycle_event(&event.event).then_some(event)
+                                session_lifecycle_event(&event.event).then_some(*event)
                             }
                             // A workspace-level event (a rename or a config
                             // change) does not change any session row.

@@ -198,9 +198,9 @@ fn ordered_send_acceptance_flushes_next_offline_prompt_and_waits_for_silent_reco
                 loom_protocol::ServerResponse::Collaboration(
                     loom_protocol::CollaborationResponse::RunAction(Box::new(
                         loom_protocol::RunActionOutcome::Accepted {
-                            entry,
+                            entry: Box::new(entry),
                             revision: next_revision,
-                            run,
+                            run: Box::new(run),
                         },
                     )),
                 ),

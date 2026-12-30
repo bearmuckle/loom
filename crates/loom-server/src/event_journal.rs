@@ -379,7 +379,7 @@ impl EventJournal {
             })
             .filter(|event| Self::is_after(event.sequence, after_sequence))
             .cloned()
-            .map(WorkspaceFeedEvent::Session)
+            .map(|event| WorkspaceFeedEvent::Session(Box::new(event)))
             .collect::<Vec<_>>();
         events.extend(
             self.workspace_events

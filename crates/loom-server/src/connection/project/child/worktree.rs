@@ -1136,7 +1136,7 @@ impl InProcessConnection {
         self.backend.journal()?.append_server_event(
             worktree.parent_session_id,
             ServerEvent::ProjectChildWorktreeUpdated {
-                worktree: worktree.clone(),
+                worktree: Box::new(worktree.clone()),
             },
         );
         self.auto_archive_integrated_child(worktree.child_session_id);
@@ -1160,7 +1160,7 @@ impl InProcessConnection {
         self.backend.journal()?.append_server_event(
             worktree.parent_session_id,
             ServerEvent::ProjectChildWorktreeUpdated {
-                worktree: worktree.clone(),
+                worktree: Box::new(worktree.clone()),
             },
         );
         Ok(())

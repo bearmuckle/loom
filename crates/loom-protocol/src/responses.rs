@@ -568,21 +568,20 @@ pub enum CollaborationResponse {
 /// Whether a run-scoped collaboration request was applied.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
-#[allow(clippy::large_enum_variant)]
 pub enum RunActionOutcome {
     /// Applied. `entry.revision` and `revision` are the run's revision after
     /// the action.
     Accepted {
-        entry: CollaborationEntry,
+        entry: Box<CollaborationEntry>,
         revision: RunRevision,
-        run: AgentRunSnapshot,
+        run: Box<AgentRunSnapshot>,
     },
     /// Not applied, because the run moved past the expected revision (most
     /// often because someone else acted first). Nothing was changed.
     Conflict {
         expected: RunRevision,
         current: RunRevision,
-        run: AgentRunSnapshot,
+        run: Box<AgentRunSnapshot>,
     },
 }
 

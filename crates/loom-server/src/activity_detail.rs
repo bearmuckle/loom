@@ -595,7 +595,7 @@ mod tests {
             } if chunk.is_empty()
         ));
 
-        let mut feed = vec![WorkspaceFeedEvent::Session(envelope.clone())];
+        let mut feed = vec![WorkspaceFeedEvent::Session(Box::new(envelope.clone()))];
         project_workspace_feed_events(&mut feed, ActivityDetail::Replies);
         let WorkspaceFeedEvent::Session(entry) = &feed[0] else {
             panic!("the feed entry stayed a session entry");

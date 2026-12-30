@@ -1028,7 +1028,7 @@ fn worktree_records_name_the_lifecycle_step_their_status_records() {
             sequence: EventSequence::new(index as u64 + 1),
             session_id: fixture.session.id,
             event: ServerEvent::ProjectChildWorktreeUpdated {
-                worktree: (*worktree).clone(),
+                worktree: Box::new((*worktree).clone()),
             },
         })
         .collect::<Vec<_>>();
@@ -1116,7 +1116,7 @@ fn project_events_carry_the_typed_payload_in_jsonl() {
         sequence: EventSequence::new(9),
         session_id: fixture.session.id,
         event: ServerEvent::ProjectChildWorktreeUpdated {
-            worktree: worktree.clone(),
+            worktree: Box::new(worktree.clone()),
         },
     }];
     let mut client =

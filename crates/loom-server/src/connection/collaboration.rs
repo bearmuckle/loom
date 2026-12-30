@@ -9,11 +9,10 @@ use loom_core::{
 use super::*;
 
 /// The result of an action taken through a run's ordering gate.
-#[allow(clippy::large_enum_variant)]
 pub(crate) enum GatedRunAction {
     Applied {
-        response: ServerResponse,
-        entry: CollaborationEntry,
+        response: Box<ServerResponse>,
+        entry: Box<CollaborationEntry>,
         revision: RunRevision,
     },
     Conflict {
@@ -86,8 +85,8 @@ impl InProcessConnection {
         self.backend.record_collaboration(entry.clone())?;
         self.backend.persist_state()?;
         Ok(GatedRunAction::Applied {
-            response,
-            entry,
+            response: Box::new(response),
+            entry: Box::new(entry),
             revision,
         })
     }
@@ -102,7 +101,7 @@ impl InProcessConnection {
         apply: impl FnOnce(&Self) -> Result<ServerResponse>,
     ) -> Result<ServerResponse> {
         match self.gated_run_action(run_id, None, kind, apply)? {
-            GatedRunAction::Applied { response, .. } => Ok(response),
+            GatedRunAction::Applied { response, .. } => Ok(*response),
             GatedRunAction::Conflict { .. } => {
                 unreachable!("an action without an expected revision never conflicts")
             }
@@ -303,12 +302,12 @@ impl InProcessConnection {
             } => RunActionOutcome::Accepted {
                 entry,
                 revision,
-                run,
+                run: Box::new(run),
             },
             GatedRunAction::Conflict { current } => RunActionOutcome::Conflict {
                 expected,
                 current,
-                run,
+                run: Box::new(run),
             },
         })))
     }

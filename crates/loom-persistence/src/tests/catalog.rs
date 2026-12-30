@@ -1766,15 +1766,16 @@ fn deleted_sessions_lose_their_rows_and_unused_content_in_one_transaction() {
     // The current writer only stores workspace-only events in `workspace_feed_events`,
     // but an older or migrated row can still carry a session envelope. The
     // deletion decodes the affected workspaces to find those rows.
-    let legacy_workspace_row =
-        serde_json::to_vec(&WorkspaceFeedEvent::Session(ServerEventEnvelope {
+    let legacy_workspace_row = serde_json::to_vec(&WorkspaceFeedEvent::Session(Box::new(
+        ServerEventEnvelope {
             sequence: EventSequence::new(5),
             session_id: deleted_id,
             event: loom_model::ServerEvent::AgentSessionArchived {
                 session_id: deleted_id,
             },
-        }))
-        .unwrap();
+        },
+    )))
+    .unwrap();
     let connection = Connection::open(&path).unwrap();
     connection
         .execute(

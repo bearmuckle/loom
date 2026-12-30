@@ -766,7 +766,7 @@ impl LoomView {
                         if same_session {
                             self.collaboration.observe_revision(run.id, revision);
                             self.consume_collaboration_entry(&entry);
-                            self.adopt_run(run);
+                            self.adopt_run(*run);
                             self.pending_input = None;
                             self.settle_queued_directions_against_timeline(session_id);
                             self.start_run_polling(cx);
@@ -783,7 +783,7 @@ impl LoomView {
                         if same_session {
                             self.collaboration
                                 .record_conflict(run.id, expected, current, draft);
-                            self.adopt_run(run);
+                            self.adopt_run(*run);
                         } else {
                             self.session_composer_drafts
                                 .entry(session_id)
@@ -1253,7 +1253,7 @@ impl LoomView {
                     } => {
                         self.collaboration.observe_revision(run.id, revision);
                         self.consume_collaboration_entry(&entry);
-                        self.adopt_run(run);
+                        self.adopt_run(*run);
                         self.start_run_polling(cx);
                         if self
                             .forced_directions
@@ -1272,7 +1272,7 @@ impl LoomView {
                         self.clear_control_in_flight_for_session(session_id, &action);
                         self.collaboration
                             .record_control_conflict(run.id, expected, current, action);
-                        self.adopt_run(run);
+                        self.adopt_run(*run);
                     }
                 }
             }

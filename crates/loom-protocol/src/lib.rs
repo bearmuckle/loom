@@ -1300,10 +1300,9 @@ pub const WIRE_SUBPROTOCOL: &str = "loom.binary.v1";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
-#[allow(clippy::large_enum_variant)]
 pub enum ServerFrame {
     Response(Box<ResponseEnvelope>),
-    Event(ServerEventEnvelope),
+    Event(Box<ServerEventEnvelope>),
 }
 
 #[derive(Debug, Error)]
@@ -2277,11 +2276,11 @@ mod run_message_protocol_tests {
             workspace_id,
             sessions: Vec::new(),
             events: vec![
-                WorkspaceFeedEvent::Session(ServerEventEnvelope {
+                WorkspaceFeedEvent::Session(Box::new(ServerEventEnvelope {
                     sequence: EventSequence::new(4),
                     session_id,
                     event: ServerEvent::AgentSessionArchived { session_id },
-                }),
+                })),
                 WorkspaceFeedEvent::Workspace(WorkspaceEventEnvelope {
                     sequence: EventSequence::new(5),
                     workspace_id,
@@ -2495,7 +2494,7 @@ mod dump_frame_tests {
             (encode_response(&response).unwrap(), "response"),
             (encode_client_frame(&cancel).unwrap(), "client_frame"),
             (
-                encode_server_frame(&ServerFrame::Event(event.clone())).unwrap(),
+                encode_server_frame(&ServerFrame::Event(Box::new(event.clone()))).unwrap(),
                 "server_frame",
             ),
             (encode_event(&event).unwrap(), "event"),

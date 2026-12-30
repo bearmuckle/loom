@@ -81,7 +81,7 @@ fn conflict_keeps_the_draft_and_refreshes_the_revision(cx: &mut TestAppContext) 
                     RunActionOutcome::Conflict {
                         expected,
                         current,
-                        run: run.clone(),
+                        run: Box::new(run.clone()),
                     },
                 ))),
             ),
@@ -274,7 +274,7 @@ fn control_conflict_adopts_the_run_and_does_not_apply_the_action(cx: &mut TestAp
                     RunActionOutcome::Conflict {
                         expected,
                         current,
-                        run: moved.clone(),
+                        run: Box::new(moved.clone()),
                     },
                 ))),
             ),
@@ -343,9 +343,9 @@ fn accepted_control_records_the_attributed_entry(cx: &mut TestAppContext) {
                 loom_core::RequestId::new(),
                 ServerResponse::Collaboration(CollaborationResponse::RunAction(Box::new(
                     RunActionOutcome::Accepted {
-                        entry: entry.clone(),
+                        entry: Box::new(entry.clone()),
                         revision,
-                        run: paused.clone(),
+                        run: Box::new(paused.clone()),
                     },
                 ))),
             ),
@@ -986,7 +986,7 @@ fn stale_ordered_send_after_session_switch_does_not_leak_into_new_session(cx: &m
                     RunActionOutcome::Conflict {
                         expected,
                         current,
-                        run: run_a.clone(),
+                        run: Box::new(run_a.clone()),
                     },
                 ))),
             ),
@@ -1029,9 +1029,9 @@ fn stale_ordered_send_after_session_switch_does_not_leak_into_new_session(cx: &m
                 loom_core::RequestId::new(),
                 ServerResponse::Collaboration(CollaborationResponse::RunAction(Box::new(
                     RunActionOutcome::Accepted {
-                        entry: entry_a,
+                        entry: Box::new(entry_a),
                         revision: current,
-                        run: run_a,
+                        run: Box::new(run_a),
                     },
                 ))),
             ),
@@ -1238,9 +1238,9 @@ fn rapid_back_to_back_sends_serialize_without_revision_conflict(cx: &mut TestApp
                 loom_core::RequestId::new(),
                 ServerResponse::Collaboration(CollaborationResponse::RunAction(Box::new(
                     RunActionOutcome::Accepted {
-                        entry,
+                        entry: Box::new(entry),
                         revision: next_revision,
-                        run,
+                        run: Box::new(run),
                     },
                 ))),
             ),
