@@ -308,14 +308,16 @@ fn a_desktop_client_opens_the_session_its_flag_names(cx: &mut TestAppContext) {
             let mut view = LoomView::initialize_from_connection(
                 &options,
                 connection,
-                PathBuf::new(),
-                false,
-                None,
                 cx.focus_handle(),
-                false,
-                Some(negotiation.protocol_version),
-                None,
-                true,
+                crate::view::lifecycle::init::ConnectionInitOptions {
+                    workspace_root: PathBuf::new(),
+                    demo_workspace: false,
+                    remote_cleanup_guard: None,
+                    discover_models: false,
+                    server_protocol_version: Some(negotiation.protocol_version),
+                    backend_endpoint: None,
+                    local_worker: true,
+                },
             )
             .unwrap();
             // The delayed worker-status poll is not part of this test.

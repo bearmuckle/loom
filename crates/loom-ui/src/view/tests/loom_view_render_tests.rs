@@ -317,14 +317,16 @@ fn connection_bootstrap_creates_and_attaches_a_local_workspace_session(cx: &mut 
         let mut view = LoomView::initialize_from_connection(
             &options,
             connection,
-            workspace_root.clone(),
-            false,
-            None,
             cx.focus_handle(),
-            false,
-            Some(negotiation.protocol_version),
-            None,
-            true,
+            crate::view::lifecycle::init::ConnectionInitOptions {
+                workspace_root: workspace_root.clone(),
+                demo_workspace: false,
+                remote_cleanup_guard: None,
+                discover_models: false,
+                server_protocol_version: Some(negotiation.protocol_version),
+                backend_endpoint: None,
+                local_worker: true,
+            },
         )
         .unwrap();
         view.owned_backend = Some(local_backend);

@@ -241,13 +241,15 @@ impl ModelProvider for OpenAiCompatibleProvider {
             .as_deref()
             .map(|session| (OPENCODE_SESSION_HEADER, session));
         send_openai_request(
-            &self.endpoint,
-            &authorization,
-            session.as_slice(),
-            payload,
-            self.descriptor.provider.as_str(),
-            None,
-            self.stream_timeouts,
+            OpenAiRequest {
+                endpoint: &self.endpoint,
+                authorization: &authorization,
+                headers: session.as_slice(),
+                payload,
+                provider: self.descriptor.provider.as_str(),
+                call_ids: None,
+                timeouts: self.stream_timeouts,
+            },
             cancel,
             sink,
         )
@@ -452,53 +454,53 @@ pub fn responses_request_payload(request: &ModelRequest) -> serde_json::Value {
 /// The request asks for server-sent events. When the endpoint honours that, the
 /// body is decoded chunk by chunk and text reaches the sink while the completion
 /// is still being produced; the cancellation token is checked between chunks so
+/// Parameters for [`send_openai_request`].
+pub struct OpenAiRequest<'a> {
+    pub endpoint: &'a str,
+    pub authorization: &'a str,
+    pub headers: &'a [(&'a str, &'a str)],
+    pub payload: serde_json::Value,
+    pub provider: &'a str,
+    pub call_ids: Option<&'a mut BTreeMap<String, ToolCallId>>,
+    pub timeouts: StreamTimeouts,
+}
+
 /// an interrupt does not have to wait for the completion. When the endpoint
 /// answers with a complete JSON document instead (declared by its content type),
 /// the document is normalized and emitted in one pass.
-#[allow(clippy::too_many_arguments)]
 pub fn send_openai_request(
-    endpoint: &str,
-    authorization: &str,
-    headers: &[(&str, &str)],
-    mut payload: serde_json::Value,
-    provider: &str,
-    call_ids: Option<&mut BTreeMap<String, ToolCallId>>,
-    timeouts: StreamTimeouts,
+    mut request: OpenAiRequest<'_>,
     cancel: &CancellationToken,
     sink: &mut dyn ModelStreamSink,
 ) -> Result<()> {
-    let responses_api = provider.contains("responses");
-    payload["stream"] = serde_json::Value::Bool(true);
+    let responses_api = request.provider.contains("responses");
+    request.payload["stream"] = serde_json::Value::Bool(true);
     if !responses_api {
-        payload["stream_options"] = serde_json::json!({"include_usage": true});
+        request.payload["stream_options"] = serde_json::json!({"include_usage": true});
     }
     run_async(send_openai_request_async(
-        endpoint,
-        authorization,
-        headers,
-        payload,
-        provider,
+        request,
         responses_api,
-        call_ids,
-        timeouts,
         cancel,
         sink,
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn send_openai_request_async(
-    endpoint: &str,
-    authorization: &str,
-    headers: &[(&str, &str)],
-    payload: serde_json::Value,
-    provider: &str,
+    request: OpenAiRequest<'_>,
     responses_api: bool,
-    call_ids: Option<&mut BTreeMap<String, ToolCallId>>,
-    timeouts: StreamTimeouts,
     cancel: &CancellationToken,
     sink: &mut dyn ModelStreamSink,
 ) -> Result<()> {
+    let OpenAiRequest {
+        endpoint,
+        authorization,
+        headers,
+        payload,
+        provider,
+        call_ids,
+        timeouts,
+    } = request;
     let client = shared_http_client()?;
     // No `.timeout(..)` here: reqwest's request timeout covers the whole body,
     // so it cut off every reply that streamed longer than its deadline. The

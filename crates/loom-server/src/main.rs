@@ -823,16 +823,16 @@ async fn serve_in(
         let display_name = node_name
             .clone()
             .unwrap_or_else(|| backend.node_name().to_owned());
-        let joined = loom_server::join_remote_fleet(
+        let joined = loom_server::join_remote_fleet(loom_server::RemoteFleetJoin {
             sponsor_url,
             enroll_code,
-            backend.fleet_worker_id(),
-            display_name,
-            advertised_endpoints.clone(),
-            sig_pub,
-            enc_pub,
-            options.allow_insecure_remote,
-        )
+            worker_id: backend.fleet_worker_id(),
+            name: display_name,
+            endpoints: advertised_endpoints.clone(),
+            signing_pubkey: sig_pub,
+            encryption_pubkey: enc_pub,
+            allow_insecure_remote: options.allow_insecure_remote,
+        })
         .await?;
         log::info!(
             "Joined fleet {} as worker {}",

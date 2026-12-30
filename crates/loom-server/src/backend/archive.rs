@@ -1,5 +1,13 @@
 use super::*;
 
+struct SubAgentSweepContext<'a> {
+    candidates: &'a [AgentSessionId],
+    catalog: &'a BTreeMap<AgentSessionId, AgentSessionSnapshot>,
+    now: u64,
+    sub_agent_ms: u64,
+    force: bool,
+}
+
 impl InProcessBackend {
     /// Returns an archived session to `Idle`, together with the archived
     /// descendants a project root recorded when it was archived.
@@ -441,11 +449,13 @@ impl InProcessBackend {
         if let Some(sub_agent_window) = sub_agent_window {
             let sub_agent_ms = u64::try_from(sub_agent_window.as_millis()).unwrap_or(u64::MAX);
             self.sweep_archived_sub_agents(
-                &candidates,
-                &catalog,
-                now,
-                sub_agent_ms,
-                force,
+                SubAgentSweepContext {
+                    candidates: &candidates,
+                    catalog: &catalog,
+                    now,
+                    sub_agent_ms,
+                    force,
+                },
                 &mut deleted,
                 &mut report,
             )?;
@@ -534,17 +544,19 @@ impl InProcessBackend {
     /// one at a time and deepest first, so a session is only removed once its own
     /// children are gone. A sub-agent with an unfinished task or a child that is
     /// still around is left for a later round.
-    #[allow(clippy::too_many_arguments)]
     fn sweep_archived_sub_agents(
         &self,
-        candidates: &[AgentSessionId],
-        catalog: &BTreeMap<AgentSessionId, AgentSessionSnapshot>,
-        now: u64,
-        sub_agent_ms: u64,
-        force: bool,
+        context: SubAgentSweepContext<'_>,
         deleted: &mut BTreeSet<AgentSessionId>,
         report: &mut ArchiveSweepReport,
     ) -> Result<()> {
+        let SubAgentSweepContext {
+            candidates,
+            catalog,
+            now,
+            sub_agent_ms,
+            force,
+        } = context;
         let Some(persistence) = &self.persistence else {
             return Ok(());
         };

@@ -536,25 +536,27 @@ impl ModelProvider for GitHubCopilotProvider {
             )
         };
         let result = send_openai_request(
-            &endpoint,
-            &bearer_header(&token.value),
-            &[
-                ("Editor-Version", GITHUB_COPILOT_EDITOR_VERSION),
-                ("Editor-Plugin-Version", GITHUB_COPILOT_PLUGIN_VERSION),
-                ("Openai-Intent", "conversation-panel"),
-                ("Copilot-Integration-Id", "vscode-chat"),
-                ("X-GitHub-Api-Version", GITHUB_API_VERSION),
-                ("X-Vscode-User-Agent-Library-Version", "electron-fetch"),
-                ("User-Agent", GITHUB_COPILOT_USER_AGENT),
-            ],
-            payload,
-            provider,
-            if responses_api {
-                Some(&mut self.responses_call_ids)
-            } else {
-                None
+            crate::openai::OpenAiRequest {
+                endpoint: &endpoint,
+                authorization: &bearer_header(&token.value),
+                headers: &[
+                    ("Editor-Version", GITHUB_COPILOT_EDITOR_VERSION),
+                    ("Editor-Plugin-Version", GITHUB_COPILOT_PLUGIN_VERSION),
+                    ("Openai-Intent", "conversation-panel"),
+                    ("Copilot-Integration-Id", "vscode-chat"),
+                    ("X-GitHub-Api-Version", GITHUB_API_VERSION),
+                    ("X-Vscode-User-Agent-Library-Version", "electron-fetch"),
+                    ("User-Agent", GITHUB_COPILOT_USER_AGENT),
+                ],
+                payload,
+                provider,
+                call_ids: if responses_api {
+                    Some(&mut self.responses_call_ids)
+                } else {
+                    None
+                },
+                timeouts: StreamTimeouts::default(),
             },
-            StreamTimeouts::default(),
             cancel,
             sink,
         );

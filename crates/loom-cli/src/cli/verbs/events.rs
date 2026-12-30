@@ -171,11 +171,14 @@ pub(super) async fn events<C: Client>(
                 continue;
             }
             let projected = text::render(&envelope.event, args.max_bytes);
-            emit_event(
+            let mut target = EventEmitTarget {
                 out,
-                &mut rendered,
+                rendered: &mut rendered,
                 json_output,
-                args.format,
+                format: args.format,
+            };
+            emit_event(
+                &mut target,
                 envelope,
                 page.stream_epoch.as_deref(),
                 &projected,
@@ -315,11 +318,14 @@ pub(super) async fn peek<C: Client>(
     for envelope in &events {
         let projected = text::render(&envelope.event, args.max_bytes);
         let at = text::event_time(&envelope.event).unwrap_or(read_at);
-        emit_event(
+        let mut target = EventEmitTarget {
             out,
-            &mut rendered,
-            invocation.globals.json,
-            args.format,
+            rendered: &mut rendered,
+            json_output: invocation.globals.json,
+            format: args.format,
+        };
+        emit_event(
+            &mut target,
             envelope,
             stream_epoch.as_deref(),
             &projected,
@@ -390,20 +396,23 @@ impl Gap {
 /// `at` is the time `peek` reports for the line: text carries it before the kind
 /// and JSON adds it as `at`. `events` passes `None` and keeps its documented
 /// `<seq> <kind> <body>` shape.
-#[allow(clippy::too_many_arguments)]
-fn emit_event(
-    out: &mut dyn Write,
-    rendered: &mut Vec<Value>,
+struct EventEmitTarget<'a> {
+    out: &'a mut dyn Write,
+    rendered: &'a mut Vec<Value>,
     json_output: bool,
     format: Format,
+}
+
+fn emit_event(
+    target: &mut EventEmitTarget<'_>,
     envelope: &ServerEventEnvelope,
     stream_epoch: Option<&str>,
     projected: &Rendered,
     at: Option<Timestamp>,
 ) -> Result<(), Failure> {
     let at_text = at.map(text::format_timestamp);
-    if json_output {
-        rendered.push(json_event(
+    if target.json_output {
+        target.rendered.push(json_event(
             envelope,
             stream_epoch,
             projected,
@@ -411,13 +420,13 @@ fn emit_event(
         ));
         return Ok(());
     }
-    match format {
+    match target.format {
         Format::Text => match at {
-            Some(at) => emit(out, &text::line_at(envelope.sequence, at, projected)),
-            None => emit(out, &text::line(envelope.sequence, projected)),
+            Some(at) => emit(target.out, &text::line_at(envelope.sequence, at, projected)),
+            None => emit(target.out, &text::line(envelope.sequence, projected)),
         },
         Format::Jsonl => emit(
-            out,
+            target.out,
             &format!(
                 "{}\n",
                 json_event(envelope, stream_epoch, projected, at_text.as_deref())

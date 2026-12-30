@@ -1,24 +1,47 @@
 use super::*;
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct ConnectionInitOptions {
+    pub(crate) workspace_root: PathBuf,
+    pub(crate) demo_workspace: bool,
+    pub(crate) remote_cleanup_guard: Option<ConnectionCleanupGuard>,
+    pub(crate) discover_models: bool,
+    pub(crate) server_protocol_version: Option<ProtocolVersion>,
+    pub(crate) backend_endpoint: Option<String>,
+    pub(crate) local_worker: bool,
+}
+
+pub(super) struct PreLoginInit {
+    pub(super) node_status: WorkerNodeStatus,
+    pub(super) workspace_config: WorkspaceConfig,
+    pub(super) server_protocol_version: Option<ProtocolVersion>,
+    pub(super) backend_endpoint: Option<String>,
+    pub(super) github_sign_in_available: bool,
+    pub(super) local_directory_sources_available: bool,
+    pub(super) browser_client: bool,
+}
 use crate::preferences::UiPreferences;
 
 impl LoomView {
     /// The bootstrap constructor threads the negotiated backend metadata into
     /// the view alongside the transport details, so it takes one argument per
     /// startup concern rather than a bag struct.
-    #[allow(clippy::too_many_arguments)]
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn initialize_from_connection(
         options: &UiOptions,
         connection: ClientConnection,
-        workspace_root: PathBuf,
-        demo_workspace: bool,
-        mut remote_cleanup_guard: Option<ConnectionCleanupGuard>,
         focus_handle: FocusHandle,
-        discover_models: bool,
-        server_protocol_version: Option<ProtocolVersion>,
-        backend_endpoint: Option<String>,
-        local_worker: bool,
+        init: ConnectionInitOptions,
     ) -> Result<Self, LoomError> {
+        let ConnectionInitOptions {
+            workspace_root,
+            demo_workspace,
+            mut remote_cleanup_guard,
+            discover_models,
+            server_protocol_version,
+            backend_endpoint,
+            local_worker,
+        } = init;
         let node_status = worker_node_status(&connection, None)?;
         let default_backend_node_id = node_status.node_id.clone();
         let mut workspaces = list_workspaces(&connection)?;
@@ -345,18 +368,20 @@ impl LoomView {
     /// the view starts with no workspace state and shows the sign-in prompt in
     /// place of the composer. Signing in then runs the same load path a
     /// successful connect uses.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn new_pre_login(
         connection: ClientConnection,
-        node_status: WorkerNodeStatus,
-        workspace_config: WorkspaceConfig,
-        server_protocol_version: Option<ProtocolVersion>,
-        backend_endpoint: Option<String>,
-        github_sign_in_available: bool,
-        local_directory_sources_available: bool,
-        browser_client: bool,
         focus_handle: FocusHandle,
+        init: PreLoginInit,
     ) -> Self {
+        let PreLoginInit {
+            node_status,
+            workspace_config,
+            server_protocol_version,
+            backend_endpoint,
+            github_sign_in_available,
+            local_directory_sources_available,
+            browser_client,
+        } = init;
         let default_backend_node_id = node_status.node_id.clone();
         let worker_nodes = initial_worker_nodes(
             node_status,

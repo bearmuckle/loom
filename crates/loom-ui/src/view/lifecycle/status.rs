@@ -1,5 +1,16 @@
 use super::*;
 
+pub(crate) struct ReconnectedStartupTransport {
+    pub(crate) connection: ClientConnection,
+    pub(crate) node_status: WorkerNodeStatus,
+    pub(crate) protocol_version: ProtocolVersion,
+    pub(crate) endpoint_url: Option<String>,
+    pub(crate) offers_sign_in: bool,
+    pub(crate) unsigned: bool,
+    pub(crate) remembered: Option<loom_core::ParticipantIdentity>,
+    pub(crate) silent: bool,
+}
+
 const CONNECTION_RESTORED_BANNER: &str = "Worker connection restored";
 const RESTORED_BANNER_DISMISS_MILLIS: u64 = 4_000;
 
@@ -265,19 +276,21 @@ impl LoomView {
     /// If the worker restarted with a new process `node_id`, every map keyed by
     /// the previous primary node id is remapped so follow-up polls, pushes, and
     /// prompts keep targeting the same sessions.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply_reconnected_startup_transport(
         &mut self,
-        connection: ClientConnection,
-        node_status: WorkerNodeStatus,
-        protocol_version: ProtocolVersion,
-        endpoint_url: Option<String>,
-        offers_sign_in: bool,
-        unsigned: bool,
-        remembered: Option<loom_core::ParticipantIdentity>,
-        silent: bool,
+        transport: ReconnectedStartupTransport,
         cx: &mut Context<Self>,
     ) {
+        let ReconnectedStartupTransport {
+            connection,
+            node_status,
+            protocol_version,
+            endpoint_url,
+            offers_sign_in,
+            unsigned,
+            remembered,
+            silent,
+        } = transport;
         let old_connection = std::mem::replace(&mut self.connection, connection.clone());
         #[cfg(not(target_family = "wasm"))]
         cx.background_spawn(async move {
@@ -537,14 +550,16 @@ impl LoomView {
                 match reached {
                     Ok(reconnected) if !reconnected.pre_login && view.can_reconnect_in_place() => {
                         view.apply_reconnected_startup_transport(
-                            reconnected.connection,
-                            reconnected.node_status,
-                            reconnected.protocol_version,
-                            Some(startup.url),
-                            reconnected.offers_sign_in,
-                            reconnected.unsigned,
-                            reconnected.remembered,
-                            silent,
+                            ReconnectedStartupTransport {
+                                connection: reconnected.connection,
+                                node_status: reconnected.node_status,
+                                protocol_version: reconnected.protocol_version,
+                                endpoint_url: Some(startup.url),
+                                offers_sign_in: reconnected.offers_sign_in,
+                                unsigned: reconnected.unsigned,
+                                remembered: reconnected.remembered,
+                                silent,
+                            },
                             cx,
                         );
                     }

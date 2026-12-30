@@ -218,27 +218,31 @@ impl LoomView {
             );
             Self::new_pre_login(
                 connection.clone(),
-                node_status,
-                WorkspaceConfig::default(),
-                server_protocol_version,
-                backend_endpoint,
-                offers_sign_in,
-                local_worker,
-                false,
                 focus_handle,
+                super::init::PreLoginInit {
+                    node_status,
+                    workspace_config: WorkspaceConfig::default(),
+                    server_protocol_version,
+                    backend_endpoint,
+                    github_sign_in_available: offers_sign_in,
+                    local_directory_sources_available: local_worker,
+                    browser_client: false,
+                },
             )
         } else {
             Self::initialize_from_connection(
                 options,
                 connection,
-                workspace_root,
-                false,
-                remote_cleanup_guard.take(),
                 focus_handle,
-                true,
-                server_protocol_version,
-                backend_endpoint,
-                local_worker,
+                super::init::ConnectionInitOptions {
+                    workspace_root,
+                    demo_workspace: false,
+                    remote_cleanup_guard: remote_cleanup_guard.take(),
+                    discover_models: true,
+                    server_protocol_version,
+                    backend_endpoint,
+                    local_worker,
+                },
             )?
         };
         if unsigned {
@@ -446,14 +450,16 @@ impl LoomView {
                         let mut built = if pre_login {
                             Ok(LoomView::new_pre_login(
                                 connection,
-                                node_status,
-                                WorkspaceConfig::default(),
-                                Some(negotiation.protocol_version),
-                                Some(url.clone()),
-                                offers_sign_in,
-                                local,
-                                false,
                                 focus_handle.clone(),
+                                super::init::PreLoginInit {
+                                    node_status,
+                                    workspace_config: WorkspaceConfig::default(),
+                                    server_protocol_version: Some(negotiation.protocol_version),
+                                    backend_endpoint: Some(url.clone()),
+                                    github_sign_in_available: offers_sign_in,
+                                    local_directory_sources_available: local,
+                                    browser_client: false,
+                                },
                             ))
                         } else {
                             workspace_root_for(&options, local).and_then(|workspace_root| {
@@ -461,14 +467,16 @@ impl LoomView {
                                 let mut initialized = LoomView::initialize_from_connection(
                                     &options,
                                     connection,
-                                    workspace_root,
-                                    false,
-                                    Some(guard),
                                     focus_handle.clone(),
-                                    true,
-                                    Some(negotiation.protocol_version),
-                                    Some(url.clone()),
-                                    local,
+                                    super::init::ConnectionInitOptions {
+                                        workspace_root,
+                                        demo_workspace: false,
+                                        remote_cleanup_guard: Some(guard),
+                                        discover_models: true,
+                                        server_protocol_version: Some(negotiation.protocol_version),
+                                        backend_endpoint: Some(url.clone()),
+                                        local_worker: local,
+                                    },
                                 )?;
                                 initialized.github.sign_in_available = offers_sign_in;
                                 Ok(initialized)

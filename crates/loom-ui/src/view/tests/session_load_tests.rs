@@ -171,14 +171,16 @@ fn reopening_a_session_with_a_concurrent_event_restores_durable_run_state(cx: &m
         let mut view = LoomView::initialize_from_connection(
             &options,
             view_connection,
-            PathBuf::new(),
-            false,
-            None,
             cx.focus_handle(),
-            false,
-            Some(protocol_version),
-            None,
-            true,
+            crate::view::lifecycle::init::ConnectionInitOptions {
+                workspace_root: PathBuf::new(),
+                demo_workspace: false,
+                remote_cleanup_guard: None,
+                discover_models: false,
+                server_protocol_version: Some(protocol_version),
+                backend_endpoint: None,
+                local_worker: true,
+            },
         )
         .unwrap();
         view.owned_backend = Some(backend);
@@ -433,14 +435,16 @@ pub(super) fn open_selected_session_view(
         let mut view = LoomView::initialize_from_connection(
             &options,
             connection,
-            PathBuf::new(),
-            false,
-            None,
             cx.focus_handle(),
-            false,
-            Some(protocol_version),
-            None,
-            true,
+            crate::view::lifecycle::init::ConnectionInitOptions {
+                workspace_root: PathBuf::new(),
+                demo_workspace: false,
+                remote_cleanup_guard: None,
+                discover_models: false,
+                server_protocol_version: Some(protocol_version),
+                backend_endpoint: None,
+                local_worker: true,
+            },
         )
         .unwrap();
         view.owned_backend = Some(backend);
@@ -713,14 +717,16 @@ fn reopening_a_finished_session_reads_its_transcript_from_the_cache(cx: &mut Tes
         let mut view = LoomView::initialize_from_connection(
             &options,
             view_connection,
-            PathBuf::new(),
-            false,
-            None,
             cx.focus_handle(),
-            false,
-            Some(protocol_version),
-            None,
-            true,
+            crate::view::lifecycle::init::ConnectionInitOptions {
+                workspace_root: PathBuf::new(),
+                demo_workspace: false,
+                remote_cleanup_guard: None,
+                discover_models: false,
+                server_protocol_version: Some(protocol_version),
+                backend_endpoint: None,
+                local_worker: true,
+            },
         )
         .unwrap();
         view.owned_backend = Some(backend);

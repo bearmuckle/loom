@@ -568,17 +568,17 @@ fn project_agents_summary(
             let actions_menu_open =
                 window
                     .use_keyed_state(("project-agents-actions-open", row_index), cx, |_, _| false);
-            project_agent_status_panel(
+            project_agent_status_panel(ProjectAgentStatusPanel {
                 row_index,
-                &agents,
+                agents: &agents,
                 root_session_id,
                 touch,
-                &panel_data,
-                &panel_view,
-                &popover,
-                &actions_menu_open,
-                window.text_style().line_height,
-            )
+                data: &panel_data,
+                view: &panel_view,
+                popover: &popover,
+                actions_menu_open: &actions_menu_open,
+                line_height: window.text_style().line_height,
+            })
         })
 }
 
@@ -588,18 +588,30 @@ fn project_agents_summary(
 /// A row opens that agent's transcript. Its trailing ellipsis opens the agent's
 /// child controls, which stay a menu because a menu is the right control for
 /// actions.
-#[allow(clippy::too_many_arguments)]
-fn project_agent_status_panel(
+struct ProjectAgentStatusPanel<'a> {
     row_index: usize,
-    agents: &[ProjectAgentRow],
+    agents: &'a [ProjectAgentRow],
     root_session_id: AgentSessionId,
     touch: bool,
-    data: &Rc<ProjectListData>,
-    view: &Entity<LoomView>,
-    popover: &Entity<PopoverState>,
-    actions_menu_open: &Entity<bool>,
+    data: &'a Rc<ProjectListData>,
+    view: &'a Entity<LoomView>,
+    popover: &'a Entity<PopoverState>,
+    actions_menu_open: &'a Entity<bool>,
     line_height: gpui_kit::DefiniteLength,
-) -> gpui_kit::AnyElement {
+}
+
+fn project_agent_status_panel(panel: ProjectAgentStatusPanel<'_>) -> gpui_kit::AnyElement {
+    let ProjectAgentStatusPanel {
+        row_index,
+        agents,
+        root_session_id,
+        touch,
+        data,
+        view,
+        popover,
+        actions_menu_open,
+        line_height,
+    } = panel;
     let dismiss = popover.clone();
     let menu_open = actions_menu_open.clone();
     let mut panel = div()

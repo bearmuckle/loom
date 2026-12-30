@@ -473,14 +473,17 @@ impl LoomView {
             cleanup_guard.disarm();
             let mut view = Self::new_pre_login(
                 connection,
-                node_status,
-                WorkspaceConfig::default(),
-                Some(negotiation.protocol_version),
-                (!options.remote().is_empty()).then(|| options.remote().to_owned()),
-                github_sign_in_available,
-                false,
-                true,
                 focus_handle,
+                super::init::PreLoginInit {
+                    node_status,
+                    workspace_config: WorkspaceConfig::default(),
+                    server_protocol_version: Some(negotiation.protocol_version),
+                    backend_endpoint: (!options.remote().is_empty())
+                        .then(|| options.remote().to_owned()),
+                    github_sign_in_available,
+                    local_directory_sources_available: false,
+                    browser_client: true,
+                },
             );
             if let Some(identity) = remembered {
                 view.remember_identity(default_backend_node_id, identity);

@@ -580,14 +580,16 @@ impl LoomView {
                         remembered,
                     )) => {
                         view.apply_reconnected_startup_transport(
-                            connection,
-                            node_status,
-                            protocol_version,
-                            Some(url),
-                            offers_sign_in,
-                            unsigned,
-                            remembered,
-                            silent,
+                            super::status::ReconnectedStartupTransport {
+                                connection,
+                                node_status,
+                                protocol_version,
+                                endpoint_url: Some(url),
+                                offers_sign_in,
+                                unsigned,
+                                remembered,
+                                silent,
+                            },
                             cx,
                         );
                     }
@@ -604,14 +606,16 @@ impl LoomView {
                         let node_id = node_status.node_id.clone();
                         let mut pre_login_view = LoomView::new_pre_login(
                             connection,
-                            node_status,
-                            WorkspaceConfig::default(),
-                            Some(protocol_version),
-                            Some(url),
-                            offers_sign_in,
-                            false,
-                            true,
                             focus_handle,
+                            super::init::PreLoginInit {
+                                node_status,
+                                workspace_config: WorkspaceConfig::default(),
+                                server_protocol_version: Some(protocol_version),
+                                backend_endpoint: Some(url),
+                                github_sign_in_available: offers_sign_in,
+                                local_directory_sources_available: false,
+                                browser_client: true,
+                            },
                         );
                         if let Some(identity) = remembered {
                             pre_login_view.remember_identity(node_id, identity);

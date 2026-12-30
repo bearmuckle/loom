@@ -82,11 +82,11 @@ mod auth;
 mod backend;
 mod build_cache;
 
-pub use backend::join_remote_fleet;
 use backend::{
     CachedMirrorRefresh, FleetService, MirrorFreshness, ProcessService, RepositoryService,
     RunService, SessionFilesystemService, SessionService, WorkspaceService,
 };
+pub use backend::{RemoteFleetJoin, join_remote_fleet};
 mod connection;
 mod deployment;
 mod dispatch;

@@ -834,20 +834,30 @@ fn cleanup_disposition(disposition: WorktreeDisposition) -> ProjectWorktreeClean
 /// cascade and report the worktrees a force deletion discards before it sends
 /// the irreversible request. The pre-read keeps a fresh id: it is a lookup, not
 /// the mutation `--request-id` keys. A non-archived session is still refused by
+pub(super) struct DeleteOptions {
+    pub(super) session_id: AgentSessionId,
+    pub(super) force: bool,
+    pub(super) yes: bool,
+    pub(super) require_project_root: bool,
+    pub(super) request_id: Option<RequestId>,
+}
+
 /// the worker, which is the authority on which sessions may be deleted.
 /// `project delete` additionally requires the id to name a project root, so a
 /// mistyped id is refused instead of quietly deleting one session.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn delete<C: Client>(
     client: &mut C,
     invocation: &Invocation,
-    session_id: AgentSessionId,
-    force: bool,
-    yes: bool,
-    require_project_root: bool,
-    request_id: Option<RequestId>,
+    options: DeleteOptions,
     out: &mut dyn Write,
 ) -> Result<Outcome, Failure> {
+    let DeleteOptions {
+        session_id,
+        force,
+        yes,
+        require_project_root,
+        request_id,
+    } = options;
     let mut caller = Caller::new(client);
     handshake(&mut caller, &invocation.verb).await?;
     // The caller's key, when it named one, is the deletion's id: a repeated

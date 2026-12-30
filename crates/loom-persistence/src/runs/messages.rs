@@ -46,18 +46,31 @@ pub(crate) fn decode_stored_attempts(payload: &str) -> Result<Vec<StoredToolAtte
     })
 }
 
+/// Parameters for [`upsert_stored_attempt`].
+pub(crate) struct StoredAttemptUpsert<'a> {
+    pub(crate) run_id_bytes: &'a [u8],
+    pub(crate) call_id: ToolCallId,
+    pub(crate) activity_id: ActivityId,
+    pub(crate) state: AgentToolAttemptState,
+    pub(crate) started_at: i64,
+    pub(crate) completed_at: Option<i64>,
+    pub(crate) result: Option<ToolResult>,
+}
+
 /// Inserts or updates one execution attempt on its logical tool call.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn upsert_stored_attempt(
     transaction: &Transaction<'_>,
-    run_id_bytes: &[u8],
-    call_id: ToolCallId,
-    activity_id: ActivityId,
-    state: AgentToolAttemptState,
-    started_at: i64,
-    completed_at: Option<i64>,
-    result: Option<ToolResult>,
+    attempt: StoredAttemptUpsert<'_>,
 ) -> Result<()> {
+    let StoredAttemptUpsert {
+        run_id_bytes,
+        call_id,
+        activity_id,
+        state,
+        started_at,
+        completed_at,
+        result,
+    } = attempt;
     let payload: Option<String> = transaction
         .query_row(
             "SELECT attempts FROM run_tool_calls WHERE run_id=?1 AND tool_call_id=?2",

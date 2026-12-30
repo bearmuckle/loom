@@ -854,11 +854,13 @@ pub(crate) async fn run<C: Client>(
             operator::delete(
                 client,
                 invocation,
-                session_id(session)?,
-                *force,
-                *yes,
-                false,
-                *request_id,
+                operator::DeleteOptions {
+                    session_id: session_id(session)?,
+                    force: *force,
+                    yes: *yes,
+                    require_project_root: false,
+                    request_id: *request_id,
+                },
                 out,
             )
             .await
@@ -887,11 +889,13 @@ pub(crate) async fn run<C: Client>(
             operator::delete(
                 client,
                 invocation,
-                session_id(session)?,
-                *force,
-                *yes,
-                true,
-                *request_id,
+                operator::DeleteOptions {
+                    session_id: session_id(session)?,
+                    force: *force,
+                    yes: *yes,
+                    require_project_root: true,
+                    request_id: *request_id,
+                },
                 out,
             )
             .await
@@ -951,11 +955,13 @@ pub(crate) async fn run<C: Client>(
             operator::delete(
                 client,
                 invocation,
-                session_id(session)?,
-                *force,
-                *yes,
-                false,
-                *request_id,
+                operator::DeleteOptions {
+                    session_id: session_id(session)?,
+                    force: *force,
+                    yes: *yes,
+                    require_project_root: false,
+                    request_id: *request_id,
+                },
                 out,
             )
             .await

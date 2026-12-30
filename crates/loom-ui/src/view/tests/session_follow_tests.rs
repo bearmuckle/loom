@@ -165,16 +165,18 @@ fn an_idle_viewer_sees_a_run_another_person_started(cx: &mut TestAppContext) {
         let mut view = LoomView::initialize_from_connection(
             &options,
             viewer.clone(),
-            PathBuf::new(),
-            false,
-            None,
             cx.focus_handle(),
-            false,
-            Some(negotiation.protocol_version),
-            // The viewer reached this worker at an address, so another person
-            // can write to the session it is about to open.
-            Some("ws://worker.example:8765".to_owned()),
-            true,
+            crate::view::lifecycle::init::ConnectionInitOptions {
+                workspace_root: PathBuf::new(),
+                demo_workspace: false,
+                remote_cleanup_guard: None,
+                discover_models: false,
+                server_protocol_version: Some(negotiation.protocol_version),
+                // The viewer reached this worker at an address, so another person
+                // can write to the session it is about to open.
+                backend_endpoint: Some("ws://worker.example:8765".to_owned()),
+                local_worker: true,
+            },
         )
         .unwrap();
         // The delayed worker-status poll is not part of this test.

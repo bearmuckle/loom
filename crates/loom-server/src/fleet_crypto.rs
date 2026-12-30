@@ -473,18 +473,31 @@ fn unwrap_dek(
         .map_err(|_| crypto_err("unwrapped DEK is not 32 bytes"))
 }
 
+/// Inputs for [`seal_vault_secret`].
+pub(crate) struct VaultSecretSpec<'a> {
+    pub(crate) secret_id: SecretId,
+    pub(crate) kind: VaultSecretKind,
+    pub(crate) label: String,
+    pub(crate) version: u64,
+    pub(crate) plaintext: &'a [u8],
+    pub(crate) recipients: &'a [(WorkerId, [u8; 32])],
+    pub(crate) updated_at: Timestamp,
+}
+
 /// Seals `plaintext` into a multi-recipient [`VaultSecretEnvelope`].
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn seal_vault_secret(
     fleet_id: &FleetId,
-    secret_id: SecretId,
-    kind: VaultSecretKind,
-    label: String,
-    version: u64,
-    plaintext: &[u8],
-    recipients: &[(WorkerId, [u8; 32])],
-    updated_at: Timestamp,
+    spec: VaultSecretSpec<'_>,
 ) -> Result<VaultSecretEnvelope> {
+    let VaultSecretSpec {
+        secret_id,
+        kind,
+        label,
+        version,
+        plaintext,
+        recipients,
+        updated_at,
+    } = spec;
     let dek = random_bytes::<32>()?;
     let nonce_bytes = random_bytes::<12>()?;
     let key = LessSafeKey::new(
@@ -645,15 +658,17 @@ mod tests {
         let secret_id = SecretId::new();
         let env = seal_vault_secret(
             &fleet_id,
-            secret_id,
-            VaultSecretKind::ProviderApiKey {
-                provider_id: "openai".to_owned(),
+            VaultSecretSpec {
+                secret_id,
+                kind: VaultSecretKind::ProviderApiKey {
+                    provider_id: "openai".to_owned(),
+                },
+                label: "OpenAI API key".to_owned(),
+                version: 1,
+                plaintext: b"sk-secret-1234",
+                recipients: &[(w1, k1.encryption_pubkey()), (w2, k2.encryption_pubkey())],
+                updated_at: Timestamp::from_unix_millis(100),
             },
-            "OpenAI API key".to_owned(),
-            1,
-            b"sk-secret-1234",
-            &[(w1, k1.encryption_pubkey()), (w2, k2.encryption_pubkey())],
-            Timestamp::from_unix_millis(100),
         )
         .unwrap();
 
@@ -686,13 +701,15 @@ mod tests {
         let plain = open_vault_secret(&fleet_id, &with_w3, w1, k1.encryption_seed()).unwrap();
         let rekeyed = seal_vault_secret(
             &fleet_id,
-            secret_id,
-            with_w3.kind.clone(),
-            with_w3.label.clone(),
-            2,
-            &plain,
-            &[(w1, k1.encryption_pubkey()), (w3, k3.encryption_pubkey())],
-            Timestamp::from_unix_millis(200),
+            VaultSecretSpec {
+                secret_id,
+                kind: with_w3.kind.clone(),
+                label: with_w3.label.clone(),
+                version: 2,
+                plaintext: &plain,
+                recipients: &[(w1, k1.encryption_pubkey()), (w3, k3.encryption_pubkey())],
+                updated_at: Timestamp::from_unix_millis(200),
+            },
         )
         .unwrap();
         assert_eq!(

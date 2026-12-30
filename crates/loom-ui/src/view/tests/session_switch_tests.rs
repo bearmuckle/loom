@@ -66,14 +66,16 @@ fn returning_to_a_session_restores_it_without_reloading(cx: &mut TestAppContext)
         let mut view = LoomView::initialize_from_connection(
             &options,
             view_connection,
-            PathBuf::new(),
-            false,
-            None,
             cx.focus_handle(),
-            false,
-            Some(protocol_version),
-            None,
-            true,
+            crate::view::lifecycle::init::ConnectionInitOptions {
+                workspace_root: PathBuf::new(),
+                demo_workspace: false,
+                remote_cleanup_guard: None,
+                discover_models: false,
+                server_protocol_version: Some(protocol_version),
+                backend_endpoint: None,
+                local_worker: true,
+            },
         )
         .unwrap();
         view.owned_backend = Some(backend);

@@ -614,14 +614,16 @@ fn in_place_reconnect_preserves_state_remaps_restarted_node_and_respects_silent_
             resources: empty_resources.clone(),
         };
         view.apply_reconnected_startup_transport(
-            fresh_connection,
-            fresh_status,
-            loom_protocol::CURRENT_PROTOCOL_VERSION,
-            Some("wss://worker.ts.net/ws".to_owned()),
-            true,
-            false,
-            None,
-            true,
+            crate::view::lifecycle::status::ReconnectedStartupTransport {
+                connection: fresh_connection,
+                node_status: fresh_status,
+                protocol_version: loom_protocol::CURRENT_PROTOCOL_VERSION,
+                endpoint_url: Some("wss://worker.ts.net/ws".to_owned()),
+                offers_sign_in: true,
+                unsigned: false,
+                remembered: None,
+                silent: true,
+            },
             cx,
         );
 
@@ -681,14 +683,16 @@ fn in_place_reconnect_preserves_state_remaps_restarted_node_and_respects_silent_
             resources: empty_resources,
         };
         view.apply_reconnected_startup_transport(
-            second_connection,
-            second_status,
-            loom_protocol::CURRENT_PROTOCOL_VERSION,
-            Some("wss://worker.ts.net/ws".to_owned()),
-            true,
-            false,
-            None,
-            false,
+            crate::view::lifecycle::status::ReconnectedStartupTransport {
+                connection: second_connection,
+                node_status: second_status,
+                protocol_version: loom_protocol::CURRENT_PROTOCOL_VERSION,
+                endpoint_url: Some("wss://worker.ts.net/ws".to_owned()),
+                offers_sign_in: true,
+                unsigned: false,
+                remembered: None,
+                silent: false,
+            },
             cx,
         );
         assert!(view.connectivity.reconnecting.is_none());

@@ -25,8 +25,8 @@ use super::*;
 use crate::{
     AuthTokenStore, AuthorizationScope,
     fleet_crypto::{
-        FleetSigningKey, WorkerKeypair, add_recipient_to_vault_secret, generate_prefixed_secret,
-        open_vault_secret, seal_vault_secret, sha256, verify_ed25519,
+        FleetSigningKey, VaultSecretSpec, WorkerKeypair, add_recipient_to_vault_secret,
+        generate_prefixed_secret, open_vault_secret, seal_vault_secret, sha256, verify_ed25519,
     },
 };
 
@@ -113,13 +113,15 @@ impl FleetService {
         let signing_secret_id = SecretId::new();
         let signing_envelope = seal_vault_secret(
             &fleet_id,
-            signing_secret_id,
-            VaultSecretKind::FleetSigningKey,
-            "Fleet signing key".to_owned(),
-            1,
-            signing_key.pkcs8_bytes(),
-            &[(local_worker_id, worker_keys.encryption_pubkey())],
-            now,
+            VaultSecretSpec {
+                secret_id: signing_secret_id,
+                kind: VaultSecretKind::FleetSigningKey,
+                label: "Fleet signing key".to_owned(),
+                version: 1,
+                plaintext: signing_key.pkcs8_bytes(),
+                recipients: &[(local_worker_id, worker_keys.encryption_pubkey())],
+                updated_at: now,
+            },
         )?;
         let vault_entry = signing_key.sign_entry(
             &fleet_id,
@@ -559,13 +561,15 @@ impl InProcessBackend {
             };
             let envelope = seal_vault_secret(
                 &fleet_id,
-                secret_id,
-                kind,
-                label,
-                version,
-                plaintext,
-                &recipients,
-                Timestamp::now(),
+                VaultSecretSpec {
+                    secret_id,
+                    kind,
+                    label,
+                    version,
+                    plaintext,
+                    recipients: &recipients,
+                    updated_at: Timestamp::now(),
+                },
             )?;
             let clock = guard.state.next_clock();
             let signed = signing_key.sign_entry(
@@ -847,13 +851,15 @@ impl InProcessBackend {
                 ) {
                     let rekeyed = seal_vault_secret(
                         &fleet_id,
-                        secret_id,
-                        entry.value.kind.clone(),
-                        entry.value.label.clone(),
-                        entry.value.version.saturating_add(1),
-                        &plain,
-                        &remaining_recipients,
-                        now,
+                        VaultSecretSpec {
+                            secret_id,
+                            kind: entry.value.kind.clone(),
+                            label: entry.value.label.clone(),
+                            version: entry.value.version.saturating_add(1),
+                            plaintext: &plain,
+                            recipients: &remaining_recipients,
+                            updated_at: now,
+                        },
                     )?;
                     let vclock = guard.state.next_clock();
                     let signed_env = signing_key.sign_entry(
@@ -1237,13 +1243,15 @@ impl InProcessBackend {
                 if env.kind == VaultSecretKind::FleetSigningKey && env.is_active() {
                     env = seal_vault_secret(
                         &fleet_id,
-                        sid,
-                        VaultSecretKind::FleetSigningKey,
-                        env.label,
-                        env.version.saturating_add(1),
-                        new_key.pkcs8_bytes(),
-                        &recipients,
-                        now,
+                        VaultSecretSpec {
+                            secret_id: sid,
+                            kind: VaultSecretKind::FleetSigningKey,
+                            label: env.label,
+                            version: env.version.saturating_add(1),
+                            plaintext: new_key.pkcs8_bytes(),
+                            recipients: &recipients,
+                            updated_at: now,
+                        },
                     )?;
                 }
                 let c = guard.state.next_clock();
@@ -1417,19 +1425,31 @@ async fn push_fleet_state_to_url(
     }
 }
 
+/// Parameters for [`join_remote_fleet`].
+pub struct RemoteFleetJoin<'a> {
+    pub sponsor_url: &'a str,
+    pub enroll_code: &'a str,
+    pub worker_id: WorkerId,
+    pub name: String,
+    pub endpoints: Vec<WorkerEndpoint>,
+    pub signing_pubkey: [u8; 32],
+    pub encryption_pubkey: [u8; 32],
+    pub allow_insecure_remote: bool,
+}
+
 /// Executes a pre-auth `FleetRequest::JoinFleet` against `sponsor_url` and
 /// returns the signed `FleetState` (with `FleetVault` wrapped for this worker).
-#[allow(clippy::too_many_arguments)]
-pub async fn join_remote_fleet(
-    sponsor_url: &str,
-    enroll_code: &str,
-    worker_id: WorkerId,
-    name: String,
-    endpoints: Vec<WorkerEndpoint>,
-    signing_pubkey: [u8; 32],
-    encryption_pubkey: [u8; 32],
-    allow_insecure_remote: bool,
-) -> Result<FleetState> {
+pub async fn join_remote_fleet(join: RemoteFleetJoin<'_>) -> Result<FleetState> {
+    let RemoteFleetJoin {
+        sponsor_url,
+        enroll_code,
+        worker_id,
+        name,
+        endpoints,
+        signing_pubkey,
+        encryption_pubkey,
+        allow_insecure_remote,
+    } = join;
     let mut client = crate::WebSocketTransport::new(sponsor_url, "")
         .with_insecure_remote_allowed(allow_insecure_remote)
         .connect()

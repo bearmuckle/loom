@@ -444,13 +444,15 @@ pub(crate) fn save_run_tool_activity_delta(
     let completed_at = activity.completed_at.map(encode_timestamp).transpose()?;
     upsert_stored_attempt(
         transaction,
-        run_id_bytes.as_slice(),
-        call.id,
-        activity.id,
-        state,
-        started_at,
-        completed_at,
-        result.cloned(),
+        super::messages::StoredAttemptUpsert {
+            run_id_bytes: run_id_bytes.as_slice(),
+            call_id: call.id,
+            activity_id: activity.id,
+            state,
+            started_at,
+            completed_at,
+            result: result.cloned(),
+        },
     )
 }
 

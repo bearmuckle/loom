@@ -570,14 +570,16 @@ fn a_worker_feed_brings_another_clients_rename_into_the_tree(cx: &mut TestAppCon
         let mut view = LoomView::initialize_from_connection(
             &options,
             viewer.clone(),
-            PathBuf::new(),
-            false,
-            None,
             cx.focus_handle(),
-            false,
-            Some(negotiation.protocol_version),
-            None,
-            true,
+            crate::view::lifecycle::init::ConnectionInitOptions {
+                workspace_root: PathBuf::new(),
+                demo_workspace: false,
+                remote_cleanup_guard: None,
+                discover_models: false,
+                server_protocol_version: Some(negotiation.protocol_version),
+                backend_endpoint: None,
+                local_worker: true,
+            },
         )
         .unwrap();
         // The delayed worker-status poll is not part of this test.
@@ -797,14 +799,16 @@ fn a_restored_session_returns_to_the_tree(cx: &mut TestAppContext) {
         LoomView::initialize_from_connection(
             &options,
             viewer.clone(),
-            PathBuf::new(),
-            false,
-            None,
             cx.focus_handle(),
-            false,
-            Some(negotiation.protocol_version),
-            None,
-            true,
+            crate::view::lifecycle::init::ConnectionInitOptions {
+                workspace_root: PathBuf::new(),
+                demo_workspace: false,
+                remote_cleanup_guard: None,
+                discover_models: false,
+                server_protocol_version: Some(negotiation.protocol_version),
+                backend_endpoint: None,
+                local_worker: true,
+            },
         )
         .unwrap()
     });
