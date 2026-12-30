@@ -35,7 +35,7 @@ pub(crate) struct ArchivedSessionEntry {
 pub(crate) enum ArchivedDeletionDeadline {
     /// The sweep may delete the row at this millisecond timestamp.
     At(u64),
-    /// No member has a retention window, so nothing deletes the row on its own.
+    /// General archive retention is off, so nothing deletes the row on its own.
     KeptIndefinitely,
     /// A reason the row cannot be swept yet, checked before any window.
     Blocked(String),
@@ -512,13 +512,14 @@ fn task_is_terminal(status: loom_core::DelegatedTaskStatus) -> bool {
 /// A project that still holds a task which is not terminal, or a member whose
 /// archive time is ahead of the clock, blocks the row rather than dating it:
 /// the sweep would not take it anyway, and a countdown would read as a promise.
-/// Otherwise the earliest window any member has dates the row, a root member
-/// reading the general window and every other member the sub-agent window. A
-/// row no member has a window for is kept indefinitely.
+/// Otherwise the general retention window dates the whole row: members of an
+/// archived project or sub-project are swept with their project rather than by
+/// the sub-agent window, so the row is eligible once every archived member is
+/// past the general window. When general retention is off, the row is kept
+/// indefinitely.
 fn archived_row_deadline(
     members: &[&ArchivedSessionEntry],
     tasks: &[loom_core::DelegatedTaskRecord],
-    root_session_id: Option<AgentSessionId>,
     retention: &RetentionPolicyState,
     now_millis: u64,
 ) -> ArchivedDeletionDeadline {
@@ -539,28 +540,24 @@ fn archived_row_deadline(
     let RetentionPolicyState::Available(policy) = retention else {
         return ArchivedDeletionDeadline::Unknown;
     };
-    let mut earliest: Option<u64> = None;
-    for member in members {
-        let window = if Some(member.session.id) == root_session_id {
-            policy.retention()
-        } else {
-            policy.sub_agent_retention()
-        };
-        let Some(window) = window else {
-            continue;
-        };
-        let window_millis = u64::try_from(window.as_millis()).unwrap_or(u64::MAX);
-        let at = member
-            .session
-            .updated_at
-            .as_unix_millis()
-            .saturating_add(window_millis);
-        earliest = Some(earliest.map_or(at, |current| current.min(at)));
-    }
-    earliest.map_or(
-        ArchivedDeletionDeadline::KeptIndefinitely,
-        ArchivedDeletionDeadline::At,
-    )
+    let Some(window) = policy.retention() else {
+        return ArchivedDeletionDeadline::KeptIndefinitely;
+    };
+    let window_millis = u64::try_from(window.as_millis()).unwrap_or(u64::MAX);
+    members
+        .iter()
+        .map(|member| {
+            member
+                .session
+                .updated_at
+                .as_unix_millis()
+                .saturating_add(window_millis)
+        })
+        .max()
+        .map_or(
+            ArchivedDeletionDeadline::KeptIndefinitely,
+            ArchivedDeletionDeadline::At,
+        )
 }
 
 /// Groups archived sessions by the project the backend projects for them.
@@ -635,8 +632,9 @@ pub(crate) fn archived_session_groups(
             .map(|entry| entry.session.name.clone())
             .or_else(|| session_names.get(&project.root_session_id).cloned())
             .unwrap_or_else(|| format!("Project {}", short_session_id(project.root_session_id)));
-        // The deletion removes the whole tree, so every archived member dates
-        // the row: a sub-agent's shorter window can come due before the root's.
+        // The deletion removes the whole tree once every archived member is
+        // past the general window; members of an archived project are not swept
+        // by the sub-agent window.
         let archived_members = project
             .agents
             .iter()
@@ -653,7 +651,6 @@ pub(crate) fn archived_session_groups(
                 deadline: archived_row_deadline(
                     &archived_members,
                     &project.tasks,
-                    Some(project.root_session_id),
                     retention,
                     now_millis,
                 ),
@@ -690,13 +687,7 @@ pub(crate) fn archived_session_groups(
                     age: archived_age_label(entry.session.updated_at.as_unix_millis(), now_millis),
                     // A session no project covers is the root of its own tree,
                     // so the general window applies to it.
-                    deadline: archived_row_deadline(
-                        &[entry],
-                        &[],
-                        Some(entry.session.id),
-                        retention,
-                        now_millis,
-                    ),
+                    deadline: archived_row_deadline(&[entry], &[], retention, now_millis),
                     session_count: 1,
                     is_project: false,
                 })

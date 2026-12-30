@@ -827,6 +827,77 @@ fn a_sweep_leaves_the_members_of_an_archived_project_to_the_project_window() {
 }
 
 #[test]
+fn a_sweep_applies_the_general_window_to_an_archived_sub_project_not_the_sub_agent_window() {
+    let tree = project_tree("sub-project-retention");
+    let sub_project_id = match tree
+        .connection
+        .request(RequestEnvelope::new(ClientRequest::Project(
+            ProjectRequest::CreateSubProject {
+                parent_session_id: tree.root_id,
+                name: "Branch out".to_owned(),
+            },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Project(ProjectResponse::SubProjectCreated { session, .. }) => session.id,
+        response => panic!("unexpected sub project response: {response:?}"),
+    };
+    let sub_project_tree = ProjectTree {
+        temp: tree.temp.clone(),
+        backend: Arc::clone(&tree.backend),
+        connection: tree.backend.connect(),
+        workspace_id: tree.workspace_id,
+        root_id: sub_project_id,
+        project_id: ProjectId::from_uuid(*sub_project_id.as_uuid()),
+    };
+    negotiate(&sub_project_tree.connection);
+    let (sub_agent_id, _) = durable_terminal_child(&sub_project_tree, "child");
+
+    archive_session(&tree.connection, sub_project_id);
+    assert_eq!(
+        session_state(&tree.backend, sub_project_id),
+        Some(AgentSessionState::Archived)
+    );
+    assert_eq!(
+        session_state(&tree.backend, sub_agent_id),
+        Some(AgentSessionState::Archived)
+    );
+
+    // Sub-agent retention alone must not delete an archived sub-project or its
+    // archived sub-agents.
+    tree.backend
+        .set_archive_retention(ArchiveRetentionPolicy {
+            retention_ms: None,
+            force_discard_worktrees: true,
+            sub_agent_retention_ms: Some(1),
+        })
+        .unwrap();
+    wait_past_a_one_millisecond_window();
+    let report = tree.backend.sweep_archive_retention().unwrap();
+    assert!(report.deleted_sessions.is_empty());
+    assert!(session_is_present(&tree.backend, sub_project_id));
+    assert!(session_is_present(&tree.backend, sub_agent_id));
+    assert!(session_is_present(&tree.backend, tree.root_id));
+
+    // Once the general window elapses, the archived sub-project and its
+    // sub-agent are swept together while the parent project stays intact.
+    tree.backend
+        .set_archive_retention(enabled_retention(1, true))
+        .unwrap();
+    wait_past_a_one_millisecond_window();
+    let report = tree.backend.sweep_archive_retention().unwrap();
+    assert_eq!(report.deleted_sessions.len(), 2);
+    assert!(report.deleted_sessions.contains(&sub_project_id));
+    assert!(report.deleted_sessions.contains(&sub_agent_id));
+    assert!(!session_is_present(&tree.backend, sub_project_id));
+    assert!(!session_is_present(&tree.backend, sub_agent_id));
+    assert!(session_is_present(&tree.backend, tree.root_id));
+    drop(sub_project_tree);
+    tree.shutdown();
+}
+
+#[test]
 fn a_persistent_backend_with_a_policy_sweeps_at_startup_before_serving() {
     let (temp, database, backend) = persistent_backend("startup");
     let connection = backend.connect();

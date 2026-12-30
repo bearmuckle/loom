@@ -568,20 +568,25 @@ fn deletion_deadlines_render_compactly() {
 }
 
 #[test]
-fn a_project_row_counts_down_to_the_earliest_member_window() {
+fn a_project_or_sub_project_row_follows_the_general_window_not_the_sub_agent_window() {
     let now = 1_700_000_000_000u64;
     let day = 86_400_000u64;
+    let parent_project = loom_core::ProjectId::new();
     let root = AgentSessionId::new();
     let child = AgentSessionId::new();
     let entries = vec![
-        entry(archived_session(root, "Checkout flow", now - day)),
+        entry(archived_session(root, "Sub project", now - day)),
         entry(archived_session(child, "Researcher", now - 60_000)),
     ];
-    // The root keeps a week and the sub-agent ten minutes, so the sub-agent's
-    // shorter window is the one the whole row counts down to.
+    let mut sub_project = project_snapshot(root, &[child]);
+    sub_project.parent_project_id = Some(parent_project);
+
+    // Members of an archived project or sub-project follow the general window,
+    // never the shorter sub-agent window; the tree is eligible once the latest
+    // archived member is past the general window.
     let groups = archived_session_groups(
         &entries,
-        &[project_snapshot(root, &[child])],
+        std::slice::from_ref(&sub_project),
         &BTreeMap::new(),
         now,
         &available_retention(Some(7 * day), Some(600_000)),
@@ -589,14 +594,29 @@ fn a_project_row_counts_down_to_the_earliest_member_window() {
     let deadline = groups[0].rows[0].deadline.clone();
     assert_eq!(
         deadline,
-        ArchivedDeletionDeadline::At(now - 60_000 + 600_000),
-        "the earliest window any member has dates the row"
+        ArchivedDeletionDeadline::At(now - 60_000 + 7 * day),
+        "an archived sub-project row waits for every member to pass the general window"
     );
-    assert_eq!(deadline.label(now), "deletes in 9m");
+    assert_eq!(deadline.label(now), "deletes in 6d");
     // The countdown moves with the clock instead of freezing when the row was
     // built.
-    assert_eq!(deadline.label(now + 480_000), "deletes in 1m");
-    assert_eq!(deadline.label(now + 540_000), "deletes now");
+    assert_eq!(deadline.label(now + 7 * day - 120_000), "deletes in 1m");
+    assert_eq!(deadline.label(now + 7 * day - 60_000), "deletes now");
+
+    // When general retention is off, an archived sub-project with archived
+    // sub-agents is kept indefinitely even if sub-agent retention is enabled.
+    let groups = archived_session_groups(
+        &entries,
+        &[sub_project],
+        &BTreeMap::new(),
+        now,
+        &available_retention(None, Some(600_000)),
+    );
+    assert_eq!(
+        groups[0].rows[0].deadline,
+        ArchivedDeletionDeadline::KeptIndefinitely,
+        "sub-agent retention must not apply to an archived project or sub-project"
+    );
 }
 
 #[test]
@@ -1697,8 +1717,9 @@ fn an_archived_row_renders_its_deadline_and_restore_action(cx: &mut TestAppConte
             .unwrap_or_default()
             .to_owned();
         assert!(deadline.starts_with("deletes in"), "{deadline}");
-        // The project row counts down to its sub-agent's shorter window.
-        assert!(deadline.ends_with('m'), "{deadline}");
+        // The archived project row counts down to the 7-day general window,
+        // not the 10-minute sub-agent window.
+        assert!(deadline.ends_with('d'), "{deadline}");
         assert!(window.find(("archived-session-deadline", 1usize)).visible());
     })
     .unwrap();
@@ -2237,13 +2258,48 @@ fn confirming_a_window_in_the_card_edits_the_draft_and_apply_submits_it(cx: &mut
     })
     .unwrap();
     cx.run_until_parked();
-    let chosen = cx.update(|cx| {
+    cx.update(|cx| {
         let view = view.read(cx);
         let draft = view
             .archived_sessions
             .retention_draft
             .expect("the card holds a draft");
         assert_eq!(draft.retention_ms, Some(14 * 86_400_000));
+        assert_eq!(
+            draft.sub_agent_retention_ms,
+            Some(600_000),
+            "changing the general window must leave the sub-agent window unchanged"
+        );
+        assert!(view.archive_retention_draft_is_dirty());
+    });
+
+    // Confirming a choice in the sub-agent select edits only the sub-agent
+    // window, leaving the general window untouched.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(("archive-retention-window", 1usize)).value(),
+            Some("10 minutes")
+        );
+        window.click(("archive-retention-window", 1usize), cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let chosen = cx.update(|cx| {
+        let view = view.read(cx);
+        let draft = view
+            .archived_sessions
+            .retention_draft
+            .expect("the card holds a draft");
+        assert_eq!(
+            draft.retention_ms,
+            Some(14 * 86_400_000),
+            "changing the sub-agent window must leave the general window unchanged"
+        );
+        assert_eq!(draft.sub_agent_retention_ms, Some(30 * 60_000));
         assert!(view.archive_retention_draft_is_dirty());
         draft
     });
