@@ -29,7 +29,7 @@ impl LoomView {
             "Message the people in this session (not sent to the agent)..."
         } else if presentation.has_pending_input {
             "Answer the agent question..."
-        } else if self.sending_message {
+        } else if self.session.sending_message {
             "Sending direction..."
         } else if self.active_run_id.is_some() {
             "Send follow-up direction, or @name to message people..."
@@ -47,7 +47,7 @@ impl LoomView {
         }
         let height = composer_height(&value, layout.phone);
         let view = cx.entity();
-        let completion_rows = match &self.composer_completion {
+        let completion_rows = match &self.session.composer_completion {
             Some(completion) if completion.kind == CompletionKind::Command => {
                 commands_matching(&completion.query)
                     .into_iter()
@@ -254,7 +254,7 @@ impl LoomView {
                         })
                 },
             ))
-            .when_some(self.composer_completion.clone(), |element, completion| {
+            .when_some(self.session.composer_completion.clone(), |element, completion| {
                 element.child(
                     div()
                         .id("composer-completions")
@@ -300,7 +300,7 @@ impl LoomView {
                                     .on_click(move |_, window, cx| {
                                         view.update(cx, |this, cx| {
                                             if let Some(completion) =
-                                                this.composer_completion.as_mut()
+                                                this.session.composer_completion.as_mut()
                                             {
                                                 completion.selected = index;
                                             }

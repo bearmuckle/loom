@@ -807,7 +807,7 @@ impl LoomView {
         match control {
             SettingsControl::AutoApprove => Switch::new("session-auto-approve-toggle")
                 .checked(self.auto_approve_actions)
-                .disabled(!connected || self.approval_settings_request_in_flight)
+                .disabled(!connected || self.session.approval_settings_request_in_flight)
                 .accessibility_label("Auto-approve non-destructive actions")
                 .on_change(cx.listener(|view, _: &bool, _, cx| {
                     view.toggle_auto_approve_actions(cx);
@@ -816,7 +816,7 @@ impl LoomView {
             SettingsControl::AskBeforeDestructive => {
                 Switch::new("session-ask-before-destructive-toggle")
                     .checked(self.ask_before_destructive_actions)
-                    .disabled(!connected || self.approval_settings_request_in_flight)
+                    .disabled(!connected || self.session.approval_settings_request_in_flight)
                     .accessibility_label("Ask before destructive actions")
                     .on_change(cx.listener(|view, _: &bool, _, cx| {
                         view.toggle_ask_before_destructive_actions(cx);

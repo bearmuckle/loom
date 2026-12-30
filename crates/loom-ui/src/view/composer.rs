@@ -264,7 +264,7 @@ impl LoomView {
     pub(crate) fn refresh_composer_completion(&mut self, cx: &mut Context<Self>) {
         if self.suppress_completion_once {
             self.suppress_completion_once = false;
-            self.composer_completion = None;
+            self.session.composer_completion = None;
             return;
         }
         let value = self
@@ -272,7 +272,7 @@ impl LoomView {
             .as_ref()
             .map(|input| input.read(cx).value().to_string())
             .unwrap_or_default();
-        self.composer_completion = completion_for_value(&value).map(|completion| {
+        self.session.composer_completion = completion_for_value(&value).map(|completion| {
             if completion.kind == CompletionKind::File
                 && !self
                     .people_completion_candidates(&completion.query)
@@ -331,7 +331,7 @@ impl LoomView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(completion) = self.composer_completion.take() else {
+        let Some(completion) = self.session.composer_completion.take() else {
             return;
         };
         let Some(input) = self.composer_input.clone() else {

@@ -39,9 +39,7 @@ impl LoomView {
             .get(&self.active_session.id)
             .copied()
             .unwrap_or(false);
-        self.approval_settings_request_in_flight = false;
-        self.sending_message = false;
-        self.composer_completion = None;
+        self.session.reset_for_session_switch();
         self.model = self
             .session_models
             .get(&self.active_session.id)
@@ -174,7 +172,7 @@ impl LoomView {
                 };
                 let revision = newest_page_revision(
                     self.after_sequence,
-                    self.event_stream_epoch.clone(),
+                    self.session.event_stream_epoch.clone(),
                     self.active_run.as_ref(),
                     run_id,
                 );
@@ -711,7 +709,7 @@ impl LoomView {
         if self.conversation_opening {
             self.start_opening(cx);
         }
-        let mut event_stream_epoch = self.event_stream_epoch.clone();
+        let mut event_stream_epoch = self.session.event_stream_epoch.clone();
         let activity_detail = self.output_detail.activity_detail(self.show_reasoning);
         let snapshot_request = backend.submit(RequestEnvelope::new(ClientRequest::Session(
             SessionRequest::GetAgentSessionInitialState {
@@ -914,7 +912,7 @@ impl LoomView {
                 stream_epoch,
                 ..
             })) => {
-                self.event_stream_epoch = stream_epoch;
+                self.session.event_stream_epoch = stream_epoch;
                 self.rebuild_projection_from_events_after(
                     events,
                     Self::rebuild_cursor_floor(request_cursor, fallback_latest_sequence),
@@ -930,7 +928,7 @@ impl LoomView {
                 stream_epoch,
                 ..
             })) => {
-                self.event_stream_epoch = stream_epoch;
+                self.session.event_stream_epoch = stream_epoch;
                 let snapshot_state = session.state;
                 self.active_session = session;
                 self.session_state = self.active_session.state;

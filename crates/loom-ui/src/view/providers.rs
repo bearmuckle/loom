@@ -622,14 +622,14 @@ impl LoomView {
     }
 
     pub(crate) fn toggle_auto_approve_actions(&mut self, cx: &mut Context<Self>) {
-        if self.approval_settings_request_in_flight || !self.is_connected() {
+        if self.session.approval_settings_request_in_flight || !self.is_connected() {
             return;
         }
         let session_id = self.active_session.id;
         let auto_approve_actions = !self.auto_approve_actions;
         let policy =
             session_approval_policy(auto_approve_actions, self.ask_before_destructive_actions);
-        self.approval_settings_request_in_flight = true;
+        self.session.approval_settings_request_in_flight = true;
         self.dispatch(
             cx,
             ClientRequest::Session(SessionRequest::SetSessionApprovalPolicy {
@@ -641,7 +641,7 @@ impl LoomView {
                 if view.active_session.id != session_id {
                     return;
                 }
-                view.approval_settings_request_in_flight = false;
+                view.session.approval_settings_request_in_flight = false;
                 match response.result {
                     Ok(ServerResponse::Session(SessionResponse::ApprovalPolicy(update))) => {
                         view.auto_approve_actions = auto_approve_actions;
@@ -676,14 +676,14 @@ impl LoomView {
 
     /// Toggles whether destructive actions pause for approval in this session.
     pub(crate) fn toggle_ask_before_destructive_actions(&mut self, cx: &mut Context<Self>) {
-        if self.approval_settings_request_in_flight || !self.is_connected() {
+        if self.session.approval_settings_request_in_flight || !self.is_connected() {
             return;
         }
         let session_id = self.active_session.id;
         let auto_approve_actions = self.auto_approve_actions;
         let ask_before_destructive_actions = !self.ask_before_destructive_actions;
         let policy = session_approval_policy(auto_approve_actions, ask_before_destructive_actions);
-        self.approval_settings_request_in_flight = true;
+        self.session.approval_settings_request_in_flight = true;
         self.dispatch(
             cx,
             ClientRequest::Session(SessionRequest::SetSessionApprovalPolicy {
@@ -698,7 +698,7 @@ impl LoomView {
                 if view.active_session.id != session_id {
                     return;
                 }
-                view.approval_settings_request_in_flight = false;
+                view.session.approval_settings_request_in_flight = false;
                 match response.result {
                     Ok(ServerResponse::Session(SessionResponse::ApprovalPolicy(update))) => {
                         view.ask_before_destructive_actions =

@@ -408,7 +408,7 @@ impl LoomView {
                 session_id: Some(session_id),
                 workspace_id: None,
                 after_sequence: request_cursor,
-                stream_epoch: self.event_stream_epoch.clone(),
+                stream_epoch: self.session.event_stream_epoch.clone(),
             }),
             move |view, response, cx| {
                 if view.active_session.id != session_id {
@@ -454,7 +454,7 @@ impl LoomView {
                 stream_epoch,
                 ..
             })) => {
-                self.event_stream_epoch = stream_epoch;
+                self.session.event_stream_epoch = stream_epoch;
                 // Applying by sequence makes the incremental poll
                 // idempotent: a re-delivered or overlapping batch
                 // contributes nothing because every event at or below
@@ -506,7 +506,7 @@ impl LoomView {
         session: AgentSessionSnapshot,
         stream_epoch: Option<String>,
     ) {
-        self.event_stream_epoch = stream_epoch;
+        self.session.event_stream_epoch = stream_epoch;
         self.active_session = session;
         self.reset_projection();
         self.sync_session_state(self.active_session.state);
@@ -625,7 +625,7 @@ impl LoomView {
                 }
                 if view.page_hidden || !view.session_events_should_poll() {
                     view.run_poll_scheduled = false;
-                } else if view.transcript_loading || view.conversation_opening {
+                } else if view.session.transcript_loading || view.conversation_opening {
                     // A transcript page rebuild replaces the message portion of
                     // the timeline. Defer draining the event stream until the
                     // page has been applied, or events consumed in the meantime

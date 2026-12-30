@@ -78,7 +78,7 @@ impl Render for TimelineView {
                 item_count,
                 session_changed,
                 timeline_revision,
-                parent_state.transcript_prepend_count,
+                parent_state.session.transcript_prepend_count,
                 parent_state.conversation_opening,
             )
         };
@@ -91,7 +91,7 @@ impl Render for TimelineView {
         );
         if prepend_count > 0 {
             self.parent
-                .update(cx, |view, _| view.transcript_prepend_count = 0);
+                .update(cx, |view, _| view.session.transcript_prepend_count = 0);
         }
         if item_count == 0 && !conversation_opening {
             let layout = responsive_layout_for(window);
@@ -198,7 +198,7 @@ impl Render for TimelineView {
             // oldest loaded row, instead of surfacing a manual button. The row
             // renderer only runs for visible rows, so index 0 marks the top.
             let scrolled_up = self.scroller.read(cx).is_scrolled_up();
-            let transcript_has_older = self.parent.read(cx).transcript_has_older;
+            let transcript_has_older = self.parent.read(cx).session.transcript_has_older;
             let autoload_older = transcript_has_older && scrolled_up;
             // The row renderer needs the layout so a question component can
             // pick finger-sized controls on a phone.

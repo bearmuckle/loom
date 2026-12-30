@@ -44,7 +44,7 @@ fn older_transcript_pages_prepend_without_discarding_live_turns(cx: &mut TestApp
                 .any(|item| matches!(item, TimelineItem::User(text) if text == "recent")),
             "already loaded rows are not dropped"
         );
-        assert!(view.transcript_prepend_count > 0);
+        assert!(view.session.transcript_prepend_count > 0);
         view
     });
     cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
@@ -87,14 +87,17 @@ fn autoload_older_transcript_respects_loading_and_history_state(cx: &mut TestApp
     let handle = cx.open_window(size(px(1280.), px(800.)), |_window, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
         view.active_run_id = Some(loom_core::RunId::new());
-        view.transcript_has_older = false;
-        view.autoload_older_transcript(cx);
-        assert!(!view.transcript_loading, "no page loads without older rows");
-        view.transcript_has_older = true;
-        view.transcript_loading = true;
+        view.session.transcript_has_older = false;
         view.autoload_older_transcript(cx);
         assert!(
-            view.transcript_loading,
+            !view.session.transcript_loading,
+            "no page loads without older rows"
+        );
+        view.session.transcript_has_older = true;
+        view.session.transcript_loading = true;
+        view.autoload_older_transcript(cx);
+        assert!(
+            view.session.transcript_loading,
             "an in-flight page is not duplicated"
         );
         view
@@ -199,7 +202,7 @@ fn reopening_a_working_session_reuses_its_newest_transcript_page(cx: &mut TestAp
         view.active_run = Some(working_run());
         view.run_state = Some(AgentRunState::Executing);
         view.after_sequence = Some(EventSequence::new(9));
-        view.event_stream_epoch = Some("epoch".to_owned());
+        view.session.event_stream_epoch = Some("epoch".to_owned());
         view.begin_transcript_page(None, cx);
     });
     cx.run_until_parked();
@@ -227,7 +230,7 @@ fn reopening_a_working_session_reuses_its_newest_transcript_page(cx: &mut TestAp
         ))
         .ok();
     cx.run_until_parked();
-    view.read_with(cx, |view, _| assert!(!view.transcript_loading));
+    view.read_with(cx, |view, _| assert!(!view.session.transcript_loading));
 
     // Opening it again at the same cursor restores the run from the durable
     // initial state and pages the transcript; the page is already held.
@@ -237,7 +240,7 @@ fn reopening_a_working_session_reuses_its_newest_transcript_page(cx: &mut TestAp
         view.active_run = Some(working_run());
         view.run_state = Some(AgentRunState::Executing);
         view.after_sequence = Some(EventSequence::new(9));
-        view.event_stream_epoch = Some("epoch".to_owned());
+        view.session.event_stream_epoch = Some("epoch".to_owned());
         view.begin_transcript_page(None, cx);
     });
     cx.run_until_parked();

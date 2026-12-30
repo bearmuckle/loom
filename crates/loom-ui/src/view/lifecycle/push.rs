@@ -101,7 +101,7 @@ impl LoomView {
         // subscription once it has one.
         if self.event_push.session_broken
             || self.reconnecting.is_some()
-            || self.transcript_loading
+            || self.session.transcript_loading
             || self.conversation_opening
         {
             self.event_push.session = None;
@@ -127,7 +127,7 @@ impl LoomView {
                 session_id: Some(key.session_id),
                 workspace_id: None,
                 after_sequence: self.after_sequence,
-                stream_epoch: self.event_stream_epoch.clone(),
+                stream_epoch: self.session.event_stream_epoch.clone(),
             }));
         let Some(stream) = self
             .backend_for_session(key.session_id)
@@ -175,7 +175,7 @@ impl LoomView {
         if !self.follows_session_key(key) {
             return false;
         }
-        if self.transcript_loading || self.active_session.id != key.session_id {
+        if self.session.transcript_loading || self.active_session.id != key.session_id {
             self.event_push.session = None;
             return false;
         }

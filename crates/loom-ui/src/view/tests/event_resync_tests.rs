@@ -162,7 +162,7 @@ fn stale_poll_response_after_session_switch_does_not_corrupt_or_hijack_active_se
     view.read_with(cx, |view, _| {
         assert_eq!(view.active_session.id, session_b_id);
         assert_eq!(view.active_session.name, "Session B");
-        assert_ne!(view.event_stream_epoch.as_deref(), Some("epoch-a"));
+        assert_ne!(view.session.event_stream_epoch.as_deref(), Some("epoch-a"));
     });
 }
 // The reported symptom (GitHub issue #223) was that the conversation
@@ -743,7 +743,7 @@ fn session_event_snapshot_resync_keeps_the_conversation(cx: &mut TestAppContext)
     view.update(cx, |view, cx| {
         // A foreign epoch makes the backend answer with a snapshot instead of
         // an incremental batch: the resync path under test.
-        view.event_stream_epoch = Some("foreign-epoch".to_owned());
+        view.session.event_stream_epoch = Some("foreign-epoch".to_owned());
         view.poll_run_once(cx);
     });
     cx.run_until_parked();

@@ -572,7 +572,7 @@ impl LoomView {
         cx: &mut Context<Self>,
     ) {
         let session_id = self.active_session.id;
-        self.sending_message = true;
+        self.session.sending_message = true;
         self.collaboration.conflict = None;
         if queued {
             self.queued_directions.push(QueuedDirection {
@@ -612,7 +612,7 @@ impl LoomView {
     ) {
         let same_session = self.active_session.id == session_id;
         if same_session {
-            self.sending_message = false;
+            self.session.sending_message = false;
         }
         match response.result {
             Ok(ServerResponse::Collaboration(CollaborationResponse::RunAction(outcome))) => {
@@ -1128,7 +1128,7 @@ impl LoomView {
             return;
         }
         let session_id = self.active_session.id;
-        let generation = self.transcript_generation;
+        let generation = self.session.transcript_generation;
         self.load_collaboration_page(session_id, generation, None, cx);
     }
 
@@ -1147,7 +1147,8 @@ impl LoomView {
                 limit: loom_protocol::MAX_SESSION_COLLABORATION_PAGE_SIZE,
             }),
             move |view, response, cx| {
-                if view.active_session.id != session_id || view.transcript_generation != generation
+                if view.active_session.id != session_id
+                    || view.session.transcript_generation != generation
                 {
                     return;
                 }

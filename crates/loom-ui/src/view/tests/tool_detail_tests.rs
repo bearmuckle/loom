@@ -107,7 +107,7 @@ fn an_opened_tool_block_shows_the_whole_record_and_older_activities_are_paged(
         view.set_tool_expanded(call_id, true, cx);
         view.fetch_open_tool_details(cx);
         assert!(matches!(
-            view.tool_details.get(&call_id),
+            view.session.tool_details.get(&call_id),
             Some(ToolDetail::Loading)
         ));
         view.apply_tool_detail(call_id, Ok(Some(Box::new(activity(run_id, call_id, 3)))));
@@ -116,35 +116,39 @@ fn an_opened_tool_block_shows_the_whole_record_and_older_activities_are_paged(
         // A late answer for a request that is no longer pending is dropped.
         view.apply_tool_detail(call_id, Ok(None));
         assert!(matches!(
-            view.tool_details.get(&call_id),
+            view.session.tool_details.get(&call_id),
             Some(ToolDetail::Loaded(_))
         ));
 
         // A failed read is asked again when the block is reopened.
-        view.tool_details.insert(call_id, ToolDetail::Loading);
+        view.session
+            .tool_details
+            .insert(call_id, ToolDetail::Loading);
         view.apply_tool_detail(call_id, Err(LoomError::invalid_request("no")));
         assert!(matches!(
-            view.tool_details.get(&call_id),
+            view.session.tool_details.get(&call_id),
             Some(ToolDetail::Unavailable)
         ));
         view.set_tool_expanded(call_id, true, cx);
-        assert!(!view.tool_details.contains_key(&call_id));
-        view.tool_details.insert(call_id, ToolDetail::Loading);
+        assert!(!view.session.tool_details.contains_key(&call_id));
+        view.session
+            .tool_details
+            .insert(call_id, ToolDetail::Loading);
         view.apply_tool_detail(call_id, Ok(None));
         assert!(matches!(
-            view.tool_details.get(&call_id),
+            view.session.tool_details.get(&call_id),
             Some(ToolDetail::Unavailable)
         ));
 
         // Older activities are read once a page reaches back past the cursor.
-        view.older_activities_before = Some(10);
+        view.session.older_activities_before = Some(10);
         assert_eq!(view.missing_activities(Some(20), true), None);
         assert_eq!(view.missing_activities(Some(5), true), Some(10));
         assert_eq!(view.missing_activities(None, false), Some(10));
         let older_call = ToolCallId::new();
         view.apply_activity_page((vec![activity(run_id, older_call, 4)], None));
         assert_eq!(view.missing_activities(Some(0), false), None);
-        assert_eq!(view.pending_page_activities.len(), 1);
+        assert_eq!(view.session.pending_page_activities.len(), 1);
         view.apply_transcript_page(
             run_id,
             Some(8),
@@ -156,7 +160,7 @@ fn an_opened_tool_block_shows_the_whole_record_and_older_activities_are_paged(
             None,
             false,
         );
-        assert!(view.pending_page_activities.is_empty());
+        assert!(view.session.pending_page_activities.is_empty());
         assert!(view.timeline.iter().any(|item| matches!(
             item,
             TimelineItem::Assistant(turn) if turn.parts.iter().any(|part| matches!(
@@ -189,14 +193,14 @@ fn the_transcript_ladder_reads_older_activities(cx: &mut TestAppContext) {
             panic!("the demo session has an active run");
         };
         view.activity_records.clear();
-        view.older_activities_before = Some(u64::MAX);
-        view.transcript_loading = false;
+        view.session.older_activities_before = Some(u64::MAX);
+        view.session.transcript_loading = false;
         view.begin_transcript_page(None, cx);
         assert_eq!(view.active_run_id, Some(run_id));
     });
     cx.run_until_parked();
     view.update(cx, |view, _| {
-        assert_eq!(view.older_activities_before, None);
+        assert_eq!(view.session.older_activities_before, None);
         assert!(!view.activity_records.is_empty());
     });
 }

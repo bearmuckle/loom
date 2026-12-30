@@ -136,7 +136,7 @@ impl LoomView {
             OpeningStage::Events => (self.opening.event_pages > 0)
                 .then(|| format!("page {}", self.opening.event_pages + 1)),
             OpeningStage::Transcript => {
-                let messages = self.transcript_messages.len();
+                let messages = self.session.transcript_messages.len();
                 (messages > 0).then(|| format!("{messages} messages so far"))
             }
         }

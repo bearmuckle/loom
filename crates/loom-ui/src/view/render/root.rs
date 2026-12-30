@@ -88,7 +88,7 @@ impl Render for LoomView {
                 |view, _, event: &InputEvent, cx| match event {
                     InputEvent::Change => view.refresh_composer_completion(cx),
                     InputEvent::PressEnter { shift: false, .. } => {
-                        if view.composer_completion.is_some() {
+                        if view.session.composer_completion.is_some() {
                             view.pending_completion_accept = true;
                             cx.notify();
                         } else {

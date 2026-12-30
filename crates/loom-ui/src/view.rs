@@ -231,7 +231,7 @@ impl CoveringSurface {
 /// The active inline completion in the composer, derived from the text before
 /// the cursor. Slash commands and `@` file references share one popup.
 #[derive(Clone, Debug)]
-struct ComposerCompletion {
+pub(crate) struct ComposerCompletion {
     kind: CompletionKind,
     query: String,
     selected: usize,
@@ -690,7 +690,8 @@ pub(crate) struct LoomView {
     pub(crate) active_session: AgentSessionSnapshot,
     pub(crate) active_run: Option<AgentRunSnapshot>,
     pub(crate) active_run_id: Option<RunId>,
-    context_inspection: Option<loom_protocol::ContextInspection>,
+    /// Session-scoped transcript, disclosure, reference, and in-flight flags.
+    pub(crate) session: active_session::ActiveSessionState,
     pub(crate) model: ModelId,
     pub(crate) default_model: ModelId,
     pub(crate) session_models: BTreeMap<AgentSessionId, ModelId>,
@@ -716,7 +717,6 @@ pub(crate) struct LoomView {
     /// Pending composer text to synchronize on the next render after switching
     /// sessions.
     pub(crate) sync_composer_draft_on_render: Option<String>,
-    pub(crate) sending_message: bool,
     /// The latest operational status or backend error, shown as a dismissible
     /// banner above the composer rather than inside the conversation.
     pub(crate) status_banner: Option<SystemNote>,
@@ -790,34 +790,12 @@ pub(crate) struct LoomView {
     /// Whether the session header links to the session's related pull request.
     /// The same client-local display preference as [`Self::show_issue_references`].
     pub(crate) show_pull_request_references: bool,
-    /// The most recent successful GitHub write (a create or an update) that
-    /// named one issue or pull request.
-    ///
-    /// A write outranks a read in the header: a session that read many issues
-    /// still shows the pull request it opened.
-    pub(crate) latest_write_reference: Option<SessionReference>,
-    /// The most recent successful GitHub read that named one issue or pull
-    /// request, shown only while no write has one.
-    pub(crate) latest_read_reference: Option<SessionReference>,
-    /// GitHub calls seen but not completed, keyed by call.
-    ///
-    /// A candidate is captured when the call is first seen and promoted from
-    /// here on completion, so a failed or abandoned call never reaches the
-    /// header. A create call keeps its candidate here because its number only
-    /// arrives with the result.
-    pending_reference_calls: BTreeMap<ToolCallId, ReferenceCandidate>,
     appearance_subscription: Option<Subscription>,
     /// App-wide keystroke interceptor for shortcuts that must work regardless
     /// of which element (if any) holds focus.
     shortcut_interceptor: Option<Subscription>,
     pub(crate) after_sequence: Option<EventSequence>,
-    event_stream_epoch: Option<String>,
     pub(crate) timeline: Vec<TimelineItem>,
-    transcript_before_ordinal: Option<u64>,
-    transcript_loaded_ordinals: BTreeSet<u64>,
-    transcript_messages: BTreeMap<u64, (u64, ModelMessage)>,
-    transcript_has_older: bool,
-    transcript_loading: bool,
     /// Whether the open session's conversation is not on screen yet.
     ///
     /// Opening a session repaints the conversation several times: the durable
@@ -830,27 +808,13 @@ pub(crate) struct LoomView {
     conversation_opening: bool,
     /// How far that open has got.
     opening: opening::Opening,
-    transcript_generation: u64,
     /// Older transcript pages already fetched, kept across session switches.
     transcript_cache: TranscriptPageCache,
-    /// Rows added at the head by an older-page load, consumed by the timeline's
-    /// virtual list so it can prepend them without jumping the scroll anchor.
-    transcript_prepend_count: usize,
     timeline_view: Option<Entity<TimelineView>>,
     /// The active run's plan progress. Rendered in the inspector's Run tab,
     /// never as a timeline row.
     pub(crate) plan: Option<PlanState>,
-    /// Whether the Run tab's plan checklist is collapsed to its heading.
-    pub(crate) plan_collapsed: bool,
     pub(crate) activity_records: BTreeMap<ActivityId, AgentActivityRecord>,
-    /// The user's expansion choice per transcript disclosure, where `true` is
-    /// open. A recorded choice always wins over the output detail level and
-    /// over a block that opens automatically because its tool is running or
-    /// blocked on the user, so the disclosure the user closed stays closed.
-    pub(crate) expanded_tools: BTreeMap<ToolCallId, bool>,
-    /// Whole records of opened tool calls, which reduced detail levels only
-    /// preview.
-    pub(crate) tool_details: BTreeMap<ToolCallId, ToolDetail>,
     /// View state of recently open sessions, so reopening one follows its new
     /// events instead of rebuilding it.
     pub(crate) session_cache: SessionCache,
@@ -866,16 +830,7 @@ pub(crate) struct LoomView {
     /// The sessions this scan already read a project snapshot for, so a row
     /// that is still uncovered is not read again in the same scan.
     pub(crate) missing_project_snapshot_attempts: BTreeSet<AgentSessionId>,
-    /// The timeline position older activities of the active run continue from,
-    /// while the worker still holds some.
-    pub(crate) older_activities_before: Option<u64>,
-    /// Older activities waiting for the transcript page that places them.
-    pub(crate) pending_page_activities: Vec<AgentActivityRecord>,
-    pub(crate) expanded_tool_groups: BTreeMap<u64, bool>,
-    pub(crate) expanded_tool_usage: BTreeMap<u64, bool>,
-    pub(crate) expanded_reasoning: BTreeMap<u64, bool>,
     pub(crate) approval_request_in_flight: bool,
-    approval_settings_request_in_flight: bool,
     pub(crate) archive_request_in_flight: bool,
     /// The archived-sessions management surface: whether it is open, what it
     /// loaded, and the user's force choice per row.
@@ -910,7 +865,6 @@ pub(crate) struct LoomView {
     pub(crate) github_login_node_id: Option<String>,
     composer_input: Option<Entity<TextareaState>>,
     composer_placeholder: Option<String>,
-    composer_completion: Option<ComposerCompletion>,
     pending_completion_accept: bool,
     suppress_completion_once: bool,
     command_palette_open: bool,
@@ -2325,7 +2279,7 @@ impl LoomView {
             active_session: active_session.clone(),
             active_run: None,
             active_run_id: None,
-            context_inspection: None,
+            session: active_session::ActiveSessionState::default(),
             default_model: model.clone(),
             session_models: BTreeMap::new(),
             auto_approve_actions: true,
@@ -2338,7 +2292,6 @@ impl LoomView {
             forced_directions: None,
             session_composer_drafts: BTreeMap::new(),
             sync_composer_draft_on_render: None,
-            sending_message: false,
             status_banner: None,
             reconnecting: None,
             offline_queue: offline::OfflineQueue::default(),
@@ -2379,42 +2332,22 @@ impl LoomView {
             output_detail: OutputDetail::default(),
             show_issue_references: true,
             show_pull_request_references: true,
-            latest_write_reference: None,
-            latest_read_reference: None,
-            pending_reference_calls: BTreeMap::new(),
             appearance_subscription: None,
             shortcut_interceptor: None,
             after_sequence: None,
-            event_stream_epoch: None,
             timeline: Vec::new(),
-            transcript_before_ordinal: None,
-            transcript_loaded_ordinals: BTreeSet::new(),
-            transcript_messages: BTreeMap::new(),
-            transcript_has_older: false,
-            transcript_loading: false,
             conversation_opening: false,
             opening: Default::default(),
-            transcript_generation: 0,
             transcript_cache: TranscriptPageCache::load(),
-            transcript_prepend_count: 0,
             timeline_view: None,
             plan: None,
-            plan_collapsed: false,
             activity_records: BTreeMap::new(),
-            expanded_tools: BTreeMap::new(),
-            tool_details: BTreeMap::new(),
             session_cache: SessionCache::default(),
             early_session_reads: None,
             session_source_requests_outstanding: 0,
             missing_project_snapshots_outstanding: 0,
             missing_project_snapshot_attempts: BTreeSet::new(),
-            older_activities_before: None,
-            pending_page_activities: Vec::new(),
-            expanded_tool_groups: BTreeMap::new(),
-            expanded_tool_usage: BTreeMap::new(),
-            expanded_reasoning: BTreeMap::new(),
             approval_request_in_flight: false,
-            approval_settings_request_in_flight: false,
             archive_request_in_flight: false,
             archived_sessions: ArchivedSessionsState::default(),
             pending_approval: None,
@@ -2427,7 +2360,6 @@ impl LoomView {
             github_login_node_id: None,
             composer_input: None,
             composer_placeholder: None,
-            composer_completion: None,
             pending_completion_accept: false,
             suppress_completion_once: false,
             command_palette_open: false,
@@ -2639,6 +2571,7 @@ mod render;
 use render::WORKER_CONNECT_SETTING_ID;
 #[cfg(test)]
 use render::settings_page_index;
+mod active_session;
 mod review;
 mod runs;
 mod session_cache;

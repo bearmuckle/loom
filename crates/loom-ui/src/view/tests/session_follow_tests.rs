@@ -456,7 +456,10 @@ fn a_pushing_worker_replaces_the_timed_polls(cx: &mut TestAppContext) {
         .unwrap();
     cx.run_until_parked();
     view.read_with(cx, |view, _| {
-        assert_eq!(view.event_stream_epoch.as_deref(), Some("pushed-epoch"));
+        assert_eq!(
+            view.session.event_stream_epoch.as_deref(),
+            Some("pushed-epoch")
+        );
         assert_eq!(view.after_sequence, Some(loom_core::EventSequence::new(7)));
     });
     cx.background_executor

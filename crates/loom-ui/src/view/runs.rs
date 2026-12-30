@@ -84,7 +84,7 @@ impl LoomView {
                 None | Some(AgentRunState::AwaitingApproval | AgentRunState::Paused)
             );
         let show_mark = is_active
-            || self.sending_message
+            || self.session.sending_message
             || (has_pending_input && run_state != Some(AgentRunState::Paused));
         let waiting_for_children =
             self.project_root_is_active() && self.project_has_live_children() && !is_active;
@@ -97,7 +97,7 @@ impl LoomView {
                 run_state_label(Some(state))
             };
             (label, run_state_color(state))
-        } else if self.sending_message {
+        } else if self.session.sending_message {
             ("Sending", crate::theme::accent())
         } else if has_pending_input {
             ("Waiting for your answer", crate::theme::warning())
@@ -197,24 +197,13 @@ impl LoomView {
     /// Clears state that belongs to a single run when adopting a different run
     /// ID (whether from a send response, run projection, or `RunStarted`).
     pub(crate) fn reset_per_run_state(&mut self) {
-        self.transcript_generation = self.transcript_generation.wrapping_add(1);
-        self.transcript_before_ordinal = None;
-        self.transcript_loaded_ordinals.clear();
-        self.transcript_messages.clear();
-        self.transcript_has_older = false;
-        self.transcript_loading = false;
-        self.transcript_prepend_count = 0;
+        self.session.reset_for_new_run();
         self.activity_records.clear();
-        self.tool_details.clear();
-        self.older_activities_before = None;
-        self.pending_page_activities.clear();
         // A plan belongs to one run, so a new run starts without one.
         self.plan = None;
-        self.plan_collapsed = false;
         self.review.clear_unread(InspectorTab::Run);
         self.review.usage.run = None;
         self.review.usage.run_provider = None;
-        self.context_inspection = None;
         self.pending_approval = None;
         self.pending_input = None;
         self.approval_request_in_flight = false;
@@ -295,7 +284,7 @@ impl LoomView {
                 return;
             }
         }
-        self.sending_message = true;
+        self.session.sending_message = true;
         if self.active_run_id.is_none() {
             // Remember the task for transcript ordering and the Agent card, but
             // never rename the session from its first prompt. A project keeps
@@ -306,7 +295,7 @@ impl LoomView {
         }
         let request = if let Some(run_id) = self.active_run_id {
             let Some(run) = self.active_run.as_ref().filter(|run| run.id == run_id) else {
-                self.sending_message = false;
+                self.session.sending_message = false;
                 self.record_backend_error(
                     "send message",
                     LoomError::invalid_state("active run control state is unavailable"),
@@ -322,7 +311,7 @@ impl LoomView {
             })
         } else {
             if !self.demo_workspace && self.model.as_str() == "deterministic/demo" {
-                self.sending_message = false;
+                self.session.sending_message = false;
                 self.record_backend_error(
                     "start run",
                     LoomError::invalid_state(
@@ -367,7 +356,7 @@ impl LoomView {
     /// guards keep a stale card, a double click, or a read-only connection from
     /// sending anything.
     pub(crate) fn answer_question(&mut self, answer: String, cx: &mut Context<Self>) {
-        if !self.session_run_presentation().has_pending_input || self.sending_message {
+        if !self.session_run_presentation().has_pending_input || self.session.sending_message {
             return;
         }
         if !self.session_permissions().can_act {
@@ -394,7 +383,7 @@ impl LoomView {
     ) {
         let same_session = self.active_session.id == session_id;
         if same_session {
-            self.sending_message = false;
+            self.session.sending_message = false;
         }
         match response.result {
             Ok(ServerResponse::Run(RunResponse::AgentRunStarted(run)))
@@ -633,7 +622,9 @@ impl LoomView {
         let Some(run_id) = self.active_run_id else {
             return;
         };
-        if self.transcript_loading || (before_ordinal.is_some() && !self.transcript_has_older) {
+        if self.session.transcript_loading
+            || (before_ordinal.is_some() && !self.session.transcript_has_older)
+        {
             return;
         }
         let backend = match self.backend_for_session(self.active_session.id) {
@@ -648,7 +639,7 @@ impl LoomView {
                 return;
             }
         };
-        let transcript_generation = self.transcript_generation;
+        let transcript_generation = self.session.transcript_generation;
         // A reopen's first page is the newest window, which a tool-heavy run
         // fills with tool traffic and no user turn, so that call keeps following
         // the older pages the backfill names. A scroll-triggered older page stays
@@ -664,11 +655,11 @@ impl LoomView {
         // run that keeps working only refetches once its next event lands.
         let revision = newest_page_revision(
             self.after_sequence,
-            self.event_stream_epoch.clone(),
+            self.session.event_stream_epoch.clone(),
             self.active_run.as_ref(),
             run_id,
         );
-        self.transcript_loading = true;
+        self.session.transcript_loading = true;
         self.opening_reached(session_id, opening::OpeningStage::Transcript, cx);
         cx.notify();
         cx.spawn(async move |view, cx| {
@@ -712,7 +703,7 @@ impl LoomView {
                     while let Some(before) = view
                         .update(cx, |view, _| {
                             (view.active_run_id == Some(run_id)
-                                && view.transcript_generation == transcript_generation)
+                                && view.session.transcript_generation == transcript_generation)
                                 .then(|| view.missing_activities(oldest, *has_older))
                                 .flatten()
                         })
@@ -724,7 +715,7 @@ impl LoomView {
                         {
                             Ok(page) => {
                                 view.update(cx, |view, _| {
-                                    if view.transcript_generation == transcript_generation {
+                                    if view.session.transcript_generation == transcript_generation {
                                         view.apply_activity_page(page);
                                     }
                                 })
@@ -742,7 +733,7 @@ impl LoomView {
                 }
                 let next = view.update(cx, |view, cx| {
                     if view.active_run_id != Some(run_id)
-                        || view.transcript_generation != transcript_generation
+                        || view.session.transcript_generation != transcript_generation
                     {
                         // A newer load owns transcript_loading, and it owns the
                         // hold that goes with it.
@@ -788,7 +779,7 @@ impl LoomView {
                                     // worse than the order the prepend leaves.
                                     // The next reopen reorders.
                                 }
-                                view.transcript_loading = false;
+                                view.session.transcript_loading = false;
                                 // Every page the ladder followed is applied, so
                                 // the whole conversation is on screen and the
                                 // placeholder can go.
@@ -803,7 +794,7 @@ impl LoomView {
                         Err(error) => {
                             view.finish_browser_startup();
                             view.record_backend_error("load conversation history", error);
-                            view.transcript_loading = false;
+                            view.session.transcript_loading = false;
                             // The ladder ends here with whatever pages it already
                             // applied, which is all that will ever arrive.
                             view.conversation_opening = false;
@@ -841,14 +832,18 @@ impl LoomView {
             // them, so dropping them here would lose them for good. Keep the
             // ordinals the page does not cover and rebuild from the union.
             let page_newest = messages.iter().map(|(ordinal, _, _)| *ordinal).max();
-            self.transcript_loaded_ordinals
+            self.session
+                .transcript_loaded_ordinals
                 .retain(|ordinal| page_newest.is_none_or(|newest| *ordinal > newest));
-            self.transcript_messages
+            self.session
+                .transcript_messages
                 .retain(|ordinal, _| page_newest.is_none_or(|newest| *ordinal > newest));
         }
-        let messages = unseen_transcript_messages(messages, &mut self.transcript_loaded_ordinals);
+        let messages =
+            unseen_transcript_messages(messages, &mut self.session.transcript_loaded_ordinals);
         for (ordinal, timeline_ordinal, message) in &messages {
-            self.transcript_messages
+            self.session
+                .transcript_messages
                 .insert(*ordinal, (*timeline_ordinal, message.clone()));
         }
         let before_len = self.timeline.len();
@@ -863,7 +858,7 @@ impl LoomView {
             // (which are not in the page) are not discarded.
             let mut ordered_items = timeline_items_from_messages(
                 messages,
-                std::mem::take(&mut self.pending_page_activities),
+                std::mem::take(&mut self.session.pending_page_activities),
             );
             // The oldest page carries the run's original user message, whose
             // text is the run's task, and the task row is already pinned above
@@ -878,14 +873,15 @@ impl LoomView {
             let insertion_index = self.transcript_insertion_index();
             self.timeline
                 .splice(insertion_index..insertion_index, ordered_items);
-            self.transcript_prepend_count = self
+            self.session.transcript_prepend_count = self
+                .session
                 .transcript_prepend_count
                 .saturating_add(self.timeline.len().saturating_sub(before_len));
         }
         // The newest page rebuilds from every loaded activity.
-        self.pending_page_activities.clear();
-        self.transcript_before_ordinal = next_before;
-        self.transcript_has_older = has_older;
+        self.session.pending_page_activities.clear();
+        self.session.transcript_before_ordinal = next_before;
+        self.session.transcript_has_older = has_older;
         self.ensure_session_task_message(self.active_session.id);
     }
 
@@ -904,7 +900,8 @@ impl LoomView {
         self.timeline
             .retain(|item| !matches!(item, TimelineItem::User(_) | TimelineItem::Assistant(_)));
         let ordered_items = timeline_items_from_messages(
-            self.transcript_messages
+            self.session
+                .transcript_messages
                 .iter()
                 .map(|(ordinal, (timeline_ordinal, message))| {
                     (*ordinal, *timeline_ordinal, message.clone())
@@ -921,10 +918,10 @@ impl LoomView {
     /// Automatically request the next older transcript page when the reader has
     /// scrolled up to the oldest loaded row.
     pub(crate) fn autoload_older_transcript(&mut self, cx: &mut Context<Self>) {
-        if !self.transcript_has_older || self.transcript_loading {
+        if !self.session.transcript_has_older || self.session.transcript_loading {
             return;
         }
-        self.begin_transcript_page(self.transcript_before_ordinal, cx);
+        self.begin_transcript_page(self.session.transcript_before_ordinal, cx);
     }
 
     pub(crate) fn transcript_insertion_index(&self) -> usize {

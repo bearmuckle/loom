@@ -144,7 +144,7 @@ impl LoomView {
         let Some(plan) = self.plan.as_ref().filter(|plan| !plan.is_empty()) else {
             return card("Plan", empty_note("No plan for the active run.")).into_any_element();
         };
-        let collapsed = self.plan_collapsed;
+        let collapsed = self.session.plan_collapsed;
         let total = plan.total();
         let done = plan.done_count();
 
@@ -200,7 +200,7 @@ impl LoomView {
                     .on_click(move |_, _, cx| {
                         view_handle
                             .update(cx, |view, cx| {
-                                view.plan_collapsed = !view.plan_collapsed;
+                                view.session.plan_collapsed = !view.session.plan_collapsed;
                                 cx.notify();
                             })
                             .ok();
@@ -293,7 +293,7 @@ impl LoomView {
             .accessibility_label("Refresh context")
             .disabled(self.active_run_id.is_none())
             .on_click(cx.listener(|this, _, _, cx| this.refresh_context(cx)));
-        let body: gpui_kit::AnyElement = match self.context_inspection.as_ref() {
+        let body: gpui_kit::AnyElement = match self.session.context_inspection.as_ref() {
             Some(inspection) => {
                 let budget = inspection.budget.effective_input_tokens;
                 let over_budget = budget.is_some_and(|budget| inspection.included_tokens > budget);

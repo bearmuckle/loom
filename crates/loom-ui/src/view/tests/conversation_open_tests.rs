@@ -106,7 +106,7 @@ fn a_session_load_without_a_run_clears_the_hold(cx: &mut TestAppContext) {
             !view.conversation_opening,
             "a load with no run to page is the ladder's end, so it must reveal the conversation"
         );
-        assert!(!view.transcript_loading);
+        assert!(!view.session.transcript_loading);
         assert!(
             view.timeline
                 .iter()
@@ -181,7 +181,7 @@ fn a_run_projection_keeps_the_hold_until_the_transcript_ladder_completes(cx: &mu
         // paged next, so the hold must survive this frame.
         assert_eq!(view.active_run_id, Some(run_id));
         assert!(
-            view.transcript_loading,
+            view.session.transcript_loading,
             "the run projection must have started its transcript page"
         );
         assert!(
@@ -198,7 +198,7 @@ fn a_run_projection_keeps_the_hold_until_the_transcript_ladder_completes(cx: &mu
             !view.conversation_opening,
             "the ladder's end must reveal the conversation"
         );
-        assert!(!view.transcript_loading);
+        assert!(!view.session.transcript_loading);
         assert!(
             view.timeline
                 .iter()

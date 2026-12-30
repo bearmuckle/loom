@@ -19,7 +19,7 @@ impl LoomView {
                 &self.connection,
                 session_id,
                 after_sequence,
-                self.event_stream_epoch.clone(),
+                self.session.event_stream_epoch.clone(),
                 activity_detail,
             );
             match response.result? {
@@ -28,7 +28,7 @@ impl LoomView {
                     stream_epoch,
                     ..
                 }) => {
-                    self.event_stream_epoch = stream_epoch;
+                    self.session.event_stream_epoch = stream_epoch;
                     self.rebuild_projection_from_events_after(
                         events,
                         Self::rebuild_cursor_floor(after_sequence, durable_latest_sequence),
@@ -45,7 +45,7 @@ impl LoomView {
                     stream_epoch,
                     ..
                 }) if resync_attempt == 0 => {
-                    self.event_stream_epoch = stream_epoch;
+                    self.session.event_stream_epoch = stream_epoch;
                     self.active_session = session;
                     self.session_state = self.active_session.state;
                     let refreshed =
@@ -98,7 +98,7 @@ impl LoomView {
                     let snapshot_state = session.state;
                     self.active_session = session;
                     self.session_state = snapshot_state;
-                    self.event_stream_epoch = stream_epoch;
+                    self.session.event_stream_epoch = stream_epoch;
                     self.apply_event_snapshot_with_durable(
                         events,
                         latest_sequence,
@@ -758,7 +758,7 @@ impl LoomView {
                     self.timeline
                         .push(TimelineItem::User(snapshot.task.clone()));
                 }
-                self.context_inspection = None;
+                self.session.context_inspection = None;
                 // A new run streams its own conversation into the open session,
                 // so the transcript below owns the timeline from here; holding
                 // it behind the opening placeholder would only blank the live
@@ -783,7 +783,7 @@ impl LoomView {
                         .map(|step| step.description.clone())
                         .collect::<Vec<_>>();
                     self.plan = Some(PlanState::new(steps));
-                    self.plan_collapsed = false;
+                    self.session.plan_collapsed = false;
                     self.review.mark_plan_unread();
                 }
             }
@@ -842,7 +842,7 @@ impl LoomView {
             }
             AgentEvent::ContextInspected { run_id, inspection } => {
                 if self.active_run_id.is_none_or(|id| id == *run_id) {
-                    self.context_inspection = Some(inspection.clone());
+                    self.session.context_inspection = Some(inspection.clone());
                 }
             }
             AgentEvent::ProviderError { error, .. } | AgentEvent::ContextError { error, .. } => {
@@ -960,7 +960,7 @@ impl LoomView {
             AgentEvent::ToolCallCompleted { result, .. } => {
                 self.complete_session_reference(result);
                 // A record read while the call ran lacks its result.
-                self.tool_details.remove(&result.tool_call_id);
+                self.session.tool_details.remove(&result.tool_call_id);
                 let status = if result.success {
                     ToolPartStatus::Completed
                 } else {
@@ -1128,7 +1128,9 @@ impl LoomView {
     /// candidate pending because its number only arrives with the result.
     fn capture_session_reference(&mut self, call: &ToolCall) {
         if let Some(candidate) = ReferenceCandidate::from_call(call) {
-            self.pending_reference_calls.insert(call.id, candidate);
+            self.session
+                .pending_reference_calls
+                .insert(call.id, candidate);
         }
     }
 
@@ -1138,7 +1140,11 @@ impl LoomView {
     /// or unparseable resolves to nothing, which is intended: the header shows
     /// no reference rather than a wrong one.
     fn complete_session_reference(&mut self, result: &ToolResult) {
-        let Some(candidate) = self.pending_reference_calls.remove(&result.tool_call_id) else {
+        let Some(candidate) = self
+            .session
+            .pending_reference_calls
+            .remove(&result.tool_call_id)
+        else {
             return;
         };
         if !result.success {
@@ -1148,9 +1154,9 @@ impl LoomView {
             return;
         };
         if candidate.is_write() {
-            self.latest_write_reference = Some(reference);
+            self.session.latest_write_reference = Some(reference);
         } else {
-            self.latest_read_reference = Some(reference);
+            self.session.latest_read_reference = Some(reference);
         }
     }
 
@@ -1161,8 +1167,8 @@ impl LoomView {
     /// without re-deriving. A disabled kind renders no chip, not a placeholder.
     pub(crate) fn header_session_reference(&self) -> Option<&SessionReference> {
         preferred_reference(
-            self.latest_write_reference.as_ref(),
-            self.latest_read_reference.as_ref(),
+            self.session.latest_write_reference.as_ref(),
+            self.session.latest_read_reference.as_ref(),
         )
         .filter(|reference| {
             reference.kind.enabled(
@@ -1346,7 +1352,7 @@ impl LoomView {
         }
         self.review.usage.run =
             (projection.usage != UsageSnapshot::default()).then_some(projection.usage);
-        self.older_activities_before = projection.older_activities_before;
+        self.session.older_activities_before = projection.older_activities_before;
         let activity_records = projection.activities;
         for activity in &activity_records {
             let activity_at = activity.completed_at.unwrap_or(activity.started_at);
@@ -1365,15 +1371,15 @@ impl LoomView {
         // when called directly over an already-derived reference, empty slots
         // are filled without overwriting newer calls.
         let derived_references = references_from_messages(&projection.messages);
-        if self.latest_write_reference.is_none() {
-            self.latest_write_reference = derived_references.write;
+        if self.session.latest_write_reference.is_none() {
+            self.session.latest_write_reference = derived_references.write;
         }
-        if self.latest_read_reference.is_none() {
-            self.latest_read_reference = derived_references.read;
+        if self.session.latest_read_reference.is_none() {
+            self.session.latest_read_reference = derived_references.read;
         }
         let message_timeline_ordinals = projection.message_timeline_ordinals;
-        self.transcript_messages.clear();
-        self.transcript_loaded_ordinals.clear();
+        self.session.transcript_messages.clear();
+        self.session.transcript_loaded_ordinals.clear();
         let message_orders_match = message_timeline_ordinals.len() == projection.messages.len();
         if !message_orders_match && !projection.messages.is_empty() {
             log::warn!(
@@ -1392,7 +1398,8 @@ impl LoomView {
                 }
                 let ordinal = u64::try_from(index).ok()?;
                 let timeline_ordinal = *message_timeline_ordinals.get(index)?;
-                self.transcript_messages
+                self.session
+                    .transcript_messages
                     .insert(ordinal, (timeline_ordinal, message.clone()));
                 Some((ordinal, timeline_ordinal, message))
             })

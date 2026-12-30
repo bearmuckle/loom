@@ -91,7 +91,7 @@ fn returning_to_a_session_restores_it_without_reloading(cx: &mut TestAppContext)
     let (first_timeline, first_cursor, first_run) = view.update(cx, |view, _| {
         assert!(!view.conversation_opening, "the first open finished");
         // A choice the user made, which no load reproduces.
-        view.plan_collapsed = true;
+        view.session.plan_collapsed = true;
         (view.timeline.len(), view.after_sequence, view.active_run_id)
     });
     assert!(first_timeline > 0);
@@ -102,7 +102,7 @@ fn returning_to_a_session_restores_it_without_reloading(cx: &mut TestAppContext)
         view.select_session(second.clone(), cx);
         assert_eq!(view.session_cache.len(), 1, "the first session is kept");
         assert!(
-            !view.plan_collapsed,
+            !view.session.plan_collapsed,
             "an unkept session starts from its defaults"
         );
         assert_eq!(view.active_session.id, second.id);
@@ -124,7 +124,10 @@ fn returning_to_a_session_restores_it_without_reloading(cx: &mut TestAppContext)
     view.update(cx, |view, cx| {
         view.select_session(first.clone(), cx);
         assert!(!view.conversation_opening, "a kept session is not reopened");
-        assert!(view.plan_collapsed, "the kept session keeps its view state");
+        assert!(
+            view.session.plan_collapsed,
+            "the kept session keeps its view state"
+        );
         assert_eq!(view.timeline.len(), first_timeline);
         assert_eq!(view.after_sequence, first_cursor);
         assert_eq!(view.active_run_id, first_run);
@@ -142,7 +145,7 @@ fn returning_to_a_session_restores_it_without_reloading(cx: &mut TestAppContext)
         view.session_cache.clear();
         view.select_session(second.clone(), cx);
         assert!(
-            !view.plan_collapsed,
+            !view.session.plan_collapsed,
             "a forgotten session is rebuilt from the worker"
         );
     });

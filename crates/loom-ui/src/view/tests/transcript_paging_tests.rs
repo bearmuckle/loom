@@ -926,7 +926,7 @@ fn the_oldest_page_keeps_the_task_question_once(cx: &mut TestAppContext) {
             "the task row stays at the top"
         );
         assert!(
-            view.transcript_messages.contains_key(&0),
+            view.session.transcript_messages.contains_key(&0),
             "the page's ordinal bookkeeping keeps the message for a later rebuild"
         );
         view

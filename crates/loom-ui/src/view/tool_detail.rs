@@ -53,9 +53,10 @@ impl LoomView {
             return;
         };
         let wanted = self
+            .session
             .expanded_tools
             .iter()
-            .filter(|(id, expanded)| **expanded && !self.tool_details.contains_key(id))
+            .filter(|(id, expanded)| **expanded && !self.session.tool_details.contains_key(id))
             .map(|(id, _)| *id)
             .collect::<Vec<_>>();
         if wanted.is_empty() {
@@ -72,7 +73,9 @@ impl LoomView {
                     activity_call(activity).is_some_and(|call| call.id == tool_call_id)
                 })
                 .map_or(active_run, |activity| activity.run_id);
-            self.tool_details.insert(tool_call_id, ToolDetail::Loading);
+            self.session
+                .tool_details
+                .insert(tool_call_id, ToolDetail::Loading);
             let backend = backend.clone();
             cx.spawn(async move |view, cx| {
                 let response = backend
@@ -101,7 +104,7 @@ impl LoomView {
     ) {
         // A session switch or a newer result has dropped the request.
         if !matches!(
-            self.tool_details.get(&tool_call_id),
+            self.session.tool_details.get(&tool_call_id),
             Some(ToolDetail::Loading)
         ) {
             return;
@@ -114,13 +117,13 @@ impl LoomView {
                 ToolDetail::Unavailable
             }
         };
-        self.tool_details.insert(tool_call_id, detail);
+        self.session.tool_details.insert(tool_call_id, detail);
     }
 
     /// The block to draw: the transcript's part, with the whole detail and
     /// output once they have arrived.
     pub(crate) fn detailed_tool_part<'a>(&self, part: &'a ToolPart) -> Cow<'a, ToolPart> {
-        let Some(ToolDetail::Loaded(activity)) = self.tool_details.get(&part.id) else {
+        let Some(ToolDetail::Loaded(activity)) = self.session.tool_details.get(&part.id) else {
             return Cow::Borrowed(part);
         };
         let Some(whole) = tool_part_from_activity(activity) else {
@@ -138,14 +141,14 @@ impl LoomView {
         for activity in &activities {
             self.activity_records.insert(activity.id, activity.clone());
         }
-        self.pending_page_activities.extend(activities);
-        self.older_activities_before = older_before;
+        self.session.pending_page_activities.extend(activities);
+        self.session.older_activities_before = older_before;
     }
 
     /// The position to read older activities from before a transcript page that
     /// reaches back to `oldest` can be shown whole.
     pub(crate) fn missing_activities(&self, oldest: Option<u64>, has_older: bool) -> Option<u64> {
-        let cursor = self.older_activities_before?;
+        let cursor = self.session.older_activities_before?;
         (!has_older || oldest.is_some_and(|oldest| oldest < cursor)).then_some(cursor)
     }
 }

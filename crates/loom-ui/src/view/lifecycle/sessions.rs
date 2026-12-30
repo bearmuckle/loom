@@ -187,38 +187,19 @@ impl LoomView {
         // `UserMessage` event instead of showing that message.
         self.optimistic_messages.clear();
         self.plan = None;
-        self.plan_collapsed = false;
         // A different session's review content must not count as already
         // viewed, so the Changes marker and its recorded snapshot both go.
         self.review.reset_changes_unread();
         self.review.clear_unread(InspectorTab::Run);
         self.review.usage.run = None;
         self.review.usage.run_provider = None;
-        self.transcript_generation = self.transcript_generation.wrapping_add(1);
-        self.transcript_before_ordinal = None;
-        self.transcript_loaded_ordinals.clear();
-        self.transcript_messages.clear();
-        self.transcript_has_older = false;
-        self.transcript_loading = false;
-        self.transcript_prepend_count = 0;
+        self.session.reset_for_projection();
         self.activity_records.clear();
-        // The reference belongs to the session, so another session's GitHub
-        // calls must not supply it. It is re-derived from the run projection.
-        self.latest_write_reference = None;
-        self.latest_read_reference = None;
-        self.pending_reference_calls.clear();
-        self.expanded_tools.clear();
-        self.tool_details.clear();
-        self.older_activities_before = None;
-        self.pending_page_activities.clear();
-        self.expanded_tool_usage.clear();
-        self.expanded_reasoning.clear();
         self.approval_request_in_flight = false;
         self.pending_approval = None;
         self.pending_input = None;
         self.active_run = None;
         self.active_run_id = None;
-        self.context_inspection = None;
         self.run_state = None;
         // A subscription continues from the cursor this clears.
         self.event_push.session = None;

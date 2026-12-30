@@ -1309,7 +1309,7 @@ fn run_status_paints_the_loom_mark_while_sending(cx: &mut TestAppContext) {
     let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
         view.sessions = vec![view.active_session.clone()];
-        view.sending_message = true;
+        view.session.sending_message = true;
         view
     });
     cx.update_window(handle.into(), |_, window, cx| {
@@ -1381,8 +1381,8 @@ fn repeated_tool_calls_collapse_into_a_group(cx: &mut TestAppContext) {
         assert!(window.try_find(("tool-header", 0u64)).is_some());
         let view = view.downcast::<LoomView>().unwrap();
         view.update(cx, |view, _| {
-            assert_eq!(view.expanded_tool_usage.get(&0), Some(&true));
-            assert_eq!(view.expanded_tool_groups.get(&0), Some(&true));
+            assert_eq!(view.session.expanded_tool_usage.get(&0), Some(&true));
+            assert_eq!(view.session.expanded_tool_groups.get(&0), Some(&true));
         });
     })
     .unwrap();
@@ -1558,7 +1558,7 @@ fn tool_usage_summary_lines_collapse_by_default(cx: &mut TestAppContext) {
         assert!(window.try_find(("tool-header", 1u64)).is_some());
         assert!(window.try_find(("tool-header", 2u64)).is_some());
         view.update(cx, |view, _| {
-            assert_eq!(view.expanded_tool_usage.get(&0), Some(&true));
+            assert_eq!(view.session.expanded_tool_usage.get(&0), Some(&true));
         });
     })
     .unwrap();
@@ -1605,7 +1605,7 @@ fn a_running_tool_usage_stays_collapsed_until_expanded(cx: &mut TestAppContext) 
         window.render_frame(cx);
         assert!(window.try_find(("tool-header", 0u64)).is_some());
         view.update(cx, |view, _| {
-            assert_eq!(view.expanded_tool_usage.get(&0), Some(&true));
+            assert_eq!(view.session.expanded_tool_usage.get(&0), Some(&true));
         });
     })
     .unwrap();
@@ -1637,7 +1637,7 @@ fn a_running_tool_group_stays_collapsed_until_expanded(cx: &mut TestAppContext) 
             streaming: false,
         })];
         // Reveal the group row behind the usage summary.
-        view.expanded_tool_usage.insert(0, true);
+        view.session.expanded_tool_usage.insert(0, true);
         view
     });
     cx.update_window(handle.into(), |view, window, cx| {
@@ -1649,7 +1649,7 @@ fn a_running_tool_group_stays_collapsed_until_expanded(cx: &mut TestAppContext) 
         window.render_frame(cx);
         assert!(window.try_find(("tool-header", 0u64)).is_some());
         view.update(cx, |view, _| {
-            assert_eq!(view.expanded_tool_groups.get(&0), Some(&true));
+            assert_eq!(view.session.expanded_tool_groups.get(&0), Some(&true));
         });
     })
     .unwrap();
@@ -1722,7 +1722,7 @@ fn recovered_failures_do_not_condemn_the_tool_summary(cx: &mut TestAppContext) {
             streaming: false,
         })];
         // Expand the usage summary so the same-kind group row also renders.
-        view.expanded_tool_usage.insert(0, true);
+        view.session.expanded_tool_usage.insert(0, true);
         view
     });
     cx.update_window(handle.into(), |_, window, cx| {
@@ -1791,7 +1791,7 @@ fn reasoning_and_tool_cycles_gather_into_one_agent_entry(cx: &mut TestAppContext
         window.click(("reasoning-header", 0u64), cx);
         window.render_frame(cx);
         view.update(cx, |view, _| {
-            assert_eq!(view.expanded_reasoning.get(&0), Some(&true));
+            assert_eq!(view.session.expanded_reasoning.get(&0), Some(&true));
         });
 
         window.click(("tool-usage-header", 1u64), cx);
@@ -1858,7 +1858,7 @@ fn command_palette_and_composer_completion_render(cx: &mut TestAppContext) {
             if let Some(input) = view.composer_input.clone() {
                 input.update(cx, |state, cx| state.set_value("/re", window, cx));
             }
-            view.composer_completion = Some(super::ComposerCompletion {
+            view.session.composer_completion = Some(super::ComposerCompletion {
                 kind: super::CompletionKind::Command,
                 query: "/re".to_owned(),
                 selected: 0,
@@ -2401,7 +2401,7 @@ fn tool_blocks_toggle_and_show_inline_approvals(cx: &mut TestAppContext) {
         window.click(("tool-header", 0u64), cx);
         window.render_frame(cx);
         view.update(cx, |view, _| {
-            assert_eq!(view.expanded_tools.get(&call.id), Some(&true));
+            assert_eq!(view.session.expanded_tools.get(&call.id), Some(&true));
             // Late activity updates keep the block in place and reveal approval.
             view.consume_agent_event(&loom_protocol::AgentEvent::ActivityRecorded {
                 run_id,
@@ -2480,12 +2480,12 @@ fn action_only_tools_hide_their_result_body(cx: &mut TestAppContext) {
             ],
             streaming: false,
         })];
-        view.expanded_tools.insert(read_id, true);
-        view.expanded_tools.insert(command_id, true);
-        view.expanded_tools.insert(failed_command_id, true);
-        view.expanded_tools.insert(search_id, true);
+        view.session.expanded_tools.insert(read_id, true);
+        view.session.expanded_tools.insert(command_id, true);
+        view.session.expanded_tools.insert(failed_command_id, true);
+        view.session.expanded_tools.insert(search_id, true);
         // Reveal the tool blocks behind the usage summary.
-        view.expanded_tool_usage.insert(0, true);
+        view.session.expanded_tool_usage.insert(0, true);
         view
     });
     cx.update_window(handle.into(), |_, window, cx| {
@@ -2575,15 +2575,15 @@ fn bodyless_tools_have_no_disclosure_and_failures_start_collapsed(cx: &mut TestA
         window.render_frame(cx);
         view.update(cx, |view, _| {
             assert!(
-                !view.expanded_tools.contains_key(&read_id),
+                !view.session.expanded_tools.contains_key(&read_id),
                 "a tool with nothing to reveal has no disclosure to toggle"
             );
             assert!(
-                !view.expanded_tools.contains_key(&failed_read_id),
+                !view.session.expanded_tools.contains_key(&failed_read_id),
                 "a failed read has no workspace-independent body to reveal"
             );
             assert!(
-                !view.expanded_tools.contains_key(&search_id),
+                !view.session.expanded_tools.contains_key(&search_id),
                 "a settled result starts collapsed"
             );
         });
@@ -2593,13 +2593,13 @@ fn bodyless_tools_have_no_disclosure_and_failures_start_collapsed(cx: &mut TestA
         window.click(("tool-header", 2u64), cx);
         window.render_frame(cx);
         view.update(cx, |view, _| {
-            assert_eq!(view.expanded_tools.get(&search_id), Some(&true))
+            assert_eq!(view.session.expanded_tools.get(&search_id), Some(&true))
         });
         assert!(window.try_find(("copy-tool-output", 2u64)).is_some());
         window.click(("tool-header", 2u64), cx);
         window.render_frame(cx);
         view.update(cx, |view, _| {
-            assert_eq!(view.expanded_tools.get(&search_id), Some(&false))
+            assert_eq!(view.session.expanded_tools.get(&search_id), Some(&false))
         });
         assert!(window.try_find(("copy-tool-output", 2u64)).is_none());
     })
@@ -2627,7 +2627,11 @@ fn context_events_update_usage_and_only_record_compaction(cx: &mut TestAppContex
         });
         assert!(view.timeline.is_empty());
         assert_eq!(
-            view.context_inspection.as_ref().unwrap().included_tokens,
+            view.session
+                .context_inspection
+                .as_ref()
+                .unwrap()
+                .included_tokens,
             200
         );
         inspection.compacted = true;
@@ -2646,11 +2650,15 @@ fn context_events_update_usage_and_only_record_compaction(cx: &mut TestAppContex
         });
         assert_eq!(view.timeline.len(), count);
         assert_eq!(
-            view.context_inspection.as_ref().unwrap().included_tokens,
+            view.session
+                .context_inspection
+                .as_ref()
+                .unwrap()
+                .included_tokens,
             80
         );
         view.reset_projection();
-        assert!(view.context_inspection.is_none());
+        assert!(view.session.context_inspection.is_none());
     });
 }
 
@@ -2978,9 +2986,9 @@ fn startup_session_load_restores_snapshot_and_source_lists(cx: &mut TestAppConte
         assert_eq!(view.active_session.id, session.id);
         assert_eq!(view.active_session.name, "Loaded session");
         assert!(view.after_sequence.is_some());
-        assert!(view.event_stream_epoch.is_some());
+        assert!(view.session.event_stream_epoch.is_some());
         assert_eq!(view.active_run_id, Some(run_id));
-        assert_eq!(view.transcript_before_ordinal, Some(0));
+        assert_eq!(view.session.transcript_before_ordinal, Some(0));
         assert!(view.timeline.iter().any(
             |item| matches!(item, TimelineItem::User(task) if task == "startup transcript page")
         ));
@@ -3132,14 +3140,14 @@ fn composer_commands_and_failed_run_responses_are_projected(cx: &mut TestAppCont
 
         view.model = ModelId::new("deterministic/demo");
         view.send_message("try a task".to_owned(), cx);
-        assert!(!view.sending_message);
+        assert!(!view.session.sending_message);
         assert!(
             !view
                 .timeline
                 .iter()
                 .any(|item| matches!(item, TimelineItem::User(_)))
         );
-        view.sending_message = true;
+        view.session.sending_message = true;
         view.finish_send_response(
             loom_protocol::ResponseEnvelope::failure(
                 loom_core::RequestId::new(),
@@ -3147,7 +3155,7 @@ fn composer_commands_and_failed_run_responses_are_projected(cx: &mut TestAppCont
             ),
             cx,
         );
-        assert!(!view.sending_message);
+        assert!(!view.session.sending_message);
         view.approval_request_in_flight = true;
         view.finish_approval_response(
             loom_protocol::ResponseEnvelope::failure(
@@ -4594,7 +4602,7 @@ fn inspector_renders_the_consolidated_run_tab(cx: &mut TestAppContext) {
             completed: BTreeSet::from([0]),
             active: Some(1),
         });
-        view.context_inspection = Some(ContextInspection {
+        view.session.context_inspection = Some(ContextInspection {
             items: Vec::new(),
             total_tokens: 210,
             included_tokens: 120,
@@ -4634,7 +4642,7 @@ fn inspector_renders_the_consolidated_run_tab(cx: &mut TestAppContext) {
         // The checklist collapses behind the plan heading; the figures stay.
         window.click("toggle-plan", cx);
         window.render_frame(cx);
-        view.update(cx, |view, _| assert!(view.plan_collapsed));
+        view.update(cx, |view, _| assert!(view.session.plan_collapsed));
         assert!(window.try_find(("plan-step", 0usize)).is_none());
         assert!(window.find("run-usage").visible());
     })
@@ -4687,7 +4695,7 @@ fn run_tab_figures_fit_a_phone_pane(cx: &mut TestAppContext) {
             completed: BTreeSet::from([0]),
             active: Some(1),
         });
-        view.context_inspection = Some(ContextInspection {
+        view.session.context_inspection = Some(ContextInspection {
             items: Vec::new(),
             total_tokens: 210_000,
             included_tokens: 120_000,
@@ -4936,7 +4944,7 @@ fn plan_renders_in_the_run_tab(cx: &mut TestAppContext) {
 
         window.click("toggle-plan", cx);
         window.render_frame(cx);
-        view.update(cx, |view, _| assert!(view.plan_collapsed));
+        view.update(cx, |view, _| assert!(view.session.plan_collapsed));
         // The collapsed heading stays; only the step list is hidden.
         assert!(window.find("toggle-plan").visible());
         assert!(window.try_find(("plan-step", 0usize)).is_none());
@@ -5200,7 +5208,7 @@ fn transcript_renders_all_message_and_activity_variants(cx: &mut TestAppContext)
         },
     };
     render_scenario(cx, |view| {
-        view.expanded_tools.insert(call.id, true);
+        view.session.expanded_tools.insert(call.id, true);
         view.activity_records.insert(activity.id, activity);
         view.plan = Some(crate::state::PlanState {
             steps: vec!["Inspect".to_owned(), "Edit".to_owned()],
@@ -5418,9 +5426,9 @@ fn high_output_detail_opens_the_disclosures_without_a_click(cx: &mut TestAppCont
         // The disclosures are open because the level is High, not because a
         // click was recorded: High is a display default, not a lock.
         view.update(cx, |view, _| {
-            assert!(view.expanded_reasoning.is_empty());
-            assert!(view.expanded_tool_usage.is_empty());
-            assert!(view.expanded_tools.is_empty());
+            assert!(view.session.expanded_reasoning.is_empty());
+            assert!(view.session.expanded_tool_usage.is_empty());
+            assert!(view.session.expanded_tools.is_empty());
         });
     })
     .unwrap();

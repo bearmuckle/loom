@@ -52,7 +52,7 @@ impl LoomView {
                 first_part_index,
                 &combined,
                 disclosure_expanded(
-                    &self.expanded_reasoning,
+                    &self.session.expanded_reasoning,
                     &key,
                     self.output_detail.expands_activity(),
                 ),
@@ -246,7 +246,7 @@ impl LoomView {
         let status_label = status.label();
         let key = tool_element_id(index, first_part_index);
         let expanded = disclosure_expanded(
-            &self.expanded_tool_usage,
+            &self.session.expanded_tool_usage,
             &key,
             tool_needs_attention(&tools) || self.output_detail.expands_activity(),
         );
@@ -412,7 +412,7 @@ impl LoomView {
         // because the level says so. Both are display defaults rather than a
         // lock: a click records the user's own choice, which wins over them.
         let expanded = disclosure_expanded(
-            &self.expanded_tool_groups,
+            &self.session.expanded_tool_groups,
             &key,
             tool_needs_attention(&tools) || self.output_detail.expands_activity(),
         );
@@ -557,7 +557,7 @@ impl LoomView {
         let expandable = tool_has_body(part);
         let expanded = expandable
             && disclosure_expanded(
-                &self.expanded_tools,
+                &self.session.expanded_tools,
                 &part.id,
                 self.output_detail.expands_activity()
                     || matches!(

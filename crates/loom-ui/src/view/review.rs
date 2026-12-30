@@ -254,7 +254,7 @@ impl LoomView {
             ClientRequest::Context(ContextRequest::InspectAgentContext { run_id }),
             move |view, response, _| match response.result {
                 Ok(ServerResponse::Context(ContextResponse::ContextInspection(inspection))) => {
-                    view.context_inspection = Some(inspection);
+                    view.session.context_inspection = Some(inspection);
                 }
                 Err(error) => view.record_backend_error("context inspection", error),
                 Ok(response) => view.record_backend_error(
@@ -401,14 +401,14 @@ impl LoomView {
         expanded: bool,
         cx: &mut Context<Self>,
     ) {
-        self.expanded_tools.insert(tool_id, expanded);
+        self.session.expanded_tools.insert(tool_id, expanded);
         if expanded
             && matches!(
-                self.tool_details.get(&tool_id),
+                self.session.tool_details.get(&tool_id),
                 Some(ToolDetail::Unavailable)
             )
         {
-            self.tool_details.remove(&tool_id);
+            self.session.tool_details.remove(&tool_id);
         }
         cx.notify();
     }
@@ -420,7 +420,7 @@ impl LoomView {
         expanded: bool,
         cx: &mut Context<Self>,
     ) {
-        self.expanded_tool_groups.insert(key, expanded);
+        self.session.expanded_tool_groups.insert(key, expanded);
         cx.notify();
     }
 
@@ -432,7 +432,7 @@ impl LoomView {
         expanded: bool,
         cx: &mut Context<Self>,
     ) {
-        self.expanded_tool_usage.insert(key, expanded);
+        self.session.expanded_tool_usage.insert(key, expanded);
         cx.notify();
     }
 
@@ -442,7 +442,7 @@ impl LoomView {
         expanded: bool,
         cx: &mut Context<Self>,
     ) {
-        self.expanded_reasoning.insert(key, expanded);
+        self.session.expanded_reasoning.insert(key, expanded);
         cx.notify();
     }
 }

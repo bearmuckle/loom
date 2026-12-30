@@ -95,7 +95,7 @@ fn a_truncated_create_result_leaves_the_header_empty(cx: &mut TestAppContext) {
         let call = create_call("github_create_issue", "owner/name");
         complete_call(view, &call, "{\"number\": 4");
         assert_eq!(reference_label(view), None);
-        assert!(view.pending_reference_calls.is_empty());
+        assert!(view.session.pending_reference_calls.is_empty());
     });
 }
 
@@ -114,7 +114,7 @@ fn a_failed_github_call_sets_no_link(cx: &mut TestAppContext) {
             result: ToolResult::failure(&call, "not found"),
         });
         assert_eq!(reference_label(view), None);
-        assert!(view.pending_reference_calls.is_empty());
+        assert!(view.session.pending_reference_calls.is_empty());
     });
 }
 
@@ -141,7 +141,10 @@ fn a_write_outranks_a_later_read(cx: &mut TestAppContext) {
         );
         assert_eq!(reference_label(view), Some("owner/name#9".to_owned()));
         assert_eq!(
-            view.latest_read_reference.as_ref().map(|r| r.number),
+            view.session
+                .latest_read_reference
+                .as_ref()
+                .map(|r| r.number),
             Some(10)
         );
     });
@@ -151,7 +154,7 @@ fn a_write_outranks_a_later_read(cx: &mut TestAppContext) {
 fn switching_the_preference_hides_the_link_without_losing_it(cx: &mut TestAppContext) {
     let view = cx.new(|cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
-        view.latest_write_reference = Some(pull_request("owner/name", 41));
+        view.session.latest_write_reference = Some(pull_request("owner/name", 41));
         view
     });
     view.update(cx, |view, cx| {
@@ -159,7 +162,10 @@ fn switching_the_preference_hides_the_link_without_losing_it(cx: &mut TestAppCon
         view.set_show_pull_request_references(false, cx);
         assert!(view.header_session_reference().is_none());
         assert_eq!(
-            view.latest_write_reference.as_ref().map(|r| r.number),
+            view.session
+                .latest_write_reference
+                .as_ref()
+                .map(|r| r.number),
             Some(41)
         );
         view.set_show_pull_request_references(true, cx);
@@ -171,7 +177,7 @@ fn switching_the_preference_hides_the_link_without_losing_it(cx: &mut TestAppCon
 fn an_issue_link_is_hidden_by_its_own_preference(cx: &mut TestAppContext) {
     let view = cx.new(|cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
-        view.latest_read_reference = Some(SessionReference {
+        view.session.latest_read_reference = Some(SessionReference {
             kind: SessionReferenceKind::Issue,
             repository: "owner/name".to_owned(),
             number: 12,
@@ -201,7 +207,7 @@ fn reset_projection_clears_a_derived_link(cx: &mut TestAppContext) {
         assert!(view.header_session_reference().is_some());
         view.reset_projection();
         assert_eq!(reference_label(view), None);
-        assert!(view.pending_reference_calls.is_empty());
+        assert!(view.session.pending_reference_calls.is_empty());
     });
 }
 
@@ -287,7 +293,10 @@ fn a_batch_write_survives_a_projection_without_a_github_call(cx: &mut TestAppCon
         // the write the batch derived is still the header's reference.
         assert_eq!(reference_label(view), Some("owner/name#41".to_owned()));
         assert_eq!(
-            view.latest_write_reference.as_ref().map(|r| r.number),
+            view.session
+                .latest_write_reference
+                .as_ref()
+                .map(|r| r.number),
             Some(41)
         );
     });
@@ -321,10 +330,13 @@ fn a_batch_read_survives_a_projection_naming_an_older_write(cx: &mut TestAppCont
 
         assert_eq!(reference_label(view), Some("owner/name#14".to_owned()));
         assert_eq!(
-            view.latest_read_reference.as_ref().map(|r| r.number),
+            view.session
+                .latest_read_reference
+                .as_ref()
+                .map(|r| r.number),
             Some(14)
         );
-        assert!(view.latest_write_reference.is_none());
+        assert!(view.session.latest_write_reference.is_none());
     });
 }
 
@@ -341,7 +353,7 @@ fn header_shows_reference(
         let view = cx.new(|cx| {
             let mut view = LoomView::new_for_test(cx.focus_handle());
             view.sessions = vec![view.active_session.clone()];
-            view.latest_write_reference = reference;
+            view.session.latest_write_reference = reference;
             view.show_issue_references = show_issue_references;
             view.show_pull_request_references = show_pull_request_references;
             view

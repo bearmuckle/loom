@@ -23,24 +23,11 @@ pub(crate) struct SessionView {
     timeline: Vec<TimelineItem>,
     optimistic_messages: Vec<String>,
     plan: Option<PlanState>,
-    plan_collapsed: bool,
-    transcript_before_ordinal: Option<u64>,
-    transcript_loaded_ordinals: BTreeSet<u64>,
-    transcript_messages: BTreeMap<u64, (u64, ModelMessage)>,
-    transcript_has_older: bool,
     activity_records: BTreeMap<ActivityId, AgentActivityRecord>,
-    latest_write_reference: Option<SessionReference>,
-    latest_read_reference: Option<SessionReference>,
-    expanded_tools: BTreeMap<ToolCallId, bool>,
-    tool_details: BTreeMap<ToolCallId, ToolDetail>,
-    older_activities_before: Option<u64>,
-    expanded_tool_usage: BTreeMap<u64, bool>,
-    expanded_reasoning: BTreeMap<u64, bool>,
     pending_approval: Option<ToolCall>,
     pending_input: Option<String>,
     active_run: Option<AgentRunSnapshot>,
     active_run_id: Option<RunId>,
-    context_inspection: Option<loom_protocol::ContextInspection>,
     run_state: Option<AgentRunState>,
     after_sequence: EventSequence,
     session_repositories: Vec<SessionRepository>,
@@ -53,6 +40,7 @@ pub(crate) struct SessionView {
     repositories_loaded: bool,
     usage: UsageState,
     collaboration: SessionCollaboration,
+    active: active_session::CachedActiveSessionState,
 }
 
 struct Entry {
@@ -115,35 +103,20 @@ impl LoomView {
         let Some(after_sequence) = self.after_sequence else {
             return;
         };
-        if self.conversation_opening || self.transcript_loading || self.timeline.is_empty() {
+        if self.conversation_opening || self.session.transcript_loading || self.timeline.is_empty()
+        {
             return;
         }
-        // A tool read still in flight is answered for a view that is gone, so
-        // reopening asks again instead of waiting on it.
-        self.tool_details
-            .retain(|_, detail| !matches!(detail, ToolDetail::Loading));
+        let active = self.session.take_for_cache();
         let view = SessionView {
             timeline: std::mem::take(&mut self.timeline),
             optimistic_messages: std::mem::take(&mut self.optimistic_messages),
             plan: self.plan.take(),
-            plan_collapsed: self.plan_collapsed,
-            transcript_before_ordinal: self.transcript_before_ordinal.take(),
-            transcript_loaded_ordinals: std::mem::take(&mut self.transcript_loaded_ordinals),
-            transcript_messages: std::mem::take(&mut self.transcript_messages),
-            transcript_has_older: self.transcript_has_older,
             activity_records: std::mem::take(&mut self.activity_records),
-            latest_write_reference: self.latest_write_reference.take(),
-            latest_read_reference: self.latest_read_reference.take(),
-            expanded_tools: std::mem::take(&mut self.expanded_tools),
-            tool_details: std::mem::take(&mut self.tool_details),
-            older_activities_before: self.older_activities_before.take(),
-            expanded_tool_usage: std::mem::take(&mut self.expanded_tool_usage),
-            expanded_reasoning: std::mem::take(&mut self.expanded_reasoning),
             pending_approval: self.pending_approval.take(),
             pending_input: self.pending_input.take(),
             active_run: self.active_run.take(),
             active_run_id: self.active_run_id.take(),
-            context_inspection: self.context_inspection.take(),
             run_state: self.run_state.take(),
             after_sequence,
             session_repositories: std::mem::take(&mut self.session_repositories),
@@ -162,12 +135,13 @@ impl LoomView {
                 ..UsageState::default()
             },
             collaboration: self.collaboration.take_session(),
+            active,
         };
         self.session_cache.insert(Entry {
             session_id: self.active_session.id,
             node_id: self.active_node_id().to_owned(),
             detail: self.output_detail.activity_detail(self.show_reasoning),
-            stream_epoch: self.event_stream_epoch.clone(),
+            stream_epoch: self.session.event_stream_epoch.clone(),
             view,
         });
     }
@@ -188,27 +162,13 @@ impl LoomView {
         self.timeline = view.timeline;
         self.optimistic_messages = view.optimistic_messages;
         self.plan = view.plan;
-        self.plan_collapsed = view.plan_collapsed;
-        self.transcript_before_ordinal = view.transcript_before_ordinal;
-        self.transcript_loaded_ordinals = view.transcript_loaded_ordinals;
-        self.transcript_messages = view.transcript_messages;
-        self.transcript_has_older = view.transcript_has_older;
         self.activity_records = view.activity_records;
-        self.latest_write_reference = view.latest_write_reference;
-        self.latest_read_reference = view.latest_read_reference;
-        self.expanded_tools = view.expanded_tools;
-        self.tool_details = view.tool_details;
-        self.older_activities_before = view.older_activities_before;
-        self.expanded_tool_usage = view.expanded_tool_usage;
-        self.expanded_reasoning = view.expanded_reasoning;
         self.pending_approval = view.pending_approval;
         self.pending_input = view.pending_input;
         self.active_run = view.active_run;
         self.active_run_id = view.active_run_id;
-        self.context_inspection = view.context_inspection;
         self.run_state = view.run_state;
         self.after_sequence = Some(view.after_sequence);
-        self.event_stream_epoch = entry.stream_epoch;
         self.session_repositories = view.session_repositories;
         self.session_directories = view.session_directories;
         self.selected_repository_id = view.selected_repository_id;
@@ -221,6 +181,8 @@ impl LoomView {
         self.review.repositories_loaded = view.repositories_loaded;
         self.review.usage = self.review.usage.carry_account_limits_into(view.usage);
         self.collaboration.restore_session(view.collaboration);
+        self.session
+            .restore_from_cache(view.active, entry.stream_epoch);
         true
     }
 }

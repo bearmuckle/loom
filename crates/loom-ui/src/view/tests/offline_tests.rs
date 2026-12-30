@@ -89,7 +89,7 @@ fn prompts_sent_while_offline_are_queued_and_shown_in_the_composer(cx: &mut Test
         );
 
         // A send still in flight holds the queue even after the worker answers.
-        view.sending_message = true;
+        view.session.sending_message = true;
         view.note_worker_answered(cx);
         assert!(!view.is_offline());
         assert_eq!(view.offline_queue.count_for(view.active_session.id), 2);
@@ -103,7 +103,7 @@ fn prompts_sent_while_offline_are_queued_and_shown_in_the_composer(cx: &mut Test
         assert_eq!(view.offline_strip(), None);
 
         // The strip renders while offline.
-        view.sending_message = false;
+        view.session.sending_message = false;
         view.record_backend_error("session list refresh", closed_connection());
         assert!(view.queue_offline_prompt("queued again".to_owned()));
         view
