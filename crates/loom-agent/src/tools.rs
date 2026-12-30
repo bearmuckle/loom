@@ -249,11 +249,35 @@ impl AgentRuntime {
         tool_call_id: loom_core::ToolCallId,
         status: AgentActivityStatus,
     ) -> AgentEvent {
-        let index = self
+        let Some(index) = self
             .activities
             .iter()
             .rposition(|activity| activity_contains_call(activity, tool_call_id))
-            .expect("tool activity must be started before its status changes");
+        else {
+            log::warn!(
+                "tool activity for call {tool_call_id} missing before status update ({status:?}); recording fallback activity"
+            );
+            return self.start_activity(AgentActivityRecord {
+                id: ActivityId::new(),
+                run_id: self.run.id,
+                timeline_ordinal: 0,
+                parent_id: None,
+                step_id: self.step_id,
+                kind: AgentActivityKind::ToolCall,
+                status,
+                started_at: Timestamp::now(),
+                completed_at: None,
+                elapsed_ms: None,
+                data: AgentActivityData::ToolCall {
+                    call: ToolCall {
+                        id: tool_call_id,
+                        name: "tool".to_owned(),
+                        arguments: serde_json::Value::Null,
+                    },
+                    result: None,
+                },
+            });
+        };
         let mut activity = self.activities[index].clone();
         activity.status = status;
         self.activities[index] = activity.clone();

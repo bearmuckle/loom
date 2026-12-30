@@ -362,7 +362,9 @@ impl AccessService {
         if current == SessionRole::Owner && role != SessionRole::Owner {
             ensure_other_owner(grants, participant)?;
         }
-        let grant = grants.get_mut(&participant).expect("grant was found above");
+        let grant = grants
+            .get_mut(&participant)
+            .ok_or_else(|| LoomError::not_found("session grant", participant))?;
         if grant.role != role {
             grant.role = role;
             grant.granted_by = changed_by;

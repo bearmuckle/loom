@@ -230,13 +230,14 @@ impl ProjectManager {
         let delta = i16::from(new_depth) - i16::from(old_depth);
         let descendants = descendant_ids(project, session_id);
         for id in descendants {
-            let member = project.members.get_mut(&id).expect("collected from map");
-            member.depth = (i16::from(member.depth) + delta) as u8;
+            if let Some(member) = project.members.get_mut(&id) {
+                member.depth = (i16::from(member.depth) + delta) as u8;
+            }
         }
         let member = project
             .members
             .get_mut(&session_id)
-            .expect("validated above");
+            .ok_or_else(|| LoomError::not_found("project member", session_id))?;
         member.parent_session_id = Some(parent_session_id);
         member.depth = new_depth;
         Ok(member.clone())
