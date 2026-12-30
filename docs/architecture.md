@@ -30,9 +30,11 @@ The frontend is a GPUI application using `gpui-kit` for shared native and
 browser support. `loom-ui` is organized into:
 
 - `view`: screen modules (navigator, canvas, composer, review drawer, settings)
-  plus the client-side projection they render. The `LoomView` implementation is
-  split by concern under `view/{lifecycle,sessions,project,runs,composer,
-  providers,workers,source,review,render,helpers}`.
+  plus the client-side projection they render. Per-session transient state is
+  grouped in `ActiveSessionState`, and widget/fleet/source-discovery clusters
+  live in `state_groups`. The `LoomView` implementation is split by concern
+  under `view/{lifecycle,sessions,project,runs,composer,providers,workers,
+  source,review,render,helpers}`.
 - `state`: projection types and pure formatting helpers derived from protocol
   responses and events.
 - `connection`: the transport-independent protocol client plus the connection

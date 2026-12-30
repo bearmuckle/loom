@@ -109,7 +109,7 @@ release must name it as the minimum client version.
 
 ## Installing from a release
 
-`scripts/install.sh` installs a release on Linux (x86_64, aarch64) or macOS 14 or newer on Apple silicon. It
+`scripts/install.sh` installs a release on Linux (x86_64, aarch64). It
 is attached to every release and published with the browser client, so either
 URL serves the same script:
 
@@ -133,8 +133,9 @@ and `--uninstall`; `LOOM_VERSION` and `LOOM_PREFIX` stand in for the first two.
   line to add.
 - Running it again upgrades, replacing each binary in one step. `--uninstall`
   removes the binaries and leaves a worker's state alone.
-- Windows is not supported by the script; its archives are on the release page.
-  To set up a worker on another machine, see the next section instead.
+- Release artifacts target Linux (`x86_64`, `aarch64`) plus the hosted browser
+  PWA; Windows and macOS native builds are not published. To set up a worker on
+  another Linux machine, see the next section instead.
 
 `sh scripts/install.test.sh` runs the script against local fake release assets.
 
@@ -657,6 +658,30 @@ path to mount is `/var/lib/loom`.
 - A second start on the same mounted state root reuses the existing token in
   `token`; it is not regenerated. A generated token is logged as a warning and
   its value is printed only when stdout is a terminal.
+
+### Resource limits, OOM isolation, and idle reclamation
+
+Long-running workers on small VPS hosts enforce several automatic bounds:
+
+- **Child OOM isolation (Linux):** systemd units installed by `scripts/install.sh`
+  set `OOMPolicy=continue`, and `loom-server` raises `oom_score_adj` on spawned
+  tool commands (`+700`) and external harness subprocesses (`+500`) so the
+  kernel reaps runaway child processes without killing `loom-server`.
+- **Tool subprocess memory cap:** `LOOM_TOOL_MEMORY_LIMIT_BYTES` (default `2G`
+  on Linux via `RLIMIT_AS`, or `0` to disable) bounds per-tool address space.
+- **Admission headroom gate:** `LOOM_MIN_AVAILABLE_MEMORY_MB` (or a byte suffix
+  like `512M` / `1G`) defers additional concurrent runs while host available
+  RAM is below the threshold, reclaiming idle runtimes and subprocesses first.
+- **Harness subprocess pool bounds:** warm `agy acp` and `claude` subprocesses
+  default to at most 4 kept processes (`LOOM_MAX_KEPT_HARNESS_PROCESSES`,
+  capped at 32) and a 10-minute idle TTL; archived/deleted sessions evict their
+  subprocesses immediately.
+- **Periodic maintenance:** every 15 minutes the worker demotes settled idle
+  runs and clean filesystems back to lazy SQLite storage, evicts idle harness
+  subprocesses, prunes older installed release directories under `server/`, and
+  runs non-blocking SQLite maintenance (`PRAGMA optimize`, passive WAL
+  checkpoint, `incremental_vacuum(256)`, `shrink_memory`) with a 16 MiB
+  per-connection page cache cap.
 
 An ephemeral deployment, where everything is removed with the container:
 

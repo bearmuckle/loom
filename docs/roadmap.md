@@ -4,7 +4,7 @@ Each milestone should end with a demonstrable vertical slice. Avoid building
 an entire layer in isolation before proving the end-to-end path.
 
 > **Storage note.** Backend state lives in a single SQLite database with a
-> typed schema (currently version 25, with an in-place migration ladder from
+> typed schema (currently version 26, with an in-place migration ladder from
 > version 2); a database written by a newer or unknown revision is rejected
 > unchanged and must be wiped explicitly. Per-run project-agent grants are one
 > versioned JSON payload (`run_runtime_config.project_grants`) and
@@ -134,9 +134,10 @@ delivered as three reviewable slices:
 - **M4.5.3:** operator verbs (node status, archive retention, archived
   deletion).
 
-Out of scope for M4.5: server push events, a Unix-domain-socket transport, and
-scoped-token issuance, which remain in #330 and #51; interactive terminals, MCP,
-ACP, and delegation.
+Delivered separately in later milestones: server push subscriptions (protocol
+12), MCP server (`loom-mcp`), ACP harnesses (`agy acp`, `claude`) with loopback
+project-tool MCP bridging, and delegated sub-agent orchestration. Still out of
+scope: a Unix-domain-socket transport.
 
 **Exit condition:** an operator can run the whole read path and start a run from
 a script against a standalone worker, resume an event stream from a persisted
