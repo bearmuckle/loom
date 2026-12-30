@@ -1,6 +1,8 @@
 use super::*;
 
 mod activity;
+mod activity_query;
+mod message_query;
 mod messages;
 mod query;
 mod state;

@@ -656,3 +656,604 @@ pub(super) fn set_origin_url(repository: &Repository, origin_url: &str) -> Resul
     };
     result.map_err(|error| git_error("could not set repository origin", error))
 }
+
+impl GitService {
+    /// Returns the configured fetch URL for a remote, if the remote exists.
+    pub fn remote_url(&self, name: &str) -> Result<Option<String>> {
+        let repository = self.repository()?;
+        match repository.find_remote(name) {
+            Ok(remote) => remote
+                .url()
+                .map(|url| Some(url.to_owned()))
+                .map_err(|error| git_error("could not read Git remote URL", error)),
+            Err(error) if error.code() == git2::ErrorCode::NotFound => Ok(None),
+            Err(error) => Err(git_error("could not read Git remote", error)),
+        }
+    }
+
+    /// Fetches `origin` with a bounded deadline and reports the remote's
+    /// default-branch tip together with how far `local_revision` (the
+    /// checkout's `HEAD` when omitted) is ahead of and behind it.
+    ///
+    /// The report describes the fetch performed by this call, never a cached
+    /// `refs/remotes/origin/*` ref, so a checkout that has been idle for hours
+    /// cannot conclude from this report that its base matches upstream. A
+    /// failed or expired refresh returns an error instead of a cached answer;
+    /// the caller decides how to degrade.
+    ///
+    /// The fetch runs on a worker thread that the caller waits at most
+    /// `deadline` for, so a stalled remote delays the caller by at most that
+    /// deadline and then reports [`ErrorCode::DeadlineExceeded`]. The worker is
+    /// detached when the deadline expires; it holds no lock and its eventual
+    /// result is discarded. A zero deadline never starts a worker, because its
+    /// result could not be awaited and the fetch would only mutate the
+    /// checkout after the caller had already been told the answer is unknown.
+    ///
+    /// `token` authenticates HTTPS remotes the same way as
+    /// [`Self::push_branch_authenticated`] and is never written to the
+    /// repository configuration.
+    pub fn refresh_origin_default_branch(
+        &self,
+        local_revision: Option<&str>,
+        token: Option<&str>,
+        deadline: Duration,
+    ) -> Result<RemoteRefreshReport> {
+        if deadline.is_zero() {
+            return Err(remote_refresh_deadline_error(deadline));
+        }
+        let root = self.root.clone();
+        let local_revision = local_revision.map(str::to_owned);
+        let token = token.map(str::to_owned);
+        let (sender, receiver) = mpsc::channel();
+        thread::Builder::new()
+            .name("loom-vcs-remote-refresh".to_owned())
+            .spawn(move || {
+                let report =
+                    fetch_origin_default_branch(&root, local_revision.as_deref(), token.as_deref());
+                let _ = sender.send(report);
+            })
+            .map_err(|error| {
+                LoomError::new(
+                    ErrorCode::Internal,
+                    format!("could not start the bounded remote refresh: {error}"),
+                    false,
+                )
+            })?;
+        await_remote_refresh(&receiver, deadline)
+    }
+
+    /// Pushes a local branch to the `origin` remote using the supplied access
+    /// token and reports what the push changed.
+    ///
+    /// The branch must already exist and point at a commit. `push.remote_branch`
+    /// names the remote ref to update when it differs from the local branch name.
+    /// The update is fast-forward-only unless `push.lease` is supplied: the
+    /// remote rejects a non-fast-forward push, and a lease turns the push into a
+    /// force-with-lease rewrite of the target ref.
+    ///
+    /// Before pushing, the refs the remote advertises are read on a bounded
+    /// worker (the deadline, credentials, and proxy options of
+    /// [`Self::refresh_origin_default_branch`]), and the revision that read
+    /// resolves for the target ref is what the report's previous revision
+    /// states, so the report never describes a cached `refs/remotes/origin/*`
+    /// ref. A read that does not finish within `deadline` fails the push instead
+    /// of reporting an unknown update. With `push.dry_run` the same reads are
+    /// performed and the same report is returned, and no ref update is sent. The
+    /// token is used only for this push and the reads it performs and is never
+    /// written to the repository configuration.
+    pub fn push_branch_authenticated(
+        &self,
+        push: BranchPush<'_>,
+        token: &str,
+        deadline: Duration,
+    ) -> Result<PushReport> {
+        let remote_branch = push.remote_branch.unwrap_or(push.branch);
+        let refname = format!("refs/heads/{remote_branch}");
+        if !git2::Reference::is_valid_name(&refname) {
+            return Err(LoomError::invalid_request(format!(
+                "'{remote_branch}' is not a valid Git branch name"
+            )));
+        }
+        let repository = self.repository()?;
+        let revision = repository
+            .find_branch(push.branch, BranchType::Local)
+            .map_err(|error| {
+                if error.code() == git2::ErrorCode::NotFound {
+                    LoomError::not_found("local Git branch", push.branch)
+                } else {
+                    git_error("could not look up local Git branch", error)
+                }
+            })?
+            .into_reference()
+            .target()
+            .ok_or_else(|| {
+                LoomError::invalid_state(format!(
+                    "local Git branch '{}' does not point to a commit",
+                    push.branch
+                ))
+            })?;
+        // The remote's own advertisement of the target ref decides both the lease
+        // and the previous revision the report names, so nothing here trusts a
+        // cached remote-tracking ref.
+        let previous = self.remote_ref_revision(&refname, token, deadline)?;
+        if let Some(lease) = push.lease
+            && previous
+                .as_deref()
+                .is_none_or(|previous| !previous.eq_ignore_ascii_case(lease))
+        {
+            return Err(LoomError::conflict(match previous.as_deref() {
+                Some(previous) => format!(
+                    "the remote branch '{refname}' is at {previous}, not at the lease {lease}; the push was refused and the remote ref was left unchanged"
+                ),
+                None => format!(
+                    "the remote branch '{refname}' does not exist, so the lease {lease} cannot match; the push was refused and the remote ref was left unchanged"
+                ),
+            }));
+        }
+        let (commits, fast_forward) = match previous.as_deref() {
+            Some(previous) => {
+                let commits = self.landed_commits(
+                    &repository,
+                    previous,
+                    revision,
+                    &refname,
+                    token,
+                    deadline,
+                )?;
+                let previous_oid = remote_revision_oid(previous, &refname)?;
+                // The range above is materialised, so the previous revision is
+                // readable here. A rewritten history is a legitimate lease push,
+                // which is exactly the report that says the update is not a
+                // fast-forward.
+                let fast_forward = revision == previous_oid
+                    || repository
+                        .graph_descendant_of(revision, previous_oid)
+                        .map_err(|error| {
+                            git_error(
+                                &format!(
+                                    "could not verify that the pushed revision {revision} descends from the previous remote revision {previous} of '{refname}'"
+                                ),
+                                error,
+                            )
+                        })?;
+                (Some(commits), Some(fast_forward))
+            }
+            None => (None, None),
+        };
+        if !push.dry_run {
+            // Only a verified lease rewrites the ref, so only then is the refspec
+            // forced; without one the remote rejects an update that is not a
+            // fast-forward. The refspec source is the revision resolved above, so
+            // the ref that is updated is the revision the report names.
+            let forced = if push.lease.is_some() { "+" } else { "" };
+            self.push_refspec(
+                &repository,
+                &format!("{forced}{revision}:{refname}"),
+                "could not push Git branch",
+                token,
+            )?;
+        }
+        Ok(PushReport {
+            refname,
+            previous_revision: previous,
+            revision: Some(revision.to_string()),
+            commits,
+            fast_forward,
+            deleted: false,
+            dry_run: push.dry_run,
+        })
+    }
+
+    /// Pushes the local tag `tag` to `refs/tags/<tag>` on the `origin` remote.
+    ///
+    /// The tag must already exist locally. The pushed value is the tag's own
+    /// target object, so an annotated tag is pushed as the tag object and not as
+    /// the commit it peels to. The previous remote revision is read on the same
+    /// bounded worker as a branch push, and the commit range is counted from the
+    /// peeled previous tag to the peeled local tag when both peel. No lease
+    /// applies to a tag, so `fast_forward` is `None`. With `dry_run` the same
+    /// reads are performed and no ref update is sent.
+    pub fn push_tag_authenticated(
+        &self,
+        tag: &str,
+        dry_run: bool,
+        token: &str,
+        deadline: Duration,
+    ) -> Result<PushReport> {
+        let refname = format!("refs/tags/{tag}");
+        if !git2::Reference::is_valid_name(&refname) {
+            return Err(LoomError::invalid_request(format!(
+                "'{tag}' is not a valid Git tag name"
+            )));
+        }
+        let repository = self.repository()?;
+        let revision = repository
+            .find_reference(&refname)
+            .map_err(|error| {
+                if error.code() == git2::ErrorCode::NotFound {
+                    LoomError::not_found("local Git tag", tag)
+                } else {
+                    git_error("could not look up local Git tag", error)
+                }
+            })?
+            .target()
+            .ok_or_else(|| {
+                LoomError::invalid_state(format!(
+                    "local Git tag '{tag}' does not point to an object"
+                ))
+            })?;
+        let previous = self.remote_ref_revision(&refname, token, deadline)?;
+        let commits = match previous.as_deref() {
+            Some(previous) => {
+                self.materialize_remote_revision(&repository, previous, &refname, token, deadline)?;
+                peeled_commit_commits(&repository, previous, revision)?
+            }
+            None => None,
+        };
+        if !dry_run {
+            self.push_refspec(
+                &repository,
+                &format!("{revision}:{refname}"),
+                "could not push Git tag",
+                token,
+            )?;
+        }
+        Ok(PushReport {
+            refname,
+            previous_revision: previous,
+            revision: Some(revision.to_string()),
+            commits,
+            fast_forward: None,
+            deleted: false,
+            dry_run,
+        })
+    }
+
+    /// Deletes the full ref name `refname` from the `origin` remote.
+    ///
+    /// `refname` must be a valid full ref name. The ref the remote advertises is
+    /// read first; a ref the remote does not advertise is reported as
+    /// [`ErrorCode::NotFound`] naming the ref, because there is nothing to
+    /// delete. The report names the previous revision and holds no new revision.
+    /// With `dry_run` the read is performed and the deletion is not.
+    pub fn delete_remote_ref_authenticated(
+        &self,
+        refname: &str,
+        dry_run: bool,
+        token: &str,
+        deadline: Duration,
+    ) -> Result<PushReport> {
+        if !git2::Reference::is_valid_name(refname) {
+            return Err(LoomError::invalid_request(format!(
+                "'{refname}' is not a valid full Git ref name to delete"
+            )));
+        }
+        let previous = self
+            .remote_ref_revision(refname, token, deadline)?
+            .ok_or_else(|| {
+                LoomError::new(
+                    ErrorCode::NotFound,
+                    format!(
+                        "the 'origin' remote advertises no ref '{refname}', so there is nothing to delete"
+                    ),
+                    false,
+                )
+            })?;
+        if !dry_run {
+            let repository = self.repository()?;
+            self.push_refspec(
+                &repository,
+                &format!(":{refname}"),
+                "could not delete the remote Git ref",
+                token,
+            )?;
+        }
+        Ok(PushReport {
+            refname: refname.to_owned(),
+            previous_revision: Some(previous),
+            revision: None,
+            commits: None,
+            fast_forward: None,
+            deleted: true,
+            dry_run,
+        })
+    }
+
+    /// Sends one refspec to the `origin` remote with the push credentials.
+    fn push_refspec(
+        &self,
+        repository: &Repository,
+        refspec: &str,
+        operation: &str,
+        token: &str,
+    ) -> Result<()> {
+        let mut remote = find_origin_remote(repository)?;
+        let token = token.to_owned();
+        let mut callbacks = RemoteCallbacks::new();
+        callbacks.credentials(move |url, username_from_url, allowed_types| {
+            credential_for(url, username_from_url, allowed_types, &token)
+        });
+        callbacks.push_update_reference(|reference, status| match status {
+            Some(status) => Err(git2::Error::from_str(&format!(
+                "remote rejected updating {reference}: {status}"
+            ))),
+            None => Ok(()),
+        });
+        let mut push_options = PushOptions::new();
+        push_options.remote_callbacks(callbacks);
+        push_options.proxy_options(remote_proxy_options());
+        remote
+            .push(&[refspec], Some(&mut push_options))
+            .map_err(|error| git_error(operation, error))?;
+        Ok(())
+    }
+
+    /// Revision the `origin` remote advertises for `refname`, or `None` when the
+    /// remote advertises no such ref.
+    ///
+    /// The read runs on a bounded worker with the credentials of a push and looks
+    /// at the refs the remote itself advertised, so a cached
+    /// `refs/remotes/origin/*` ref is never used as a stand-in for it.
+    fn remote_ref_revision(
+        &self,
+        refname: &str,
+        token: &str,
+        deadline: Duration,
+    ) -> Result<Option<String>> {
+        let root = self.root.clone();
+        let refname = refname.to_owned();
+        let token = token.to_owned();
+        let operation =
+            format!("reading the revision the 'origin' remote advertises for '{refname}'");
+        bounded_remote_operation(
+            "loom-vcs-remote-ref-read",
+            &operation,
+            deadline,
+            move || read_remote_ref(&root, &refname, &token),
+        )
+    }
+
+    /// Makes a revision the remote advertises readable in this checkout.
+    ///
+    /// A previous revision the remote advertises but the checkout cannot read is
+    /// the case a report matters most in: the remote moved on since this checkout
+    /// was cloned, so the range is measured against what the remote really held,
+    /// materialised with one bounded fetch into
+    /// `refs/remotes/origin/<short name>`.
+    fn materialize_remote_revision(
+        &self,
+        repository: &Repository,
+        previous: &str,
+        refname: &str,
+        token: &str,
+        deadline: Duration,
+    ) -> Result<()> {
+        let previous_oid = remote_revision_oid(previous, refname)?;
+        let present = repository
+            .odb()
+            .map_err(|error| git_error("could not read the repository object database", error))?
+            .exists(previous_oid);
+        if present {
+            return Ok(());
+        }
+        let root = self.root.clone();
+        let refname = refname.to_owned();
+        let fetched = previous.to_owned();
+        let token = token.to_owned();
+        let operation = format!(
+            "fetching the revision '{previous}' the 'origin' remote advertises for '{refname}'"
+        );
+        bounded_remote_operation(
+            "loom-vcs-remote-ref-fetch",
+            &operation,
+            deadline,
+            move || fetch_remote_ref(&root, &refname, &fetched, &token),
+        )
+    }
+
+    /// Commits the pushed branch revision carries that the previous remote
+    /// revision did not, which is the range `previous..revision` a push landed.
+    fn landed_commits(
+        &self,
+        repository: &Repository,
+        previous: &str,
+        revision: Oid,
+        refname: &str,
+        token: &str,
+        deadline: Duration,
+    ) -> Result<usize> {
+        self.materialize_remote_revision(repository, previous, refname, token, deadline)?;
+        let previous_oid = remote_revision_oid(previous, refname)?;
+        let previous_commit = repository.find_commit(previous_oid).map_err(|error| {
+            git_error(
+                &format!(
+                    "could not read the previous remote revision {previous} of '{refname}' after fetching it"
+                ),
+                error,
+            )
+        })?;
+        count_landed_commits(repository, previous_commit.id(), revision)
+    }
+
+    /// Lists the refs the `origin` remote itself advertises and, when a local
+    /// branch is named, how far it is ahead of and behind the remote head of the
+    /// same name.
+    ///
+    /// The whole read runs on one bounded worker with the credentials of a push,
+    /// so a stalled remote delays the caller by at most `deadline`. The heads and
+    /// tags come from the remote's advertisement, never from cached
+    /// `refs/remotes/origin/*` refs. When `branch` is given and both a local
+    /// branch and a remote head of that name exist, that one head is fetched into
+    /// `refs/remotes/origin/<branch>` and the tracking report is measured against
+    /// it; `ahead` counts the commits the local branch has that the remote head
+    /// does not.
+    pub fn remote_refs_authenticated(
+        &self,
+        branch: Option<&str>,
+        token: &str,
+        deadline: Duration,
+    ) -> Result<RemoteRefsReport> {
+        let root = self.root.clone();
+        let branch = branch.map(str::to_owned);
+        let token = token.to_owned();
+        bounded_remote_operation(
+            "loom-vcs-remote-refs-read",
+            "listing the refs the 'origin' remote advertises",
+            deadline,
+            move || read_remote_refs(&root, branch.as_deref(), &token),
+        )
+    }
+
+    /// Fast-forwards the currently checked-out local branch to `target_commit`.
+    ///
+    /// The parent checkout must be clean, attached to a local branch, and at
+    /// `expected_head`. The target must descend from that expected revision.
+    /// Checkout uses Git's safe strategy; if checkout or the ref update fails,
+    /// the resulting checkout state is preserved for inspection and recovery.
+    pub fn advance_clean_head(&self, expected_head: Oid, target_commit: Oid) -> Result<Oid> {
+        let repository = self.repository()?;
+        if repository.state() != git2::RepositoryState::Clean {
+            return Err(LoomError::invalid_state(
+                "cannot fast-forward while another Git operation is in progress",
+            ));
+        }
+
+        let head = repository
+            .head()
+            .map_err(|error| git_error("could not read parent Git HEAD", error))?;
+        if !head.is_branch() {
+            return Err(LoomError::invalid_state(
+                "cannot fast-forward a detached or non-local Git HEAD",
+            ));
+        }
+        let branch_refname = head
+            .name()
+            .map_err(|error| git_error("could not read the parent Git branch name", error))?;
+        let head_target = head.target().ok_or_else(|| {
+            LoomError::invalid_state("the checked-out Git branch does not point to a commit")
+        })?;
+        if head_target != expected_head {
+            return Err(LoomError::conflict(format!(
+                "parent Git HEAD changed: expected {expected_head}, found {head_target}"
+            )));
+        }
+
+        let blocking = blocking_parent_checkout_paths(&repository)?;
+        if !blocking.is_empty() {
+            return Err(LoomError::conflict(format!(
+                "cannot fast-forward a parent Git checkout with staged, modified, untracked, or unreadable files: {}",
+                blocking.join(", ")
+            )));
+        }
+
+        let target = repository
+            .find_commit(target_commit)
+            .map_err(|error| git_error("could not resolve fast-forward target commit", error))?;
+        if target_commit != expected_head
+            && !repository
+                .graph_descendant_of(target_commit, expected_head)
+                .map_err(|error| git_error("could not verify fast-forward ancestry", error))?
+        {
+            return Err(LoomError::conflict(format!(
+                "target commit {target_commit} is not a descendant of expected parent HEAD {expected_head}"
+            )));
+        }
+        if target_commit == expected_head {
+            return Ok(expected_head);
+        }
+
+        let mut transaction = repository
+            .transaction()
+            .map_err(|error| git_error("could not start parent branch update", error))?;
+        transaction
+            .lock_ref(branch_refname)
+            .map_err(|error| git_error("could not lock parent branch for fast-forward", error))?;
+        let locked_target = repository
+            .find_reference(branch_refname)
+            .map_err(|error| git_error("could not re-read locked parent branch", error))?
+            .target()
+            .ok_or_else(|| LoomError::invalid_state("locked parent branch has no target commit"))?;
+        if locked_target != expected_head {
+            return Err(LoomError::conflict(format!(
+                "parent Git branch changed before fast-forward: expected {expected_head}, found {locked_target}"
+            )));
+        }
+
+        let mut checkout = CheckoutBuilder::new();
+        checkout.safe().update_index(true);
+        if let Err(error) = repository.checkout_tree(target.as_object(), Some(&mut checkout)) {
+            return Err(git_error(
+                &format!(
+                    "safe checkout of fast-forward target {target_commit} failed; parent branch remains at {expected_head} and checkout state was preserved"
+                ),
+                error,
+            ));
+        }
+
+        let checked_out_branch_target = repository
+            .find_reference(branch_refname)
+            .map_err(|error| {
+                git_error(
+                    "could not verify parent branch after checkout; checkout state was preserved",
+                    error,
+                )
+            })?
+            .target()
+            .ok_or_else(|| {
+                LoomError::invalid_state(
+                    "parent branch lost its target after checkout; checkout state was preserved",
+                )
+            })?;
+        if checked_out_branch_target != expected_head {
+            return Err(LoomError::conflict(format!(
+                "parent branch changed during fast-forward checkout: expected {expected_head}, found {checked_out_branch_target}; checkout state was preserved"
+            )));
+        }
+
+        transaction
+            .set_target(
+                branch_refname,
+                target_commit,
+                None,
+                "loom: fast-forward parent worktree",
+            )
+            .map_err(|error| {
+                git_error(
+                    &format!(
+                        "could not update parent branch to {target_commit}; checkout state was preserved for recovery"
+                    ),
+                    error,
+                )
+            })?;
+        transaction.commit().map_err(|error| {
+            git_error(
+                &format!(
+                    "could not commit parent branch update to {target_commit}; checkout state was preserved for recovery"
+                ),
+                error,
+            )
+        })?;
+
+        Ok(target_commit)
+    }
+
+    /// String-based wrapper for callers that persist Git revisions as text.
+    pub fn advance_clean_head_revisions(
+        &self,
+        expected_head: &str,
+        target_commit: &str,
+    ) -> Result<String> {
+        let expected_head_oid = Oid::from_str(expected_head).map_err(|error| {
+            LoomError::invalid_request(format!(
+                "invalid expected parent Git revision '{expected_head}': {error}"
+            ))
+        })?;
+        let target_commit_oid = Oid::from_str(target_commit).map_err(|error| {
+            LoomError::invalid_request(format!(
+                "invalid target Git revision '{target_commit}': {error}"
+            ))
+        })?;
+        self.advance_clean_head(expected_head_oid, target_commit_oid)
+            .map(|revision| revision.to_string())
+    }
+}

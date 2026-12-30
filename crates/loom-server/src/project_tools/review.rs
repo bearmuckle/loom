@@ -326,3 +326,258 @@ pub(crate) fn child_model_guidance(policy: &loom_core::ProjectChildModelPolicy) 
         parts.join("; ")
     )
 }
+
+impl ProjectAgentTools {
+    pub(crate) fn execute_review_child(&self, call: &ToolCall) -> ToolResult {
+        let arguments =
+            match serde_json::from_value::<ReviewProjectChildArguments>(call.arguments.clone()) {
+                Ok(arguments) => arguments,
+                Err(error) => {
+                    return ToolResult::failure(
+                        call,
+                        format!("invalid project child review arguments: {error}"),
+                    );
+                }
+            };
+        let max_bytes = match arguments.max_bytes {
+            None => DEFAULT_REVIEW_MAX_BYTES,
+            Some(0) => {
+                return ToolResult::failure(call, "max_bytes must be at least 1 byte");
+            }
+            Some(bytes) => match usize::try_from(bytes) {
+                Ok(bytes) if bytes <= MAX_REVIEW_REQUEST_BYTES => bytes,
+                _ => {
+                    return ToolResult::failure(
+                        call,
+                        format!("max_bytes must be at most {MAX_REVIEW_REQUEST_BYTES} bytes"),
+                    );
+                }
+            },
+        };
+        let context = match arguments.context {
+            None => 0,
+            Some(context) if context > MAX_REVIEW_CONTEXT_LINES => {
+                return ToolResult::failure(
+                    call,
+                    format!("context must be at most {MAX_REVIEW_CONTEXT_LINES} lines"),
+                );
+            }
+            Some(context) => u32::try_from(context).unwrap_or(0),
+        };
+        if arguments.paths.len() > MAX_REVIEW_PATHS {
+            return ToolResult::failure(
+                call,
+                format!("a review may name at most {MAX_REVIEW_PATHS} paths"),
+            );
+        }
+        let Some(connection) = self.connection() else {
+            return ToolResult::failure(call, "project backend is no longer available");
+        };
+        match connection.get_project_child_review_view(
+            self.project_id,
+            self.session_id,
+            arguments.task_id,
+            &ProjectChildReviewRequest {
+                mode: arguments.mode,
+                paths: &arguments.paths,
+                max_bytes,
+                context,
+            },
+        ) {
+            Ok(view) => {
+                // Include the durable run state and summary so a failed child's
+                // reason is visible alongside its retained (uncommitted) work.
+                let run = connection
+                    .backend
+                    .persistence
+                    .as_ref()
+                    .and_then(|persistence| {
+                        persistence
+                            .load_delegated_task(view.worktree.task_id)
+                            .ok()
+                            .flatten()
+                            .and_then(|task| {
+                                persistence
+                                    .load_latest_run_summary_for_session(task.target_session_id)
+                                    .ok()
+                                    .flatten()
+                            })
+                    });
+                let output = project_child_review_output(&view, max_bytes, context, run.as_ref());
+                ToolResult {
+                    tool_call_id: call.id,
+                    name: call.name.clone(),
+                    success: true,
+                    output: serde_json::to_string(&output)
+                        .unwrap_or_else(|error| format!("could not encode child review: {error}")),
+                }
+            }
+            Err(error) => ToolResult::failure(call, error.message),
+        }
+    }
+
+    pub(crate) fn execute_read_child_file(&self, call: &ToolCall) -> ToolResult {
+        let arguments =
+            match serde_json::from_value::<ReadProjectChildFileArguments>(call.arguments.clone()) {
+                Ok(arguments) => arguments,
+                Err(error) => {
+                    return ToolResult::failure(
+                        call,
+                        format!("invalid child file read arguments: {error}"),
+                    );
+                }
+            };
+        let line_start = match arguments.line_start {
+            None => None,
+            Some(line_start) => match usize::try_from(line_start) {
+                Ok(line_start) => Some(line_start),
+                Err(_) => {
+                    return ToolResult::failure(call, "line_start does not fit this platform");
+                }
+            },
+        };
+        let line_end = match arguments.line_end {
+            None => None,
+            Some(line_end) => match usize::try_from(line_end) {
+                Ok(line_end) => Some(line_end),
+                Err(_) => {
+                    return ToolResult::failure(call, "line_end does not fit this platform");
+                }
+            },
+        };
+        let Some(connection) = self.connection() else {
+            return ToolResult::failure(call, "project backend is no longer available");
+        };
+        match connection.read_project_child_file(
+            self.project_id,
+            self.session_id,
+            arguments.task_id,
+            &arguments.path,
+            line_start,
+            line_end,
+        ) {
+            Ok(slice) => {
+                let lines = slice
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, text)| {
+                        serde_json::json!({
+                            "line": slice.line_start + offset,
+                            "text": text,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let output = serde_json::json!({
+                    "type": "project_child_file",
+                    "data": {
+                        "task_id": arguments.task_id,
+                        "path": slice.path,
+                        "line_start": slice.line_start,
+                        "line_end": slice.line_end,
+                        "total_lines": slice.total_lines,
+                        "truncated": slice.truncated,
+                        "lines": lines,
+                        "note": "Line numbers count from 1. Request the next range with read_child_file when truncated is true or when the file is longer than this range."
+                    }
+                });
+                ToolResult {
+                    tool_call_id: call.id,
+                    name: call.name.clone(),
+                    success: true,
+                    output: serde_json::to_string(&output).unwrap_or_else(|error| {
+                        format!("could not encode child file read: {error}")
+                    }),
+                }
+            }
+            Err(error) => ToolResult::failure(call, error.message),
+        }
+    }
+
+    pub(crate) fn execute_integrate_child(&self, call: &ToolCall) -> ToolResult {
+        let arguments = match serde_json::from_value::<IntegrateProjectChildArguments>(
+            call.arguments.clone(),
+        ) {
+            Ok(arguments) => arguments,
+            Err(error) => {
+                return ToolResult::failure(
+                    call,
+                    format!("invalid project child integration arguments: {error}"),
+                );
+            }
+        };
+        if arguments.expected_parent_revision.trim().is_empty()
+            || arguments.expected_parent_revision.len() > 64
+        {
+            return ToolResult::failure(
+                call,
+                "expected_parent_revision must contain 1 to 64 bytes",
+            );
+        }
+        // An out-of-scope landing is recorded with the manager's reason, so it is
+        // refused here when the reason is missing rather than landing silently.
+        let scope_override = if arguments.allow_out_of_scope {
+            let reason = arguments.reason.unwrap_or_default();
+            let reason = reason.trim();
+            if reason.is_empty() || reason.len() > loom_core::MAX_PROJECT_CHILD_SCOPE_REASON_BYTES {
+                return ToolResult::failure(
+                    call,
+                    format!(
+                        "allow_out_of_scope requires a reason of 1 to {} bytes stating why the out-of-scope commit is landed",
+                        loom_core::MAX_PROJECT_CHILD_SCOPE_REASON_BYTES
+                    ),
+                );
+            }
+            Some(ProjectChildScopeOverrideRequest {
+                reason: reason.to_owned(),
+            })
+        } else {
+            None
+        };
+        let Some(connection) = self.connection() else {
+            return ToolResult::failure(call, "project backend is no longer available");
+        };
+        match connection.integrate_project_child(
+            RequestId::from_uuid(*call.id.as_uuid()),
+            self.project_id,
+            self.session_id,
+            arguments.task_id,
+            ProjectChildIntegrationRequest {
+                expected_parent_revision: arguments.expected_parent_revision,
+                scope_override,
+                strategy: arguments.strategy,
+                allow_merge: arguments.allow_merge,
+            },
+        ) {
+            Ok(ServerResponse::Project(ProjectResponse::ProjectChildWorktreeUpdated(worktree))) => {
+                let integration = worktree.integration.clone();
+                ToolResult {
+                    tool_call_id: call.id,
+                    name: call.name.clone(),
+                    success: true,
+                    output: serde_json::to_string(&serde_json::json!({
+                        "task_id": worktree.task_id,
+                        "status": worktree.status,
+                        "integrated_revision": worktree.integrated_revision,
+                        "landed_by": worktree.landed_by,
+                        "strategy": integration.as_ref().map(|integration| integration.strategy),
+                        "previous_revision": integration.as_ref().map(|integration| integration.previous_revision.as_str()),
+                        "parent_revision": integration.as_ref().map(|integration| integration.parent_revision.as_str()),
+                        "commits": integration.as_ref().map(|integration| integration.commits),
+                        "history_rewritten": integration.as_ref().map(|integration| integration.history_rewritten),
+                        "checks": integration.as_ref().map(|integration| integration.checks.clone()),
+                        "scope": worktree.scope,
+                        "scope_override": worktree.scope_override,
+                        "note": "The reviewed result is recorded as integrated at integrated_revision, reached with the reported strategy; landed_by stays `integrated` for every strategy Loom performed. `checks` lists each bounded check the replay ran or skipped, and is empty for a strategy that ran none.",
+                    }))
+                    .unwrap_or_else(|error| format!("could not encode child integration: {error}")),
+                }
+            }
+            Ok(_) => ToolResult::failure(
+                call,
+                "project child integration returned an unexpected result",
+            ),
+            Err(error) => ToolResult::failure(call, error.message),
+        }
+    }
+}
