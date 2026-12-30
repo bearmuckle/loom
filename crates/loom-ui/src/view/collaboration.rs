@@ -19,6 +19,11 @@ use loom_core::{GitHubSignInStatus, ParticipantIdentity, RunControlAction};
 pub(crate) struct QueuedDirection {
     pub(crate) session_id: AgentSessionId,
     pub(crate) text: String,
+    /// Number of matching user rows already present in the timeline (plus
+    /// earlier queued copies) when this direction was queued, so settling
+    /// against a rebuilt transcript does not mistake an older identical prompt
+    /// for delivery of this direction.
+    pub(crate) prior_timeline_matches: usize,
 }
 
 impl LoomView {
@@ -404,6 +409,15 @@ impl LoomView {
     /// state select. Returns `false` when nothing was sent, so the caller keeps
     /// the draft.
     pub(crate) fn send_composer_text(&mut self, text: String, cx: &mut Context<Self>) -> bool {
+        self.send_composer_text_inner(text, false, cx)
+    }
+
+    fn send_composer_text_inner(
+        &mut self,
+        text: String,
+        already_in_queued_strip: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let addressing = addressing_for(&text, &self.collaboration.roster);
         let route = self.composer_route_for(&text);
         // The mention itself is not part of an agent direction: only the text
@@ -414,8 +428,12 @@ impl LoomView {
         // supports it, so operators are ordered against people too. Older
         // workers keep the existing run requests.
         let ordered = self.collaboration.uses_ordered_path();
+        let session_id = self.active_session.id;
         match route {
             ComposerRoute::ReadOnly => {
+                if already_in_queued_strip {
+                    self.remove_queued_direction_occurrence(session_id, &text);
+                }
                 if self.awaits_sign_in() {
                     self.record_status("Sign in to this worker to send messages and start runs.");
                 } else {
@@ -424,24 +442,56 @@ impl LoomView {
                 false
             }
             ComposerRoute::PeerMessage => {
+                if already_in_queued_strip {
+                    self.remove_queued_direction_occurrence(session_id, &text);
+                }
                 self.send_peer_message(text, cx);
                 true
             }
+            _ if !already_in_queued_strip && self.session.sending_message => {
+                // Serialize rapid back-to-back agent directions so the second
+                // send waits for the updated run revision instead of colliding
+                // with the first request in flight.
+                let queued_in_strip = ordered && self.run_can_interrupt();
+                if queued_in_strip {
+                    self.push_queued_direction(session_id, text.clone());
+                }
+                self.session
+                    .pending_sends
+                    .push_back(crate::view::active_session::PendingSend {
+                        text,
+                        queued_in_strip,
+                    });
+                cx.notify();
+                true
+            }
             ComposerRoute::StartRun => {
+                if already_in_queued_strip {
+                    self.remove_queued_direction_occurrence(session_id, &text);
+                }
                 self.send_message(text, cx);
                 true
             }
             _ if !ordered => {
+                if already_in_queued_strip {
+                    self.remove_queued_direction_occurrence(session_id, &text);
+                }
                 self.send_message(text, cx);
                 true
             }
             ComposerRoute::NeedRevision { run_id } => {
+                if already_in_queued_strip {
+                    self.remove_queued_direction_occurrence(session_id, &text);
+                }
                 self.fetch_revision_then_send(run_id, text, cx);
                 true
             }
             ComposerRoute::DirectAgent { run_id, expected } => {
                 // A live run takes the direction at its next safe step, not now.
                 let queued = self.run_can_interrupt();
+                if !queued && already_in_queued_strip {
+                    self.remove_queued_direction_occurrence(session_id, &text);
+                }
                 self.send_ordered(
                     CollaborationRequest::DirectAgent {
                         run_id,
@@ -450,11 +500,15 @@ impl LoomView {
                     },
                     text,
                     queued,
+                    already_in_queued_strip && queued,
                     cx,
                 );
                 true
             }
             ComposerRoute::AnswerAgentQuestion { run_id, expected } => {
+                if already_in_queued_strip {
+                    self.remove_queued_direction_occurrence(session_id, &text);
+                }
                 self.send_ordered(
                     CollaborationRequest::AnswerAgentQuestion {
                         run_id,
@@ -463,10 +517,97 @@ impl LoomView {
                     },
                     text,
                     false,
+                    false,
                     cx,
                 );
                 true
             }
+        }
+    }
+
+    /// Dispatches the next buffered rapid-fire send for the active session once
+    /// the preceding send has settled with a fresh run revision.
+    pub(crate) fn drain_pending_sends(&mut self, cx: &mut Context<Self>) {
+        if self.session.sending_message || self.is_offline() || self.silent_reconnect_in_flight {
+            return;
+        }
+        let Some(pending) = self.session.pending_sends.pop_front() else {
+            return;
+        };
+        if !self.send_composer_text_inner(pending.text.clone(), pending.queued_in_strip, cx) {
+            self.restore_unsent_draft(pending.text);
+        }
+    }
+
+    /// Moves any unsent buffered rapid-fire sends for the active session back
+    /// into the composer draft (after a send failure) and drops their
+    /// pre-shown queued-strip entries so nothing is silently stranded.
+    pub(crate) fn restore_pending_sends_to_draft(&mut self) {
+        let session_id = self.active_session.id;
+        let unsent = self.take_pending_sends_for_session(session_id);
+        if !unsent.is_empty() {
+            self.restore_unsent_draft(unsent.join("\n\n"));
+        }
+    }
+
+    /// Drains `self.session.pending_sends`, removing any pre-shown entries in
+    /// `self.queued_directions` for `session_id` and returning their texts in
+    /// order.
+    pub(crate) fn take_pending_sends_for_session(
+        &mut self,
+        session_id: AgentSessionId,
+    ) -> Vec<String> {
+        let mut texts = Vec::new();
+        while let Some(pending) = self.session.pending_sends.pop_front() {
+            if pending.queued_in_strip {
+                self.remove_queued_direction_occurrence(session_id, &pending.text);
+            }
+            texts.push(pending.text);
+        }
+        texts
+    }
+
+    fn restore_unsent_draft(&mut self, text: String) {
+        if text.is_empty() {
+            return;
+        }
+        match self.collaboration.restore_draft.as_mut() {
+            Some(existing) if !existing.is_empty() => {
+                existing.push_str("\n\n");
+                existing.push_str(&text);
+            }
+            _ => self.collaboration.restore_draft = Some(text),
+        }
+    }
+
+    pub(crate) fn push_queued_direction(&mut self, session_id: AgentSessionId, text: String) {
+        let timeline_matches = if self.active_session.id == session_id {
+            self.timeline
+                .iter()
+                .filter(|item| matches!(item, TimelineItem::User(existing) if existing == &text))
+                .count()
+        } else {
+            0
+        };
+        let queued_matches = self
+            .queued_directions
+            .iter()
+            .filter(|queued| queued.session_id == session_id && queued.text == text)
+            .count();
+        self.queued_directions.push(QueuedDirection {
+            session_id,
+            text,
+            prior_timeline_matches: timeline_matches + queued_matches,
+        });
+    }
+
+    fn remove_queued_direction_occurrence(&mut self, session_id: AgentSessionId, text: &str) {
+        if let Some(index) = self
+            .queued_directions
+            .iter()
+            .rposition(|queued| queued.session_id == session_id && queued.text == text)
+        {
+            self.queued_directions.remove(index);
         }
     }
 
@@ -569,16 +710,16 @@ impl LoomView {
         request: CollaborationRequest,
         draft: String,
         queued: bool,
+        already_in_queued_strip: bool,
         cx: &mut Context<Self>,
     ) {
         let session_id = self.active_session.id;
         self.session.sending_message = true;
         self.collaboration.conflict = None;
         if queued {
-            self.queued_directions.push(QueuedDirection {
-                session_id,
-                text: draft.clone(),
-            });
+            if !already_in_queued_strip {
+                self.push_queued_direction(session_id, draft.clone());
+            }
         } else {
             self.optimistic_messages.push(draft.clone());
             self.timeline.push(TimelineItem::User(draft.clone()));
@@ -627,7 +768,10 @@ impl LoomView {
                             self.consume_collaboration_entry(&entry);
                             self.adopt_run(run);
                             self.pending_input = None;
+                            self.settle_queued_directions_against_timeline(session_id);
                             self.start_run_polling(cx);
+                            self.drain_pending_sends(cx);
+                            self.flush_offline_queue(cx);
                         }
                     }
                     RunActionOutcome::Conflict {
@@ -651,7 +795,8 @@ impl LoomView {
             Err(error) => {
                 self.withdraw_optimistic_for_session(session_id, &draft);
                 if same_session {
-                    self.collaboration.restore_draft = Some(draft);
+                    self.restore_unsent_draft(draft);
+                    self.restore_pending_sends_to_draft();
                     self.record_backend_error("send to agent", error);
                 } else {
                     self.session_composer_drafts
@@ -665,7 +810,8 @@ impl LoomView {
             Ok(response) => {
                 self.withdraw_optimistic_for_session(session_id, &draft);
                 if same_session {
-                    self.collaboration.restore_draft = Some(draft);
+                    self.restore_unsent_draft(draft);
+                    self.restore_pending_sends_to_draft();
                     self.record_backend_error(
                         "send to agent",
                         unexpected_response("send to agent", response),
@@ -700,63 +846,124 @@ impl LoomView {
         }
     }
 
+    /// Settles queued directions for `session_id` that already landed in the
+    /// loaded transcript (for example while viewing another session, across a
+    /// reconnect/snapshot rebuild, or when the worker delivered immediately).
+    pub(crate) fn settle_queued_directions_against_timeline(&mut self, session_id: AgentSessionId) {
+        if self.active_session.id != session_id
+            || !self
+                .queued_directions
+                .iter()
+                .any(|queued| queued.session_id == session_id)
+        {
+            return;
+        }
+        let timeline = &self.timeline;
+        self.queued_directions.retain(|queued| {
+            if queued.session_id != session_id {
+                return true;
+            }
+            let timeline_matches = timeline
+                .iter()
+                .filter(|item| matches!(item, TimelineItem::User(text) if text == &queued.text))
+                .count();
+            timeline_matches <= queued.prior_timeline_matches
+        });
+    }
+
     /// Withdraws the queued directions: the worker drops what the agent has not
     /// read, and the text returns to the composer so nothing the person wrote
     /// is lost.
     pub(crate) fn cancel_queued_directions(&mut self, cx: &mut Context<Self>) {
         let session_id = self.active_session.id;
-        let Some(run_id) = self.active_run_id else {
-            return;
-        };
-        let texts = self
-            .queued_for_active_session()
-            .into_iter()
-            .map(|queued| queued.text.clone())
-            .collect::<Vec<_>>();
-        if texts.is_empty() {
+        let locally_cancelled = self.take_pending_sends_for_session(session_id);
+        let has_server_queued = self
+            .queued_directions
+            .iter()
+            .any(|queued| queued.session_id == session_id);
+        if !has_server_queued {
+            if !locally_cancelled.is_empty() {
+                self.restore_unsent_draft(locally_cancelled.join("\n\n"));
+                cx.notify();
+            }
             return;
         }
+        let Some(run_id) = self.active_run_id else {
+            if !locally_cancelled.is_empty() {
+                self.restore_unsent_draft(locally_cancelled.join("\n\n"));
+                cx.notify();
+            }
+            return;
+        };
         self.dispatch(
             cx,
             ClientRequest::Collaboration(CollaborationRequest::DiscardQueuedDirections { run_id }),
             move |view, response, cx| {
-                match response.result {
-                    Ok(ServerResponse::Collaboration(
-                        CollaborationResponse::QueuedDirectionsDiscarded { .. },
-                    )) => {
-                        // What the agent read in the meantime already left the
-                        // queue; the rest goes back to the composer.
-                        let remaining = view
-                            .queued_directions
-                            .iter()
-                            .filter(|queued| queued.session_id == session_id)
-                            .map(|queued| queued.text.clone())
-                            .collect::<Vec<_>>();
-                        view.queued_directions
-                            .retain(|queued| queued.session_id != session_id);
-                        if !remaining.is_empty() {
-                            let restored = remaining.join("\n\n");
-                            if view.active_session.id == session_id {
-                                view.collaboration.restore_draft = Some(restored);
-                            } else {
-                                view.session_composer_drafts
-                                    .entry(session_id)
-                                    .or_insert(restored);
-                            }
-                        }
-                    }
-                    Err(error) if is_unsupported_error(&error) => view.record_status(
-                        "This worker is too old to cancel queued messages; update it.",
-                    ),
-                    Err(error) => view.record_backend_error("cancel queued messages", error),
-                    Ok(response) => view.record_backend_error(
-                        "cancel queued messages",
-                        unexpected_response("cancel queued messages", response),
-                    ),
-                }
-                cx.notify();
+                view.finish_cancel_queued_directions(session_id, locally_cancelled, response, cx);
             },
         );
+    }
+
+    pub(crate) fn finish_cancel_queued_directions(
+        &mut self,
+        session_id: AgentSessionId,
+        locally_cancelled: Vec<String>,
+        response: ResponseEnvelope,
+        cx: &mut Context<Self>,
+    ) {
+        let restore_local = |view: &mut Self, items: Vec<String>| {
+            if !items.is_empty() {
+                let restored = items.join("\n\n");
+                if view.active_session.id == session_id {
+                    view.restore_unsent_draft(restored);
+                } else {
+                    view.session_composer_drafts
+                        .entry(session_id)
+                        .or_insert(restored);
+                }
+            }
+        };
+        match response.result {
+            Ok(ServerResponse::Collaboration(
+                CollaborationResponse::QueuedDirectionsDiscarded { count, .. },
+            )) => {
+                // The server delivers queued directions oldest-first, so `count`
+                // discarded directions correspond to the tail of what the client
+                // still believes is queued. Never restore messages the agent
+                // already read (`count == 0`).
+                let mut remaining = self
+                    .queued_directions
+                    .iter()
+                    .filter(|queued| queued.session_id == session_id)
+                    .map(|queued| queued.text.clone())
+                    .collect::<Vec<_>>();
+                self.queued_directions
+                    .retain(|queued| queued.session_id != session_id);
+                let discarded_on_server = usize::try_from(count)
+                    .unwrap_or(usize::MAX)
+                    .min(remaining.len());
+                let split_at = remaining.len().saturating_sub(discarded_on_server);
+                let mut restored_items = remaining.split_off(split_at);
+                restored_items.extend(locally_cancelled);
+                restore_local(self, restored_items);
+            }
+            Err(error) if is_unsupported_error(&error) => {
+                restore_local(self, locally_cancelled);
+                self.record_status("This worker is too old to cancel queued messages; update it.");
+            }
+            Err(error) => {
+                restore_local(self, locally_cancelled);
+                self.record_backend_error("cancel queued messages", error);
+            }
+            Ok(response) => {
+                restore_local(self, locally_cancelled);
+                self.record_backend_error(
+                    "cancel queued messages",
+                    unexpected_response("cancel queued messages", response),
+                );
+            }
+        }
+        cx.notify();
     }
 
     /// Makes the agent read the queued directions now. The run is interrupted
@@ -764,11 +971,16 @@ impl LoomView {
     /// worker's held copies, and they are sent as one message once it stops.
     pub(crate) fn force_queued_directions(&mut self, cx: &mut Context<Self>) {
         let session_id = self.active_session.id;
-        let texts = self
+        let mut texts = self
             .queued_for_active_session()
             .into_iter()
             .map(|queued| queued.text.clone())
             .collect::<Vec<_>>();
+        while let Some(pending) = self.session.pending_sends.pop_front() {
+            if !pending.queued_in_strip {
+                texts.push(pending.text);
+            }
+        }
         if texts.is_empty() || !self.run_can_interrupt() {
             return;
         }

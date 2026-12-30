@@ -1178,3 +1178,195 @@ fn composer_drafts_and_restore_draft_stay_isolated_per_session(cx: &mut TestAppC
         })
         .unwrap();
 }
+
+#[gpui_kit::test]
+fn rapid_back_to_back_sends_serialize_without_revision_conflict(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.open_window(size(px(1280.), px(800.)), |_window, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        let run = run_snapshot(&view, AgentRunState::Executing);
+        let run_id = run.id;
+        let session_id = view.active_session.id;
+        view.adopt_active_run(run.clone());
+        view.collaboration.support = crate::collaboration::CollaborationSupport::Supported;
+        view.collaboration.observe_revision(
+            run_id,
+            RunRevision {
+                attempt_id: run.attempt_id,
+                control_revision: run.control_revision,
+                action_sequence: 1,
+            },
+        );
+
+        assert!(view.send_composer_text("first direction".to_owned(), cx));
+        assert!(view.session.sending_message);
+        assert_eq!(view.queued_for_active_session().len(), 1);
+
+        // Sending a second direction while the first ordered request is still
+        // in flight queues it locally instead of colliding on revision 1.
+        assert!(view.send_composer_text("second direction".to_owned(), cx));
+        assert_eq!(view.session.pending_sends.len(), 1);
+        let texts = view
+            .queued_for_active_session()
+            .into_iter()
+            .map(|q| q.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec!["first direction", "second direction"]);
+        assert!(view.collaboration.conflict.is_none());
+
+        // Once the first request lands with revision 2, the buffered second
+        // direction dispatches automatically without duplicating its queued row.
+        let next_revision = RunRevision {
+            attempt_id: run.attempt_id,
+            control_revision: run.control_revision,
+            action_sequence: 2,
+        };
+        let entry = CollaborationEntry {
+            session_id,
+            run_id: Some(run_id),
+            author: Author::Operator,
+            recipient: Recipient::Agent,
+            kind: CollaborationEntryKind::AgentDirection {
+                text: "first direction".to_owned(),
+            },
+            revision: Some(next_revision),
+            created_at: Timestamp::now(),
+        };
+        view.finish_ordered_send_for_session(
+            session_id,
+            ResponseEnvelope::success(
+                loom_core::RequestId::new(),
+                ServerResponse::Collaboration(CollaborationResponse::RunAction(Box::new(
+                    RunActionOutcome::Accepted {
+                        entry,
+                        revision: next_revision,
+                        run,
+                    },
+                ))),
+            ),
+            "first direction".to_owned(),
+            cx,
+        );
+        assert!(view.session.pending_sends.is_empty());
+        assert!(view.session.sending_message);
+        let texts = view
+            .queued_for_active_session()
+            .into_iter()
+            .map(|q| q.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec!["first direction", "second direction"]);
+        view
+    });
+}
+
+#[gpui_kit::test]
+fn transcript_rebuild_settles_delivered_queued_directions_without_false_positive_on_duplicates(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    cx.open_window(size(px(1280.), px(800.)), |_window, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        let session_id = view.active_session.id;
+        // Turn 1 already contains "continue".
+        view.timeline
+            .push(TimelineItem::User("continue".to_owned()));
+        view.session.transcript_messages.insert(
+            0,
+            (
+                0,
+                loom_model::ModelMessage::new(loom_model::MessageRole::User, "continue"),
+            ),
+        );
+        view.session.transcript_loaded_ordinals.insert(0);
+
+        // User queues another "continue" and a distinct "check tests".
+        view.push_queued_direction(session_id, "continue".to_owned());
+        view.push_queued_direction(session_id, "check tests".to_owned());
+
+        // "check tests" is delivered and appears in the loaded transcript,
+        // while the second "continue" has not been delivered yet.
+        view.session.transcript_messages.insert(
+            1,
+            (
+                1,
+                loom_model::ModelMessage::new(loom_model::MessageRole::User, "check tests"),
+            ),
+        );
+        view.session.transcript_loaded_ordinals.insert(1);
+        view.rebuild_transcript_from_loaded_messages();
+
+        let remaining = view
+            .queued_for_active_session()
+            .into_iter()
+            .map(|q| q.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(remaining, vec!["continue"]);
+
+        // Once the second "continue" also arrives in the transcript, it settles.
+        view.session.transcript_messages.insert(
+            2,
+            (
+                2,
+                loom_model::ModelMessage::new(loom_model::MessageRole::User, "continue"),
+            ),
+        );
+        view.session.transcript_loaded_ordinals.insert(2);
+        view.rebuild_transcript_from_loaded_messages();
+        assert!(view.queued_for_active_session().is_empty());
+        view
+    });
+}
+
+#[gpui_kit::test]
+fn cancel_queued_directions_restores_only_server_discarded_count(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.open_window(size(px(1280.), px(800.)), |_window, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        let session_id = view.active_session.id;
+        let run = run_snapshot(&view, AgentRunState::Executing);
+        let run_id = run.id;
+        view.adopt_active_run(run);
+
+        // Case 1: server reports `count: 0` (agent already read the queued
+        // direction before Cancel arrived). Strip clears, composer stays empty.
+        view.push_queued_direction(session_id, "already delivered".to_owned());
+        view.finish_cancel_queued_directions(
+            session_id,
+            Vec::new(),
+            ResponseEnvelope::success(
+                loom_core::RequestId::new(),
+                ServerResponse::Collaboration(CollaborationResponse::QueuedDirectionsDiscarded {
+                    run_id,
+                    count: 0,
+                }),
+            ),
+            cx,
+        );
+        assert!(view.queued_for_active_session().is_empty());
+        assert_eq!(view.collaboration.restore_draft, None);
+
+        // Case 2: client had 2 server-queued items plus 1 locally-unsent item;
+        // server discarded only the newest 1 (the oldest was already read).
+        // Restore must contain only the discarded tail + locally-unsent item.
+        view.push_queued_direction(session_id, "first already read".to_owned());
+        view.push_queued_direction(session_id, "second discarded".to_owned());
+        view.finish_cancel_queued_directions(
+            session_id,
+            vec!["third unsent".to_owned()],
+            ResponseEnvelope::success(
+                loom_core::RequestId::new(),
+                ServerResponse::Collaboration(CollaborationResponse::QueuedDirectionsDiscarded {
+                    run_id,
+                    count: 1,
+                }),
+            ),
+            cx,
+        );
+        assert!(view.queued_for_active_session().is_empty());
+        assert_eq!(
+            view.collaboration.restore_draft.as_deref(),
+            Some("second discarded\n\nthird unsent")
+        );
+        view
+    });
+}

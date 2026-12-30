@@ -191,15 +191,23 @@ impl InProcessBackend {
                     backend.settle_rejected_run(&task_handle, error);
                     return;
                 }
+                let flusher_stop = Arc::new(AtomicBool::new(false));
                 let fragment_flusher = backend.persistence.clone().map(|persistence| {
                     let handle = Arc::downgrade(&task_handle);
+                    let stop = Arc::clone(&flusher_stop);
                     backend.run_executor.spawn_blocking(
                         format!("loom-run-{run_id}-fragments"),
                         move || {
-                            RunHandle::flush_message_fragments_until_stopped(handle, persistence)
+                            RunHandle::flush_message_fragments_until_stopped(
+                                handle,
+                                persistence,
+                                stop,
+                            )
                         },
                     )
                 });
+                let mut owns_running = true;
+                let mut persisted_state = false;
                 loop {
                     let delivered = if let Some(persistence) = backend.persistence.as_ref() {
                         let mut runtime = task_handle
@@ -420,6 +428,73 @@ impl InProcessBackend {
                                     }
                                     continue;
                                 }
+                                if let Err(error) = backend.persist_worker_state() {
+                                    task_handle.record_failure(error);
+                                    break;
+                                }
+                                persisted_state = true;
+                                // Release `running` before re-checking SQLite for
+                                // a direction enqueued during `persist_worker_state`.
+                                // Paired with `send_agent_message` (enqueue then
+                                // `try_claim_running`), either this worker sees the
+                                // row and reclaims `running`, or `send_agent_message`
+                                // claims delivery and joins this thread cleanly.
+                                task_handle.set_running(false);
+                                owns_running = false;
+                                if !backend.shutting_down.load(Ordering::SeqCst)
+                                    && task_handle.failure().is_none()
+                                    && let Some(persistence) = backend.persistence.as_ref()
+                                {
+                                    let delivered_seq =
+                                        task_handle.state().last_queued_direction_sequence;
+                                    let has_queued = persistence
+                                        .list_run_directions(run_id, delivered_seq, 1)
+                                        .map(|rows| !rows.is_empty())
+                                        .unwrap_or(false);
+                                    if has_queued && task_handle.try_claim_running() {
+                                        owns_running = true;
+                                        let delivered = {
+                                            let mut runtime = task_handle
+                                                .runtime
+                                                .lock()
+                                                .unwrap_or_else(PoisonError::into_inner);
+                                            task_handle.apply_discard_directions(&mut runtime);
+                                            match deliver_queued_run_directions(
+                                                persistence,
+                                                &mut runtime,
+                                            ) {
+                                                Ok(delivered) => {
+                                                    if delivered {
+                                                        task_handle.refresh(&runtime);
+                                                    }
+                                                    delivered
+                                                }
+                                                Err(error) => {
+                                                    task_handle.record_failure(error);
+                                                    false
+                                                }
+                                            }
+                                        };
+                                        if delivered {
+                                            if let Err(error) =
+                                                backend.persist_run_checkpoint(&task_handle)
+                                            {
+                                                task_handle.record_failure(error);
+                                                break;
+                                            }
+                                            if let Err(error) =
+                                                backend.after_run_checkpoint(&task_handle)
+                                            {
+                                                task_handle.record_failure(error);
+                                                break;
+                                            }
+                                            persisted_state = false;
+                                            continue;
+                                        }
+                                        task_handle.set_running(false);
+                                        owns_running = false;
+                                    }
+                                }
                                 break;
                             }
                         }
@@ -433,10 +508,14 @@ impl InProcessBackend {
                         }
                     }
                 }
-                if let Err(error) = backend.persist_worker_state() {
+                if !persisted_state && let Err(error) = backend.persist_worker_state() {
                     task_handle.record_failure(error);
                 }
-                task_handle.set_running(false);
+                if owns_running {
+                    task_handle.set_running(false);
+                }
+                flusher_stop.store(true, Ordering::Release);
+                task_handle.fragment_wake.notify_all();
                 if let Some(flusher) = fragment_flusher {
                     flusher.wait();
                     if let Some(message) = flusher.failure() {

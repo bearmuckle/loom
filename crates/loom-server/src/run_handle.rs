@@ -363,6 +363,7 @@ impl RunHandle {
     pub(crate) fn flush_message_fragments_until_stopped(
         handle: Weak<Self>,
         persistence: Arc<dyn Persistence>,
+        stop: Arc<AtomicBool>,
     ) {
         loop {
             let Some(handle) = handle.upgrade() else {
@@ -373,7 +374,7 @@ impl RunHandle {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if fragments.pending_bytes == 0 {
-                if !handle.is_running() {
+                if stop.load(Ordering::Acquire) || !handle.is_running() {
                     return;
                 }
                 let (guard, _) = handle
@@ -381,7 +382,9 @@ impl RunHandle {
                     .wait_timeout(fragments, Duration::from_secs(1))
                     .unwrap_or_else(PoisonError::into_inner);
                 fragments = guard;
-                if fragments.pending_bytes == 0 && !handle.is_running() {
+                if fragments.pending_bytes == 0
+                    && (stop.load(Ordering::Acquire) || !handle.is_running())
+                {
                     return;
                 }
                 continue;
@@ -523,6 +526,17 @@ impl RunHandle {
 
     pub(crate) fn is_running(&self) -> bool {
         *self.running.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Atomically transitions `running` from `false` to `true`, returning
+    /// `true` only to the single caller that claimed ownership.
+    pub(crate) fn try_claim_running(&self) -> bool {
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        if *running {
+            return false;
+        }
+        *running = true;
+        true
     }
 
     pub(crate) fn queue_model_switch(&self, switch: PendingModelSwitch) {

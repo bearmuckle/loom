@@ -1037,6 +1037,11 @@ impl InProcessConnection {
                     &message,
                     Timestamp::now(),
                 )?;
+                // If the worker finished between our `active` check and the
+                // enqueue, atomically claim it and deliver the queued direction
+                // right away so it cannot be stranded with no worker running.
+                let persistence = Arc::clone(persistence);
+                let _ = self.deliver_queued_directions_if_idle(run_id, &persistence)?;
                 return Ok(ServerResponse::Run(RunResponse::AgentRun(
                     handle.snapshot(),
                 )));
@@ -1234,6 +1239,42 @@ impl InProcessConnection {
         Ok(())
     }
 
+    /// Delivers any queued directions for an idle run and spawns its worker if
+    /// any were applied. Used to close the race between `enqueue_run_direction`
+    /// and a worker exiting its loop.
+    fn deliver_queued_directions_if_idle(
+        &self,
+        run_id: loom_core::RunId,
+        persistence: &Arc<dyn Persistence>,
+    ) -> Result<bool> {
+        let handle = self.run_handle(run_id)?;
+        if !handle.try_claim_running() {
+            return Ok(false);
+        }
+        let result = (|| -> Result<bool> {
+            handle.join_worker()?;
+            let delivered = {
+                let mut runtime = handle.try_runtime()?;
+                handle.apply_discard_directions(&mut runtime);
+                let delivered = deliver_queued_run_directions(persistence.as_ref(), &mut runtime)?;
+                if delivered {
+                    handle.refresh(&runtime);
+                }
+                delivered
+            };
+            if delivered {
+                self.backend.persist_run_checkpoint(&handle)?;
+                self.backend.after_run_checkpoint(&handle)?;
+                self.backend.spawn_run_worker(Arc::clone(&handle))?;
+            }
+            Ok(delivered)
+        })();
+        if !matches!(result, Ok(true)) {
+            handle.set_running(false);
+        }
+        result
+    }
+
     pub(crate) fn stop_run(
         &self,
         run_id: loom_core::RunId,
@@ -1241,6 +1282,19 @@ impl InProcessConnection {
     ) -> Result<ServerResponse> {
         let handle = self.run_handle(run_id)?;
         if handle.is_running() {
+            if matches!(stop, RunStop::Interrupt)
+                && let Some(persistence) = self.backend.persistence.as_ref()
+            {
+                // Mark currently queued directions for discard BEFORE requesting
+                // interrupt so a turn that completes naturally during teardown
+                // cannot deliver them right before "Interrupt and send now".
+                let delivered = handle.state().last_queued_direction_sequence;
+                if let Ok(queued) = persistence.list_run_directions(run_id, delivered, 1024)
+                    && let Some((through, _)) = queued.last()
+                {
+                    handle.request_discard_directions(*through);
+                }
+            }
             match stop {
                 RunStop::Interrupt => handle.control.request_interrupt(),
                 RunStop::Pause => handle.control.request_pause(),

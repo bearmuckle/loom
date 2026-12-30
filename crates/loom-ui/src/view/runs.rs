@@ -400,12 +400,16 @@ impl LoomView {
                             .insert(0, TimelineItem::User(run.task.clone()));
                     }
                     self.pending_input = None;
+                    self.settle_queued_directions_against_timeline(session_id);
                     self.start_run_polling(cx);
                     self.refresh_review(cx);
+                    self.drain_pending_sends(cx);
+                    self.flush_offline_queue(cx);
                 }
             }
             Err(error) => {
                 if same_session {
+                    self.restore_pending_sends_to_draft();
                     self.record_backend_error("send message", error);
                 } else if let Some(failure) = classify_connectivity_failure(&error) {
                     self.record_connectivity_failure("send message", failure, &error);
@@ -413,6 +417,7 @@ impl LoomView {
             }
             Ok(response) => {
                 if same_session {
+                    self.restore_pending_sends_to_draft();
                     self.record_backend_error(
                         "send message",
                         unexpected_response("send message", response),
@@ -913,6 +918,7 @@ impl LoomView {
         self.timeline
             .splice(insertion_index..insertion_index, ordered_items);
         self.ensure_session_task_message(self.active_session.id);
+        self.settle_queued_directions_against_timeline(self.active_session.id);
     }
 
     /// Automatically request the next older transcript page when the reader has

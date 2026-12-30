@@ -1466,5 +1466,6 @@ impl LoomView {
                     .collect(),
             );
         }
+        self.settle_queued_directions_against_timeline(self.active_session.id);
     }
 }

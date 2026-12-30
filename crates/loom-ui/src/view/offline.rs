@@ -176,7 +176,11 @@ impl LoomView {
     /// Whether a queued prompt can be sent now without failing for a reason
     /// that would pass on its own.
     fn offline_queue_ready(&self) -> bool {
-        if self.is_offline() || self.session.sending_message || self.browser_starting {
+        if self.is_offline()
+            || self.silent_reconnect_in_flight
+            || self.session.sending_message
+            || self.browser_starting
+        {
             return false;
         }
         if self.offline_queue.count_for(self.active_session.id) == 0 {

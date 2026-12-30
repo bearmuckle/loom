@@ -2025,6 +2025,70 @@ fn discarded_directions_are_never_delivered() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn queued_direction_continues_a_completed_run_but_not_failed_or_cancelled() {
+    let root = workspace();
+    let mut runtime = AgentRuntime::new(
+        AgentSessionId::new(),
+        AgentTask::new("run", ModelId::new("deterministic/demo")).unwrap(),
+        Box::new(DeterministicProvider::demo()),
+        ToolExecutor::new(&root).unwrap(),
+    );
+    runtime.begin().unwrap();
+    loop {
+        if !runtime.run_step().unwrap().continues {
+            if let Some(pending) = runtime.pending_approval() {
+                runtime.approve(pending.id).unwrap();
+                continue;
+            }
+            break;
+        }
+    }
+    assert_eq!(runtime.snapshot().state, AgentRunState::Completed);
+    assert!(runtime.snapshot().completed_at.is_some());
+
+    // A direction queued during the final turn (or ACP/Claude Code single-step
+    // completion) must continue the completed run rather than stranding.
+    assert!(
+        runtime
+            .deliver_queued_direction(1, "Follow up on the docs")
+            .unwrap()
+    );
+    assert_eq!(runtime.snapshot().state, AgentRunState::Executing);
+    assert!(runtime.snapshot().completed_at.is_none());
+    assert!(runtime.snapshot().summary.is_none());
+    assert_eq!(runtime.last_queued_direction_sequence(), 1);
+    assert!(runtime.messages().iter().any(|message| {
+        message.role == MessageRole::User && message.content == "Follow up on the docs"
+    }));
+
+    // Failed and cancelled runs still refuse queued directions.
+    runtime.fail("provider error").unwrap();
+    assert_eq!(runtime.snapshot().state, AgentRunState::Failed);
+    assert!(
+        !runtime
+            .deliver_queued_direction(2, "after failure")
+            .unwrap()
+    );
+    assert_eq!(runtime.last_queued_direction_sequence(), 1);
+
+    let mut cancelled = AgentRuntime::new(
+        AgentSessionId::new(),
+        AgentTask::new("cancel me", ModelId::new("deterministic/demo")).unwrap(),
+        Box::new(DeterministicProvider::demo()),
+        ToolExecutor::new(&root).unwrap(),
+    );
+    cancelled.begin().unwrap();
+    cancelled.interrupt().unwrap();
+    assert_eq!(cancelled.snapshot().state, AgentRunState::Cancelled);
+    assert!(
+        !cancelled
+            .deliver_queued_direction(1, "after cancel")
+            .unwrap()
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[cfg(unix)]
 struct SleepCommandProvider {
     descriptor: loom_model::ModelDescriptor,

@@ -129,3 +129,88 @@ fn a_full_queue_keeps_the_draft(cx: &mut TestAppContext) {
         view
     });
 }
+
+#[gpui_kit::test]
+fn ordered_send_acceptance_flushes_next_offline_prompt_and_waits_for_silent_reconnect(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let _ = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        let session_id = view.active_session.id;
+        let run_id = loom_core::RunId::new();
+        let now = loom_core::Timestamp::now();
+        let run = AgentRunSnapshot {
+            id: run_id,
+            session_id,
+            task: "initial".to_owned(),
+            model: ModelId::new("deterministic/demo"),
+            attempt_id: loom_core::RunAttemptId::new(),
+            control_revision: 1,
+            state: AgentRunState::Executing,
+            started_at: now,
+            updated_at: now,
+            completed_at: None,
+            summary: None,
+            evidence: Vec::new(),
+            approval_policy: Default::default(),
+            jev: Default::default(),
+        };
+        view.adopt_active_run(run.clone());
+        view.collaboration.support = crate::collaboration::CollaborationSupport::Supported;
+        view.collaboration.observe_revision(
+            run_id,
+            loom_core::RunRevision {
+                attempt_id: run.attempt_id,
+                control_revision: run.control_revision,
+                action_sequence: 1,
+            },
+        );
+
+        assert!(view.queue_offline_prompt("queued prompt 2".to_owned()));
+        // A silent reconnect in flight holds the offline queue until it settles.
+        view.silent_reconnect_in_flight = true;
+        view.flush_offline_queue(cx);
+        assert_eq!(view.offline_queue.count_for(session_id), 1);
+
+        view.silent_reconnect_in_flight = false;
+        view.session.sending_message = true;
+        let next_revision = loom_core::RunRevision {
+            attempt_id: run.attempt_id,
+            control_revision: run.control_revision,
+            action_sequence: 2,
+        };
+        let entry = loom_core::CollaborationEntry {
+            session_id,
+            run_id: Some(run_id),
+            author: loom_core::Author::Operator,
+            recipient: loom_core::Recipient::Agent,
+            kind: loom_core::CollaborationEntryKind::AgentDirection {
+                text: "queued prompt 1".to_owned(),
+            },
+            revision: Some(next_revision),
+            created_at: now,
+        };
+        view.finish_ordered_send_for_session(
+            session_id,
+            loom_protocol::ResponseEnvelope::success(
+                loom_core::RequestId::new(),
+                loom_protocol::ServerResponse::Collaboration(
+                    loom_protocol::CollaborationResponse::RunAction(Box::new(
+                        loom_protocol::RunActionOutcome::Accepted {
+                            entry,
+                            revision: next_revision,
+                            run,
+                        },
+                    )),
+                ),
+            ),
+            "queued prompt 1".to_owned(),
+            cx,
+        );
+        // Accepting prompt 1 immediately dequeues and dispatches prompt 2.
+        assert_eq!(view.offline_queue.count_for(session_id), 0);
+        assert!(view.session.sending_message);
+        view
+    });
+}

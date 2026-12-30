@@ -329,10 +329,11 @@ impl AgentRuntime {
     /// Delivers one user direction that was queued while the run was executing.
     ///
     /// A direction is applied only at a safe model-turn boundary. It answers a
-    /// pending input prompt when one is open, and otherwise is appended as a
-    /// user turn. Returns `true` when the direction was delivered (or was
-    /// already delivered) and the cursor advanced; `false` when the run is
-    /// blocked on an interaction or continuation and must stay queued.
+    /// pending input prompt when one is open, continues a run whose current
+    /// turn just completed, and otherwise is appended as a user turn. Returns
+    /// `true` when the direction was delivered (or was already delivered) and
+    /// the cursor advanced; `false` when the run is blocked on a tool/approval
+    /// turn or ended in `Failed`/`Cancelled`.
     pub fn deliver_queued_direction(&mut self, sequence: u64, message: &str) -> Result<bool> {
         if sequence <= self.last_queued_direction_sequence {
             return Ok(true);
@@ -340,7 +341,7 @@ impl AgentRuntime {
         if self.owes_a_tool_turn()
             || matches!(
                 self.run.state,
-                AgentRunState::Completed | AgentRunState::Failed | AgentRunState::Cancelled
+                AgentRunState::Failed | AgentRunState::Cancelled
             )
         {
             return Ok(false);

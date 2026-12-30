@@ -1855,11 +1855,7 @@ fn a_direction_sent_to_a_busy_run_is_shown_as_queued_until_the_agent_reads_it(
         );
         view.adopt_active_run(run);
         let session_id = view.active_session.id;
-        view.queued_directions
-            .push(crate::view::collaboration::QueuedDirection {
-                session_id,
-                text: "also update the docs".to_owned(),
-            });
+        view.push_queued_direction(session_id, "also update the docs".to_owned());
         view
     });
 

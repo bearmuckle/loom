@@ -3,6 +3,22 @@ use super::*;
 
 impl LoomView {
     pub(crate) fn activate_session(&mut self, session: AgentSessionSnapshot) {
+        let previous_session_id = self.active_session.id;
+        if previous_session_id != session.id && !self.session.pending_sends.is_empty() {
+            let unsent = self.take_pending_sends_for_session(previous_session_id);
+            if !unsent.is_empty() {
+                let joined = unsent.join("\n\n");
+                self.session_composer_drafts
+                    .entry(previous_session_id)
+                    .and_modify(|existing| {
+                        if !existing.is_empty() {
+                            existing.push_str("\n\n");
+                        }
+                        existing.push_str(&joined);
+                    })
+                    .or_insert(joined);
+            }
+        }
         let workspace_changed = self.active_session.workspace_id != session.workspace_id;
         let node_before = self.active_node_id().to_owned();
         self.active_session = session;

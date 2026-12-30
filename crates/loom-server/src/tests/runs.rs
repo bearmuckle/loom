@@ -928,6 +928,284 @@ fn a_withdrawn_direction_is_never_delivered_to_the_agent() {
 }
 
 #[test]
+fn queued_direction_continues_a_run_after_a_text_turn_completes() {
+    let temp = std::env::temp_dir().join(format!(
+        "loom-queued-after-text-turn-{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(&temp).unwrap();
+    let persistence_path = temp.join("state.sqlite");
+    let mut model = ScriptedOpenAiEndpoint::start();
+    let model_endpoint = model.endpoint.clone();
+    let model_id = ModelId::new("fixture/queued-after-text");
+    let backend = InProcessBackend::with_provider_registry_persistent(
+        scripted_project_provider_registry(&model_endpoint, model_id.clone()),
+        &persistence_path,
+    )
+    .unwrap();
+    let connection = backend.connect();
+    negotiate(&connection);
+    let workspace = match connection
+        .request(RequestEnvelope::new(ClientRequest::Workspace(
+            WorkspaceRequest::CreateWorkspace {
+                name: "Queued after text turn".to_owned(),
+            },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Workspace(WorkspaceResponse::WorkspaceCreated(workspace)) => workspace,
+        response => panic!("unexpected workspace response: {response:?}"),
+    };
+    let session_id = match connection
+        .request(RequestEnvelope::new(ClientRequest::Workspace(
+            WorkspaceRequest::CreateAgentSessionInWorkspace {
+                workspace_id: workspace.id,
+                name: "Queued follow-up".to_owned(),
+            },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Session(SessionResponse::AgentSessionCreated(session)) => session.id,
+        response => panic!("unexpected session response: {response:?}"),
+    };
+    let run_id = match connection
+        .request(RequestEnvelope::new(ClientRequest::Run(
+            RunRequest::StartSessionAgentRun {
+                session_id,
+                task: "Explain the workspace layout.".to_owned(),
+                model: model_id,
+                system_instructions: None,
+                repository_instructions: None,
+            },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Run(RunResponse::AgentRunStarted(snapshot)) => snapshot.id,
+        response => panic!("unexpected run response: {response:?}"),
+    };
+
+    // Hold Turn 1 in flight, queue a direction, then finish Turn 1 with plain
+    // text (no tool call) so the run enters `Completed` before checking the queue.
+    let turn_1 = model.next_for_manager();
+    let snapshot = match connection
+        .request(RequestEnvelope::new(ClientRequest::Run(
+            RunRequest::GetAgentRun { run_id },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Run(RunResponse::AgentRun(snapshot)) => snapshot,
+        response => panic!("unexpected active run response: {response:?}"),
+    };
+    connection
+        .request(RequestEnvelope::new(ClientRequest::Run(
+            RunRequest::SendAgentMessage {
+                run_id,
+                attempt_id: snapshot.attempt_id,
+                expected_control_revision: snapshot.control_revision,
+                message: "Also check the README.".to_owned(),
+            },
+        )))
+        .result
+        .unwrap();
+
+    model.respond_with_text(turn_1, "Turn 1 complete.");
+
+    // Turn 2 must start automatically with the queued direction instead of
+    // leaving it stranded in SQLite.
+    let turn_2 = model.next_for_manager();
+    let messages = turn_2.request["messages"].as_array().unwrap();
+    assert!(
+        messages.iter().any(|message| {
+            message["role"].as_str() == Some("user")
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains("Also check the README."))
+        }),
+        "queued direction must trigger Turn 2 after a plain-text Turn 1 completion"
+    );
+    model.respond_with_text(turn_2, "README checked.");
+
+    let settled = await_settled_run(&connection, run_id);
+    assert_eq!(settled.state, AgentRunState::Completed);
+    let messages = match connection
+        .request(RequestEnvelope::new(ClientRequest::Run(
+            RunRequest::GetAgentRunTranscriptPage {
+                run_id,
+                before_ordinal: None,
+                limit: 32,
+                activity_detail: ActivityDetail::Full,
+            },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Run(RunResponse::AgentRunTranscriptPage { messages, .. }) => messages,
+        response => panic!("unexpected transcript response: {response:?}"),
+    };
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.message.content.contains("README checked.")),
+        "Turn 2 assistant reply should be persisted in the transcript"
+    );
+
+    drop(connection);
+    backend.shutdown().unwrap();
+    drop(backend);
+    drop(model);
+    fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
+fn interrupting_a_finishing_run_discards_queued_directions_before_delivery() {
+    let temp = std::env::temp_dir().join(format!(
+        "loom-interrupt-discards-queued-{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(&temp).unwrap();
+    let persistence_path = temp.join("state.sqlite");
+    let mut model = ScriptedOpenAiEndpoint::start();
+    let model_endpoint = model.endpoint.clone();
+    let model_id = ModelId::new("fixture/interrupt-discards-queued");
+    let backend = InProcessBackend::with_provider_registry_persistent(
+        scripted_project_provider_registry(&model_endpoint, model_id.clone()),
+        &persistence_path,
+    )
+    .unwrap();
+    let connection = backend.connect();
+    negotiate(&connection);
+    let workspace = match connection
+        .request(RequestEnvelope::new(ClientRequest::Workspace(
+            WorkspaceRequest::CreateWorkspace {
+                name: "Interrupt discards queued".to_owned(),
+            },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Workspace(WorkspaceResponse::WorkspaceCreated(workspace)) => workspace,
+        response => panic!("unexpected workspace response: {response:?}"),
+    };
+    let session_id = match connection
+        .request(RequestEnvelope::new(ClientRequest::Workspace(
+            WorkspaceRequest::CreateAgentSessionInWorkspace {
+                workspace_id: workspace.id,
+                name: "Interrupt race".to_owned(),
+            },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Session(SessionResponse::AgentSessionCreated(session)) => session.id,
+        response => panic!("unexpected session response: {response:?}"),
+    };
+    let run_id = match connection
+        .request(RequestEnvelope::new(ClientRequest::Run(
+            RunRequest::StartSessionAgentRun {
+                session_id,
+                task: "First task.".to_owned(),
+                model: model_id,
+                system_instructions: None,
+                repository_instructions: None,
+            },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Run(RunResponse::AgentRunStarted(snapshot)) => snapshot.id,
+        response => panic!("unexpected run response: {response:?}"),
+    };
+
+    let turn_1 = model.next_for_manager();
+    let snapshot = match connection
+        .request(RequestEnvelope::new(ClientRequest::Run(
+            RunRequest::GetAgentRun { run_id },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Run(RunResponse::AgentRun(snapshot)) => snapshot,
+        response => panic!("unexpected active run response: {response:?}"),
+    };
+    connection
+        .request(RequestEnvelope::new(ClientRequest::Run(
+            RunRequest::SendAgentMessage {
+                run_id,
+                attempt_id: snapshot.attempt_id,
+                expected_control_revision: snapshot.control_revision,
+                message: "Queued during turn 1.".to_owned(),
+            },
+        )))
+        .result
+        .unwrap();
+
+    // Start `Interrupt` from another connection while Turn 1 is held, then
+    // let Turn 1 complete naturally right after the interrupt request begins.
+    let stop_connection = backend.connect();
+    negotiate(&stop_connection);
+    let stop_thread = std::thread::spawn(move || {
+        stop_connection
+            .request(RequestEnvelope::new(ClientRequest::Run(
+                RunRequest::InterruptAgentRun { run_id },
+            )))
+            .result
+    });
+    // Give `stop_run` time to set `discard_directions_through` and raise the
+    // interrupt flag before releasing the in-flight HTTP response.
+    std::thread::sleep(Duration::from_millis(50));
+    model.respond_with_text(turn_1, "Turn 1 finished naturally.");
+
+    let stop_result = stop_thread.join().unwrap().unwrap();
+    assert!(matches!(
+        stop_result,
+        ServerResponse::Run(RunResponse::AgentRun(_))
+    ));
+
+    // The queued direction must have been discarded rather than triggering
+    // Turn 2 behind `Interrupt and send now`.
+    let settled = await_settled_run(&connection, run_id);
+    assert!(
+        matches!(
+            settled.state,
+            AgentRunState::Cancelled | AgentRunState::Completed
+        ),
+        "expected settled interrupted run, got {:?}",
+        settled.state
+    );
+    let messages = match connection
+        .request(RequestEnvelope::new(ClientRequest::Run(
+            RunRequest::GetAgentRunTranscriptPage {
+                run_id,
+                before_ordinal: None,
+                limit: 32,
+                activity_detail: ActivityDetail::Full,
+            },
+        )))
+        .result
+        .unwrap()
+    {
+        ServerResponse::Run(RunResponse::AgentRunTranscriptPage { messages, .. }) => messages,
+        response => panic!("unexpected transcript response: {response:?}"),
+    };
+    assert!(
+        !messages
+            .iter()
+            .any(|message| message.message.content.contains("Queued during turn 1.")),
+        "interrupting a finishing run must discard queued directions before delivery"
+    );
+
+    drop(connection);
+    backend.shutdown().unwrap();
+    drop(backend);
+    drop(model);
+    fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
 fn a_running_model_call_can_be_interrupted_without_blocking_the_request() {
     let (endpoint, started) = slow_model_endpoint();
     let backend =

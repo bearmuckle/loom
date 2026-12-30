@@ -7,6 +7,16 @@
 
 use super::*;
 
+/// A prompt submitted while an earlier send is still in flight for the active
+/// session, waiting for the in-flight response to update the run revision
+/// before dispatching so rapid back-to-back messages never collide on a stale
+/// revision.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PendingSend {
+    pub(crate) text: String,
+    pub(crate) queued_in_strip: bool,
+}
+
 /// Transient and projection state owned by the currently open session.
 #[derive(Default)]
 pub(crate) struct ActiveSessionState {
@@ -31,6 +41,7 @@ pub(crate) struct ActiveSessionState {
     pub(crate) event_stream_epoch: Option<String>,
     pub(crate) plan_collapsed: bool,
     pub(crate) sending_message: bool,
+    pub(crate) pending_sends: std::collections::VecDeque<PendingSend>,
     pub(crate) approval_settings_request_in_flight: bool,
     pub(crate) composer_completion: Option<ComposerCompletion>,
 }
@@ -79,12 +90,14 @@ impl ActiveSessionState {
         let next_generation = self.transcript_generation.wrapping_add(1);
         let event_stream_epoch = self.event_stream_epoch.take();
         let sending_message = self.sending_message;
+        let pending_sends = std::mem::take(&mut self.pending_sends);
         let approval_settings_request_in_flight = self.approval_settings_request_in_flight;
         let composer_completion = self.composer_completion.take();
         *self = Self {
             transcript_generation: next_generation,
             event_stream_epoch,
             sending_message,
+            pending_sends,
             approval_settings_request_in_flight,
             composer_completion,
             ..Self::default()
