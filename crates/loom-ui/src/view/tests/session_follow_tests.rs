@@ -561,3 +561,31 @@ fn resetting_the_projection_replaces_the_subscription(cx: &mut TestAppContext) {
     assert!(second.answers.is_closed());
     assert!(subscriptions.try_recv().is_err());
 }
+
+#[gpui_kit::test]
+fn idle_and_unfocused_windows_back_off_polls_and_pause_worker_node_polls_while_offline(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    cx.open_window(gpui::size(px(1280.), px(800.)), |_window, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        view.window_active = true;
+        view.run_state = Some(AgentRunState::Executing);
+        assert_eq!(view.worker_node_poll_delay_millis(), 10_000);
+        assert_eq!(view.poll_delay_millis(2_000), 2_000);
+
+        // Idle or unfocused slows worker node status polls to 30s and doubles
+        // idle fallback poll cadence.
+        view.run_state = Some(AgentRunState::Completed);
+        assert_eq!(view.worker_node_poll_delay_millis(), 30_000);
+        view.window_active = false;
+        assert_eq!(view.poll_delay_millis(2_000), 4_000);
+        assert_eq!(view.poll_delay_millis(20_000), 30_000);
+
+        // Silent reconnect suppresses new worker-node poll scheduling.
+        view.silent_reconnect_in_flight = true;
+        view.schedule_worker_node_poll(cx);
+        assert!(view.worker_node_polls_scheduled.is_empty());
+        view
+    });
+}

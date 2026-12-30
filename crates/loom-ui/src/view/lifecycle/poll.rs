@@ -42,8 +42,38 @@ const IDLE_SESSION_QUIET_POLL_MILLIS: u64 = 10_000;
 const LIVE_PROJECT_QUIET_POLL_MILLIS: u64 = 4_000;
 const WORKSPACE_FEED_QUIET_POLL_MILLIS: u64 = 10_000;
 
-/// How often a worker node's status is read.
+/// How often a worker node's status is read while the window is active and a
+/// run or delegated child is in flight.
 const WORKER_NODE_POLL_MILLIS: u64 = 10_000;
+
+/// Slower cadence for worker node status reads while the workspace is idle or
+/// the window is unfocused, reducing background RPC and battery churn.
+const WORKER_NODE_IDLE_POLL_MILLIS: u64 = 30_000;
+
+/// Cap applied when doubling idle poll cadences for an unfocused window.
+const UNFOCUSED_POLL_CAP_MILLIS: u64 = 30_000;
+
+/// Waits `delay_millis` asynchronously on both browser (`setTimeout`) and
+/// native (`BackgroundExecutor::timer`) builds without blocking a thread.
+pub(crate) async fn wait_poll_delay(delay_millis: u64, cx: &mut gpui::AsyncApp) {
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = cx;
+        let promise = js_sys::Promise::new(&mut |resolve, _reject| {
+            if let Some(window) = web_sys::window() {
+                let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+                    &resolve,
+                    delay_millis as i32,
+                );
+            }
+        });
+        let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+    }
+    #[cfg(not(target_family = "wasm"))]
+    cx.background_executor()
+        .timer(Duration::from_millis(delay_millis))
+        .await;
+}
 
 /// Empty answers a poll accepts at its base cadence before it slows down.
 const QUIET_POLLS_BEFORE_BACKOFF: u32 = 4;
@@ -115,6 +145,7 @@ impl LoomView {
         } else {
             self.wake_session_poll();
             self.wake_workspace_feed_poll();
+            self.schedule_worker_node_poll(cx);
             #[cfg(not(target_family = "wasm"))]
             let _ = self.maybe_silent_native_reconnect(cx);
             cx.notify();
@@ -130,17 +161,33 @@ impl LoomView {
             .wake(&mut self.workspace_feed_poll_scheduled);
     }
 
-    /// Delays a poll while the worker is unreachable.
-    ///
-    /// A poll against a healthy worker keeps the caller's cadence, but a poll
-    /// that is failing because the connection is gone waits the reconnect
-    /// schedule's next delay instead. The retries therefore back off with the
-    /// reconnect rather than hammering a worker that is down, and a transient
-    /// failure is retried before anything is shown to the user.
+    /// Delays a poll while the worker is unreachable or while the window is
+    /// unfocused and idle.
     pub(crate) fn poll_delay_millis(&self, base_millis: u64) -> u64 {
+        let base = if !self.window_active
+            && !self.run_state.is_some_and(run_state_is_active)
+            && !self.project_has_live_children()
+        {
+            base_millis.saturating_mul(2).min(UNFOCUSED_POLL_CAP_MILLIS)
+        } else {
+            base_millis
+        };
         match self.reconnecting.as_ref() {
-            Some(state) => state.schedule().next_delay_millis().max(base_millis),
-            None => base_millis,
+            Some(state) => state.schedule().next_delay_millis().max(base),
+            None => base,
+        }
+    }
+
+    /// Cadence for worker-node status reads: faster while the window is
+    /// focused with active work, slower when idle or unfocused.
+    pub(crate) fn worker_node_poll_delay_millis(&self) -> u64 {
+        let active_work = self.window_active
+            && (self.run_state.is_some_and(run_state_is_active)
+                || self.project_has_live_children());
+        if active_work {
+            WORKER_NODE_POLL_MILLIS
+        } else {
+            WORKER_NODE_IDLE_POLL_MILLIS
         }
     }
 
@@ -192,25 +239,7 @@ impl LoomView {
         let timer = self.workspace_feed_poll.start_timer();
         let delay = self.poll_delay_millis(self.workspace_feed_poll_delay_millis());
         cx.spawn(async move |view, cx| {
-            #[cfg(target_family = "wasm")]
-            {
-                let promise = js_sys::Promise::new(&mut |resolve, _reject| {
-                    if let Some(window) = web_sys::window() {
-                        let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-                            &resolve,
-                            delay as i32,
-                        );
-                    }
-                });
-                let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
-            }
-            // The cadence waits on the executor timer instead of a blocking
-            // sleep, so following the catalog holds no background thread while
-            // it waits.
-            #[cfg(not(target_family = "wasm"))]
-            cx.background_executor()
-                .timer(Duration::from_millis(delay))
-                .await;
+            wait_poll_delay(delay, cx).await;
             view.update(cx, |view, cx| {
                 if !view.workspace_feed_poll.fire(timer) {
                     return;
@@ -600,25 +629,7 @@ impl LoomView {
         let timer = self.session_poll.start_timer();
         let delay = self.poll_delay_millis(self.session_poll_delay_millis());
         cx.spawn(async move |view, cx| {
-            #[cfg(target_family = "wasm")]
-            {
-                let promise = js_sys::Promise::new(&mut |resolve, _reject| {
-                    if let Some(window) = web_sys::window() {
-                        let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-                            &resolve,
-                            delay as i32,
-                        );
-                    }
-                });
-                let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
-            }
-            // The cadence waits on the executor timer instead of a blocking
-            // sleep, so following a session holds no background thread while it
-            // waits.
-            #[cfg(not(target_family = "wasm"))]
-            cx.background_executor()
-                .timer(Duration::from_millis(delay))
-                .await;
+            wait_poll_delay(delay, cx).await;
             view.update(cx, |view, cx| {
                 if !view.session_poll.fire(timer) {
                     return;
@@ -664,7 +675,7 @@ impl LoomView {
     }
 
     pub(crate) fn schedule_worker_node_poll(&mut self, cx: &mut Context<Self>) {
-        if self.page_hidden {
+        if self.page_hidden || self.is_offline() || self.silent_reconnect_in_flight {
             return;
         }
         let node_ids = self
@@ -675,27 +686,13 @@ impl LoomView {
             })
             .map(|node| node.id)
             .collect::<Vec<_>>();
+        let delay = self.worker_node_poll_delay_millis();
         for id in node_ids {
             self.worker_node_polls_scheduled.insert(id);
             cx.spawn(async move |view, cx| {
-                #[cfg(target_family = "wasm")]
-                {
-                    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
-                        if let Some(window) = web_sys::window() {
-                            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-                                &resolve,
-                                WORKER_NODE_POLL_MILLIS as i32,
-                            );
-                        }
-                    });
-                    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
-                }
-                #[cfg(not(target_family = "wasm"))]
-                cx.background_executor()
-                    .timer(Duration::from_millis(WORKER_NODE_POLL_MILLIS))
-                    .await;
+                wait_poll_delay(delay, cx).await;
                 view.update(cx, |view, cx| {
-                    if view.page_hidden {
+                    if view.page_hidden || view.is_offline() || view.silent_reconnect_in_flight {
                         view.worker_node_polls_scheduled.remove(&id);
                     } else {
                         view.poll_worker_node_once(id, cx);

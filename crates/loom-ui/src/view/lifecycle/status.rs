@@ -643,6 +643,7 @@ impl LoomView {
         // Any answer may be the one that makes a queued prompt sendable: the
         // reconnect itself, the reloaded models, or the previous send's reply.
         self.flush_offline_queue(cx);
+        self.schedule_worker_node_poll(cx);
     }
 
     /// Clears the transient "Worker connection restored" confirmation banner
