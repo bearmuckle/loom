@@ -1682,7 +1682,7 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<()> {
     }
 
     connection
-        .execute_batch("PRAGMA journal_mode = WAL;")
+        .execute_batch("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL;")
         .map_err(|error| {
             persistence_error(
                 format!("could not initialize persistence database: {error}"),

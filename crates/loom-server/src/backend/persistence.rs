@@ -992,6 +992,13 @@ impl InProcessBackend {
             }
         }
 
+        let evicted_subprocesses = loom_providers::evict_idle_harness_processes(min_idle);
+        if evicted_subprocesses > 0 {
+            log::info!(
+                "[loom-server] idle resource sweep terminated {evicted_subprocesses} idle harness subprocess(es)"
+            );
+        }
+
         Ok((evicted_runs, evicted_filesystems))
     }
 }

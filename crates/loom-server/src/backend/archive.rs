@@ -297,6 +297,7 @@ impl InProcessBackend {
         for id in &deleted_ids {
             self.remove_build_cache(*id);
             self.acp_mcp.unregister_session(*id);
+            loom_providers::evict_harness_processes_for_session(*id);
         }
         // Drop every in-memory trace before the durable rows, so neither the
         // state save that follows this request nor a later request can observe

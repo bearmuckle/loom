@@ -14,12 +14,18 @@ use loom_model::ModelMessage;
 
 use crate::claude_code::live::Anchor;
 
-/// How long an idle process is kept.
-const IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// How long an idle process is kept before eviction.
+const IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// How long a process that waits for an approval is kept.
 const PENDING_LIMIT: Duration = Duration::from_secs(4 * 60 * 60);
-/// The most processes kept at once; the least recently used goes first.
-const MAX_KEPT: usize = 16;
+/// Default cap on warm subprocesses kept at once; each `agy acp` process holds
+/// ~300–400 MiB RSS, so keeping the cap small prevents idle sessions from
+/// exhausting host RAM. Override via `LOOM_MAX_KEPT_HARNESS_PROCESSES`.
+const DEFAULT_MAX_KEPT: usize = 4;
+
+fn max_kept() -> usize {
+    crate::max_kept_harness_processes(DEFAULT_MAX_KEPT)
+}
 
 /// A permission request `agy` is still waiting to have answered.
 #[derive(Clone, Debug, PartialEq)]
@@ -147,7 +153,7 @@ pub(super) fn put(key: PathBuf, mut kept: Live) {
             .collect::<Vec<_>>();
         ended.extend(expired.iter().filter_map(|key| pool.remove(key)));
         ended.extend(pool.insert(key, kept));
-        while pool.len() > MAX_KEPT {
+        while pool.len() > max_kept() {
             let Some(oldest) = pool
                 .iter()
                 .min_by_key(|(_, other)| other.used)
@@ -159,6 +165,52 @@ pub(super) fn put(key: PathBuf, mut kept: Live) {
         }
     }
     drop(ended);
+}
+
+/// Evicts exited, expired, or non-pending idle Antigravity subprocesses that
+/// have been unused for at least `min_idle`. Passing `Duration::ZERO` reclaims
+/// every non-pending idle subprocess (used under host memory pressure).
+pub fn evict_idle(min_idle: Duration) -> usize {
+    let now = Instant::now();
+    let ended: Vec<Live> = {
+        let mut pool = locked();
+        let keys = pool
+            .iter_mut()
+            .filter_map(|(key, other)| {
+                (other.client.has_exited()
+                    || other.expired(now)
+                    || (other.pending.is_none() && now.duration_since(other.used) >= min_idle))
+                    .then(|| key.clone())
+            })
+            .collect::<Vec<_>>();
+        keys.into_iter()
+            .filter_map(|key| pool.remove(&key))
+            .collect()
+    };
+    let count = ended.len();
+    drop(ended);
+    count
+}
+
+/// Evicts any kept Antigravity subprocess whose pool key belongs to `session_id`
+/// (matching the session id path component in either the build-cache key or the
+/// session filesystem root).
+pub fn evict_for_session(session_id: loom_core::AgentSessionId) -> usize {
+    let needle = session_id.to_string();
+    let ended: Vec<Live> = {
+        let mut pool = locked();
+        let keys = pool
+            .keys()
+            .filter(|key| crate::path_matches_session_id(key, &needle))
+            .cloned()
+            .collect::<Vec<_>>();
+        keys.into_iter()
+            .filter_map(|key| pool.remove(&key))
+            .collect()
+    };
+    let count = ended.len();
+    drop(ended);
+    count
 }
 
 /// Drops and terminates every kept Antigravity ACP subprocess on worker shutdown.

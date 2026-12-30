@@ -43,6 +43,45 @@ mod response;
 mod retry;
 mod tool_arguments;
 
+/// Optional environment variable overriding the per-provider cap on warm
+/// harness subprocesses (`agy acp`, `claude`) retained between turns.
+pub const MAX_KEPT_HARNESS_PROCESSES_ENV: &str = "LOOM_MAX_KEPT_HARNESS_PROCESSES";
+
+pub(crate) fn parse_max_kept_harness_processes(raw: &str, default: usize) -> usize {
+    raw.trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|value| *value >= 1)
+        .map(|value| value.min(32))
+        .unwrap_or(default)
+}
+
+pub(crate) fn max_kept_harness_processes(default: usize) -> usize {
+    std::env::var(MAX_KEPT_HARNESS_PROCESSES_ENV)
+        .ok()
+        .map(|raw| parse_max_kept_harness_processes(&raw, default))
+        .unwrap_or(default)
+}
+
+pub(crate) fn path_matches_session_id(path: &Path, session_id_text: &str) -> bool {
+    path.components()
+        .any(|component| component.as_os_str() == session_id_text)
+}
+
+/// Evicts idle or expired Claude Code and Antigravity subprocesses from the
+/// process-wide harness pools. Passing `Duration::ZERO` reclaims every
+/// non-pending idle subprocess immediately (used under host memory pressure).
+pub fn evict_idle_harness_processes(min_idle: Duration) -> usize {
+    claude_code::live::evict_idle(min_idle) + antigravity::live::evict_idle(min_idle)
+}
+
+/// Terminates any kept Claude Code or Antigravity subprocess associated with
+/// `session_id` (called when a session is archived or deleted).
+pub fn evict_harness_processes_for_session(session_id: AgentSessionId) -> usize {
+    claude_code::live::evict_for_session(session_id)
+        + antigravity::live::evict_for_session(session_id)
+}
+
 /// Terminates and drains every kept Claude Code and Antigravity subprocess in
 /// the process-wide harness pools. Call during worker process exit.
 pub fn shutdown_live_harness_pools() {

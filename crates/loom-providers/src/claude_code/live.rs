@@ -17,12 +17,17 @@ use std::{
 use loom_harness::ClaudeCodeSession;
 use loom_model::{MessageRole, ModelMessage};
 
-/// How long an idle process is kept.
-const IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// How long an idle process is kept before eviction.
+const IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// How long a process that waits for an approval is kept.
 const PENDING_LIMIT: Duration = Duration::from_secs(4 * 60 * 60);
-/// The most processes kept at once; the least recently used goes first.
-const MAX_KEPT: usize = 16;
+/// Default cap on warm Claude Code subprocesses kept at once. Override via
+/// `LOOM_MAX_KEPT_HARNESS_PROCESSES`.
+const DEFAULT_MAX_KEPT: usize = 4;
+
+fn max_kept() -> usize {
+    crate::max_kept_harness_processes(DEFAULT_MAX_KEPT)
+}
 
 /// A tool call the CLI is still waiting to have answered.
 #[derive(Clone, Debug, PartialEq)]
@@ -203,7 +208,7 @@ pub(super) fn put(key: PathBuf, mut live: Live) {
         if let Some(replaced) = pool.insert(key, live) {
             ended.push(replaced);
         }
-        while pool.len() > MAX_KEPT {
+        while pool.len() > max_kept() {
             let Some(oldest) = pool
                 .iter()
                 .min_by_key(|(_, kept)| kept.used)
@@ -215,6 +220,50 @@ pub(super) fn put(key: PathBuf, mut live: Live) {
         }
     }
     drop(ended);
+}
+
+/// Evicts exited, expired, or non-pending idle Claude Code subprocesses that
+/// have been unused for at least `min_idle`. Passing `Duration::ZERO` reclaims
+/// every non-pending idle subprocess (used under host memory pressure).
+pub fn evict_idle(min_idle: Duration) -> usize {
+    let now = Instant::now();
+    let ended: Vec<Live> = {
+        let mut pool = locked();
+        let keys = pool
+            .iter_mut()
+            .filter_map(|(key, kept)| {
+                (kept.session.has_exited()
+                    || kept.expired(now)
+                    || (kept.pending.is_none() && now.duration_since(kept.used) >= min_idle))
+                    .then(|| key.clone())
+            })
+            .collect::<Vec<_>>();
+        keys.into_iter()
+            .filter_map(|key| pool.remove(&key))
+            .collect()
+    };
+    let count = ended.len();
+    drop(ended);
+    count
+}
+
+/// Evicts any kept Claude Code subprocess whose pool key belongs to `session_id`.
+pub fn evict_for_session(session_id: loom_core::AgentSessionId) -> usize {
+    let needle = session_id.to_string();
+    let ended: Vec<Live> = {
+        let mut pool = locked();
+        let keys = pool
+            .keys()
+            .filter(|key| crate::path_matches_session_id(key, &needle))
+            .cloned()
+            .collect::<Vec<_>>();
+        keys.into_iter()
+            .filter_map(|key| pool.remove(&key))
+            .collect()
+    };
+    let count = ended.len();
+    drop(ended);
+    count
 }
 
 /// Drops and terminates every kept Claude Code subprocess on worker shutdown.
@@ -265,5 +314,29 @@ mod tests {
         assert_eq!(anchor.locate(&[user("a")]), Some(0));
         let past = Anchor::of(&[reply("1")], 2);
         assert_eq!(past.locate(&[user("a")]), None);
+    }
+
+    #[test]
+    fn harness_pool_helpers_bound_cap_and_match_session_paths() {
+        assert_eq!(crate::parse_max_kept_harness_processes("0", 4), 4);
+        assert_eq!(crate::parse_max_kept_harness_processes("abc", 4), 4);
+        assert_eq!(crate::parse_max_kept_harness_processes("2", 4), 2);
+        assert_eq!(crate::parse_max_kept_harness_processes("99", 4), 32);
+
+        let session_id = loom_core::AgentSessionId::new();
+        let needle = session_id.to_string();
+        assert!(crate::path_matches_session_id(
+            &PathBuf::from(format!("/var/lib/loom/state.build-cache/{needle}")),
+            &needle
+        ));
+        assert!(crate::path_matches_session_id(
+            &PathBuf::from(format!("/var/lib/loom/state.session-roots/ws/{needle}/fs")),
+            &needle
+        ));
+        assert!(!crate::path_matches_session_id(
+            &PathBuf::from(format!("/var/lib/loom/state.build-cache/{needle}-other")),
+            &needle
+        ));
+        assert_eq!(crate::evict_harness_processes_for_session(session_id), 0);
     }
 }

@@ -564,11 +564,13 @@ impl InProcessBackend {
             }
             if !evicted_once {
                 evicted_once = true;
-                if let Ok((runs, filesystems)) = self.evict_idle_resources(Duration::ZERO)
-                    && (runs > 0 || filesystems > 0)
-                {
+                let evicted_harnesses =
+                    loom_providers::evict_idle_harness_processes(Duration::ZERO);
+                let (runs, filesystems) =
+                    self.evict_idle_resources(Duration::ZERO).unwrap_or((0, 0));
+                if runs > 0 || filesystems > 0 || evicted_harnesses > 0 {
                     log::info!(
-                        "[loom-server] memory pressure before run {run_id}: evicted {runs} idle run(s) and {filesystems} filesystem(s)"
+                        "[loom-server] memory pressure before run {run_id}: evicted {runs} idle run(s), {filesystems} filesystem(s), and {evicted_harnesses} harness subprocess(es)"
                     );
                     continue;
                 }

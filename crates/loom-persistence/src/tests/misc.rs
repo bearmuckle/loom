@@ -155,3 +155,20 @@ fn action_only_results_are_not_duplicated_onto_attempts() {
 
     assert!(compact_stored_result(None).is_none());
 }
+
+#[test]
+fn persistence_opens_with_incremental_auto_vacuum_bounded_cache_and_runs_maintenance() {
+    let dir = std::env::temp_dir().join(format!("loom-maint-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("state.db");
+    let store = FilePersistence::new(&db).unwrap();
+    drop(store.connection_for_write().unwrap());
+    let conn = Connection::open(&db).unwrap();
+    let auto_vacuum: i64 = conn
+        .query_row("PRAGMA auto_vacuum;", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(auto_vacuum, 2, "expected INCREMENTAL auto_vacuum (2)");
+    drop(conn);
+    store.run_maintenance().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}

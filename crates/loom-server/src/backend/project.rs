@@ -232,6 +232,7 @@ impl InProcessBackend {
                 // archive request does it.
                 self.remove_build_cache(session_id);
                 self.acp_mcp.unregister_session(session_id);
+                loom_providers::evict_harness_processes_for_session(session_id);
                 Ok(true)
             }
             Err(error) => {

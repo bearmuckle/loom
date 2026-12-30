@@ -475,13 +475,14 @@ impl FilePersistence {
             // In WAL mode (`journal_mode = WAL` set in `initialize_schema`),
             // `synchronous = NORMAL` preserves crash durability while avoiding
             // a blocking fsync on every transaction commit. Keep temporary
-            // tables in memory and bound WAL growth with an explicit
-            // autocheckpoint threshold.
+            // tables in memory, bound the page cache to 16 MiB per connection,
+            // and bound WAL growth with an explicit autocheckpoint threshold.
             connection
                 .execute_batch(
                     "PRAGMA foreign_keys = ON; \
                      PRAGMA synchronous = NORMAL; \
                      PRAGMA temp_store = MEMORY; \
+                     PRAGMA cache_size = -16384; \
                      PRAGMA wal_autocheckpoint = 1000;",
                 )
                 .map_err(|error| {
@@ -493,16 +494,22 @@ impl FilePersistence {
         Ok(CachedConnection(cached))
     }
 
-    /// Runs lightweight non-blocking SQLite maintenance (`PRAGMA optimize` and
-    /// a passive WAL checkpoint) so query planner statistics stay fresh and the
-    /// WAL file stays bounded over long worker uptimes.
+    /// Runs lightweight non-blocking SQLite maintenance (`PRAGMA optimize`, a
+    /// passive WAL checkpoint, bounded incremental page reclamation, and
+    /// `PRAGMA shrink_memory`) so query planner statistics stay fresh and both
+    /// disk usage and RSS stay bounded over long worker uptimes.
     pub fn run_maintenance(&self) -> Result<()> {
         if self.in_memory || !self.path.is_file() {
             return Ok(());
         }
         let connection = self.connection()?;
         connection
-            .execute_batch("PRAGMA optimize; PRAGMA wal_checkpoint(PASSIVE);")
+            .execute_batch(
+                "PRAGMA optimize; \
+                 PRAGMA wal_checkpoint(PASSIVE); \
+                 PRAGMA incremental_vacuum(256); \
+                 PRAGMA shrink_memory;",
+            )
             .map_err(|error| {
                 persistence_error(
                     format!("could not run persistence maintenance: {error}"),
