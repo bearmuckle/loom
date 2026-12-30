@@ -172,7 +172,7 @@ impl LoomView {
         } else {
             base_millis
         };
-        match self.reconnecting.as_ref() {
+        match self.connectivity.reconnecting.as_ref() {
             Some(state) => state.schedule().next_delay_millis().max(base),
             None => base,
         }
@@ -600,7 +600,8 @@ impl LoomView {
         if node_id == self.default_backend_node_id.as_str() {
             return self.backend_endpoint.is_some();
         }
-        self.worker_nodes
+        self.workers
+            .entries
             .iter()
             .any(|node| node.status.node_id == node_id && node.url.is_some())
     }
@@ -675,25 +676,29 @@ impl LoomView {
     }
 
     pub(crate) fn schedule_worker_node_poll(&mut self, cx: &mut Context<Self>) {
-        if self.page_hidden || self.is_offline() || self.silent_reconnect_in_flight {
+        if self.page_hidden || self.is_offline() || self.connectivity.silent_reconnect_in_flight {
             return;
         }
         let node_ids = self
-            .worker_nodes
+            .workers
+            .entries
             .iter()
             .filter(|node| {
-                node.connection.is_some() && !self.worker_node_polls_scheduled.contains(&node.id)
+                node.connection.is_some() && !self.workers.polls_scheduled.contains(&node.id)
             })
             .map(|node| node.id)
             .collect::<Vec<_>>();
         let delay = self.worker_node_poll_delay_millis();
         for id in node_ids {
-            self.worker_node_polls_scheduled.insert(id);
+            self.workers.polls_scheduled.insert(id);
             cx.spawn(async move |view, cx| {
                 wait_poll_delay(delay, cx).await;
                 view.update(cx, |view, cx| {
-                    if view.page_hidden || view.is_offline() || view.silent_reconnect_in_flight {
-                        view.worker_node_polls_scheduled.remove(&id);
+                    if view.page_hidden
+                        || view.is_offline()
+                        || view.connectivity.silent_reconnect_in_flight
+                    {
+                        view.workers.polls_scheduled.remove(&id);
                     } else {
                         view.poll_worker_node_once(id, cx);
                     }
@@ -707,7 +712,8 @@ impl LoomView {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn reconnect_configured_worker_nodes(&mut self, cx: &mut Context<Self>) {
         let candidates = self
-            .worker_nodes
+            .workers
+            .entries
             .iter()
             .filter(|node| {
                 !node.is_local
@@ -735,7 +741,7 @@ impl LoomView {
                 );
                 continue;
             }
-            if let Some(node) = self.worker_nodes.iter_mut().find(|node| node.id == id) {
+            if let Some(node) = self.workers.entries.iter_mut().find(|node| node.id == id) {
                 node.connection_state = WorkerConnectionState::Connecting;
                 node.connection_detail = None;
             }
@@ -841,7 +847,7 @@ impl LoomView {
                     })
                     .await;
                 view.update(cx, |view, cx| {
-                    let is_pending = view.worker_nodes.iter().any(|node| {
+                    let is_pending = view.workers.entries.iter().any(|node| {
                         node.id == id
                             && !node.is_local
                             && node.url.as_deref() == Some(url.as_str())
@@ -857,7 +863,7 @@ impl LoomView {
                             remembered,
                             offers_sign_in,
                         )) if is_pending => {
-                            view.github_sign_in_available |= offers_sign_in;
+                            view.github.sign_in_available |= offers_sign_in;
                             // Marked before the node is attached, because
                             // attaching reloads every connected worker's
                             // sessions and a pre-login connection is refused
@@ -924,7 +930,8 @@ impl LoomView {
     #[cfg(target_family = "wasm")]
     pub(crate) fn reconnect_configured_worker_nodes(&mut self, cx: &mut Context<Self>) {
         let candidates = self
-            .worker_nodes
+            .workers
+            .entries
             .iter()
             .filter(|node| {
                 !node.is_local
@@ -945,7 +952,7 @@ impl LoomView {
                 );
                 continue;
             }
-            if let Some(node) = self.worker_nodes.iter_mut().find(|node| node.id == id) {
+            if let Some(node) = self.workers.entries.iter_mut().find(|node| node.id == id) {
                 node.connection_state = WorkerConnectionState::Connecting;
                 node.connection_detail = None;
             }
@@ -1007,7 +1014,7 @@ impl LoomView {
                 }
                 .await;
                 view.update(cx, |view, cx| {
-                    let is_pending = view.worker_nodes.iter().any(|node| {
+                    let is_pending = view.workers.entries.iter().any(|node| {
                         node.id == id
                             && !node.is_local
                             && node.url.as_deref() == Some(url.as_str())
@@ -1022,7 +1029,7 @@ impl LoomView {
                             remembered,
                             offers_sign_in,
                         )) if is_pending => {
-                            view.github_sign_in_available |= offers_sign_in;
+                            view.github.sign_in_available |= offers_sign_in;
                             // Marked before the node is attached, because
                             // attaching reloads every connected worker's
                             // sessions and a pre-login connection is refused
@@ -1064,18 +1071,20 @@ impl LoomView {
 
     pub(crate) fn poll_worker_node_once(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(connection) = self
-            .worker_nodes
+            .workers
+            .entries
             .iter()
             .find(|node| node.id == id)
             .and_then(|node| node.connection.clone())
         else {
-            self.worker_node_polls_scheduled.remove(&id);
+            self.workers.polls_scheduled.remove(&id);
             return;
         };
 
         // The worker leaves out a capability list this node already holds.
         let known = self
-            .worker_nodes
+            .workers
+            .entries
             .iter()
             .find(|node| node.id == id)
             .map(|node| &node.status.capabilities)
@@ -1094,25 +1103,27 @@ impl LoomView {
                 let mut recovered = false;
                 let mut answered = false;
                 let mut reconnect_secondary = false;
-                if let Some(node_index) = view.worker_nodes.iter().position(|node| node.id == id) {
+                if let Some(node_index) = view.workers.entries.iter().position(|node| node.id == id)
+                {
                     let status_message = match results {
                         Ok(status) => {
                             answered = true;
                             recovered =
-                                !view.worker_nodes[node_index].status.online && status.online;
-                            view.worker_nodes[node_index].severe_load_streak =
+                                !view.workers.entries[node_index].status.online && status.online;
+                            view.workers.entries[node_index].severe_load_streak =
                                 next_severe_load_streak(
-                                    view.worker_nodes[node_index].severe_load_streak,
+                                    view.workers.entries[node_index].severe_load_streak,
                                     &status.resources,
                                 );
-                            update_worker_node_status(&mut view.worker_nodes, id, status)
+                            update_worker_node_status(&mut view.workers.entries, id, status)
                         }
                         Err(error) => {
-                            if view.worker_nodes[node_index].status.node_id == view.active_node_id()
+                            if view.workers.entries[node_index].status.node_id
+                                == view.active_node_id()
                             {
                                 view.distrust_event_push();
                             }
-                            let node = &mut view.worker_nodes[node_index];
+                            let node = &mut view.workers.entries[node_index];
                             node.severe_load_streak = 0;
                             let dead_transport = classify_connectivity_failure(&error).is_some()
                                 || node
@@ -1141,8 +1152,8 @@ impl LoomView {
                                 node.status.online = false;
                                 if reconnect_secondary
                                     || (id == ACTIVE_BACKEND_NODE_ENTRY_ID
-                                        && (view.reconnecting.is_some()
-                                            || view.silent_reconnect_in_flight))
+                                        && (view.connectivity.reconnecting.is_some()
+                                            || view.connectivity.silent_reconnect_in_flight))
                                 {
                                     None
                                 } else {
@@ -1161,11 +1172,11 @@ impl LoomView {
                         // which ends any reconnecting state.
                         view.note_worker_answered(cx);
                     }
-                    let node = &view.worker_nodes[node_index];
+                    let node = &view.workers.entries[node_index];
                     view.node_names
                         .insert(node.status.node_id.clone(), worker_node_display_name(node));
                 }
-                view.worker_node_polls_scheduled.remove(&id);
+                view.workers.polls_scheduled.remove(&id);
                 #[cfg(target_family = "wasm")]
                 {
                     view.detect_browser_connection_loss(cx);

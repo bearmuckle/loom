@@ -206,7 +206,7 @@ impl LoomView {
             .gap_1()
             .children(steps)
             .when_some(
-                wait_note(elapsed_secs, self.reconnecting.is_some()),
+                wait_note(elapsed_secs, self.connectivity.reconnecting.is_some()),
                 |column, note| {
                     column.child(
                         div()

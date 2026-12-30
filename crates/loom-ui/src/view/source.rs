@@ -34,7 +34,7 @@ impl LoomView {
         // surface: the tap looks like it did nothing until something else
         // dismisses what was in front and reveals the pane opened first.
         self.show_surface(CoveringSurface::NewProject);
-        self.source_dialog = Some(SessionSourceDialog {
+        self.dialogs.source = Some(SessionSourceDialog {
             purpose,
             target_node_id,
             choice,
@@ -45,8 +45,8 @@ impl LoomView {
             repositories_loading: false,
             error: None,
         });
-        self.source_path_input = None;
-        self.repository_filter_input = None;
+        self.dialogs.source_path_input = None;
+        self.dialogs.repository_filter_input = None;
         self.source_discovery.pending_source_path = None;
         self.source_discovery.cloned_repositories = Vec::new();
         self.source_discovery.cloned_repositories_loading = false;
@@ -77,13 +77,13 @@ impl LoomView {
     }
 
     pub(crate) fn choose_source(&mut self, choice: SessionSourceChoice, cx: &mut Context<Self>) {
-        let Some(dialog) = self.source_dialog.as_ref() else {
+        let Some(dialog) = self.dialogs.source.as_ref() else {
             return;
         };
         if !source_choice_is_allowed(dialog.purpose, dialog.local_directory_available, choice) {
             return;
         }
-        if let Some(dialog) = &mut self.source_dialog {
+        if let Some(dialog) = &mut self.dialogs.source {
             dialog.choice = choice;
             dialog.error = None;
         }
@@ -109,6 +109,7 @@ impl LoomView {
             return;
         };
         let already_set = self
+            .dialogs
             .source_path_input
             .as_ref()
             .is_some_and(|input| !input.read(cx).value().trim().is_empty());
@@ -171,7 +172,7 @@ impl LoomView {
     /// operator connection may do that, but a connection bound to a person
     /// must name a session it owns, so it cannot search before one exists.
     pub(crate) fn repository_search_session(&self) -> Option<Option<AgentSessionId>> {
-        let dialog = self.source_dialog.as_ref()?;
+        let dialog = self.dialogs.source.as_ref()?;
         match dialog.purpose {
             SessionSourceDialogPurpose::AddToSession => self
                 .can_manage_sources()
@@ -184,7 +185,8 @@ impl LoomView {
     }
 
     pub(crate) fn source_node_id(&self) -> Option<String> {
-        self.source_dialog
+        self.dialogs
+            .source
             .as_ref()
             .map(|dialog| dialog.target_node_id.clone())
     }
@@ -193,7 +195,7 @@ impl LoomView {
     /// clone caches belong to the previous worker, so they are cleared and the
     /// new worker's clones are loaded when relevant.
     pub(crate) fn choose_source_node(&mut self, node_id: String, cx: &mut Context<Self>) {
-        let Some(dialog) = self.source_dialog.as_ref() else {
+        let Some(dialog) = self.dialogs.source.as_ref() else {
             return;
         };
         if dialog.target_node_id == node_id {
@@ -204,7 +206,7 @@ impl LoomView {
             &node_id,
             &self.default_backend_node_id,
         );
-        if let Some(dialog) = &mut self.source_dialog {
+        if let Some(dialog) = &mut self.dialogs.source {
             dialog.target_node_id = node_id;
             dialog.local_directory_available = local_directory_available;
             dialog.error = None;
@@ -224,7 +226,8 @@ impl LoomView {
             .wrapping_add(1);
         self.source_discovery.repository_search_query.clear();
         if self
-            .source_dialog
+            .dialogs
+            .source
             .as_ref()
             .is_some_and(|dialog| dialog.choice == SessionSourceChoice::GitHub)
         {
@@ -260,6 +263,7 @@ impl LoomView {
     /// cleared locally and never reach the worker, and searches are debounced.
     pub(crate) fn on_repository_search_changed(&mut self, cx: &mut Context<Self>) {
         let query = self
+            .dialogs
             .repository_filter_input
             .as_ref()
             .map(|input| input.read(cx).value().trim().to_owned())
@@ -271,7 +275,7 @@ impl LoomView {
         let generation = self.source_discovery.repository_search_generation;
         if query.chars().count() < GITHUB_REPOSITORY_QUERY_MIN_CHARS {
             self.source_discovery.repository_search_query.clear();
-            if let Some(dialog) = &mut self.source_dialog {
+            if let Some(dialog) = &mut self.dialogs.source {
                 dialog.repositories.clear();
                 dialog.repositories_loading = false;
                 dialog.error = None;
@@ -329,7 +333,7 @@ impl LoomView {
             .wrapping_add(1);
         let generation = self.source_discovery.repository_search_generation;
         self.source_discovery.repository_search_query = query.clone();
-        if let Some(dialog) = &mut self.source_dialog {
+        if let Some(dialog) = &mut self.dialogs.source {
             dialog.repositories_loading = true;
             dialog.error = None;
         }
@@ -345,7 +349,7 @@ impl LoomView {
                 if view.source_discovery.repository_search_generation != generation {
                     return;
                 }
-                if let Some(dialog) = &mut view.source_dialog {
+                if let Some(dialog) = &mut view.dialogs.source {
                     dialog.repositories_loading = false;
                     match response.result {
                         Ok(ServerResponse::Repository(
@@ -367,10 +371,11 @@ impl LoomView {
     }
 
     pub(crate) fn confirm_source_dialog(&mut self, cx: &mut Context<Self>) {
-        let Some(dialog) = self.source_dialog.take() else {
+        let Some(dialog) = self.dialogs.source.take() else {
             return;
         };
         let local_path = self
+            .dialogs
             .source_path_input
             .as_ref()
             .map(|input| input.read(cx).value().to_string())
@@ -384,7 +389,7 @@ impl LoomView {
                 ) {
                     Some(path) => Some(SessionCreationSource::LocalDirectory(path)),
                     None => {
-                        self.source_dialog = Some(dialog);
+                        self.dialogs.source = Some(dialog);
                         self.record_status("Enter an absolute local directory path");
                         return;
                     }
@@ -415,7 +420,7 @@ impl LoomView {
                         reuse_local: false,
                     }
                 } else {
-                    self.source_dialog = Some(dialog);
+                    self.dialogs.source = Some(dialog);
                     self.record_status("Choose a GitHub repository");
                     return;
                 };
@@ -428,9 +433,9 @@ impl LoomView {
         if self.source_dialog_open() {
             self.close_covering_surface();
         }
-        self.source_dialog = None;
-        self.source_path_input = None;
-        self.repository_filter_input = None;
+        self.dialogs.source = None;
+        self.dialogs.source_path_input = None;
+        self.dialogs.repository_filter_input = None;
         match dialog.purpose {
             SessionSourceDialogPurpose::StartSession => {
                 let name = source.as_ref().map_or_else(

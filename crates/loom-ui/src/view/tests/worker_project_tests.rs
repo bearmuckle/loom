@@ -115,7 +115,7 @@ fn sidebar_shows_worker_sections_in_one_scrolling_list(cx: &mut TestAppContext) 
         let view = cx.new(|cx| {
             let mut view = LoomView::new_for_test(cx.focus_handle());
             let local_node_id = view.default_backend_node_id.clone();
-            view.worker_nodes = vec![
+            view.workers.entries = vec![
                 worker_node(0, &local_node_id, "this machine", true),
                 worker_node(1, "peer-node", "build-01", false),
             ];
@@ -176,7 +176,7 @@ fn sidebar_shows_the_worker_section_with_a_single_worker(cx: &mut TestAppContext
         let view = cx.new(|cx| {
             let mut view = LoomView::new_for_test(cx.focus_handle());
             let local_node_id = view.default_backend_node_id.clone();
-            view.worker_nodes = vec![worker_node(0, &local_node_id, "this machine", true)];
+            view.workers.entries = vec![worker_node(0, &local_node_id, "this machine", true)];
             let session = view.active_session.clone();
             view.sessions = vec![session.clone()];
             view.session_node_ids.insert(session.id, local_node_id);
@@ -208,7 +208,7 @@ fn worker_section_header_reports_resources_offline_and_load_errors(cx: &mut Test
     cx.update(gpui_kit::init);
     let view = cx.new(|cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
-        view.worker_nodes = vec![worker_node(0, "peer-node", "build-01", false)];
+        view.workers.entries = vec![worker_node(0, "peer-node", "build-01", false)];
         view
     });
 
@@ -219,7 +219,7 @@ fn worker_section_header_reports_resources_offline_and_load_errors(cx: &mut Test
         view.update(cx, |view, _| {
             let mut node = worker_node(0, "peer-node", "build-01", false);
             node.connection_state = WorkerConnectionState::Disconnected;
-            view.worker_nodes = vec![node];
+            view.workers.entries = vec![node];
         });
     });
     let offline = cx.update(|cx| view.read(cx).worker_section_header("peer-node").subtitle);
@@ -259,7 +259,7 @@ fn reload_sessions_loads_projects_from_each_connected_worker(cx: &mut TestAppCon
         let local_node_id = view.default_backend_node_id.clone();
         let mut local = worker_node(0, &local_node_id, "this machine", true);
         local.connection = Some(view.connection.clone());
-        view.worker_nodes = vec![local];
+        view.workers.entries = vec![local];
 
         // A second worker with no workspaces yet exercises the fallback path.
         let empty_connection = ClientConnection::InProcess(Box::new(
@@ -272,7 +272,7 @@ fn reload_sessions_loads_projects_from_each_connected_worker(cx: &mut TestAppCon
         );
         let mut empty = worker_node(1, "empty-node", "empty", false);
         empty.connection = Some(empty_connection);
-        view.worker_nodes.push(empty);
+        view.workers.entries.push(empty);
         view
     });
 
@@ -313,7 +313,7 @@ fn creation_on_a_peer_uses_the_peers_own_workspace(cx: &mut TestAppContext) {
         );
         let mut peer = worker_node(1, "peer-node", "build-01", false);
         peer.connection = Some(peer_connection);
-        view.worker_nodes.push(peer);
+        view.workers.entries.push(peer);
         view
     });
 
@@ -375,7 +375,7 @@ fn creation_provisions_a_default_workspace_when_the_worker_has_none(cx: &mut Tes
         );
         let mut fresh = worker_node(1, "fresh-node", "fresh", false);
         fresh.connection = Some(fresh_connection);
-        view.worker_nodes.push(fresh);
+        view.workers.entries.push(fresh);
         view
     });
 
@@ -419,12 +419,12 @@ fn source_dialog_worker_picker_scopes_creation_to_a_worker(cx: &mut TestAppConte
         let view = cx.new(|cx| {
             let mut view = LoomView::new_for_test(cx.focus_handle());
             let local_node_id = view.default_backend_node_id.clone();
-            view.worker_nodes = vec![
+            view.workers.entries = vec![
                 worker_node(0, &local_node_id, "this machine", true),
                 worker_node(1, "peer-node", "build-01", false),
             ];
             view.begin_source_dialog(SessionSourceDialogPurpose::StartSession, cx);
-            let dialog = view.source_dialog.as_ref().expect("dialog opened");
+            let dialog = view.dialogs.source.as_ref().expect("dialog opened");
             assert_eq!(dialog.target_node_id, local_node_id);
             assert!(dialog.local_directory_available);
             assert_eq!(
@@ -433,7 +433,7 @@ fn source_dialog_worker_picker_scopes_creation_to_a_worker(cx: &mut TestAppConte
             );
 
             view.choose_source_node("peer-node".to_owned(), cx);
-            let dialog = view.source_dialog.as_ref().expect("dialog still open");
+            let dialog = view.dialogs.source.as_ref().expect("dialog still open");
             assert_eq!(dialog.target_node_id, "peer-node");
             assert!(!dialog.local_directory_available);
             assert_eq!(view.source_node_id().as_deref(), Some("peer-node"));

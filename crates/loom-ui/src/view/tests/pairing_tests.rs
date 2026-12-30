@@ -74,7 +74,7 @@ fn pairing_needs_a_reachable_worker_and_a_code() {
 fn the_pairing_dialog_opens_closes_and_explains_an_unreachable_worker(cx: &mut TestAppContext) {
     let view = cx.new(|cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
-        view.worker_nodes = vec![connection_placeholder(
+        view.workers.entries = vec![connection_placeholder(
             7,
             "ws://127.0.0.1:8765/ws".to_owned(),
             WorkerConnectionState::Connected,
@@ -82,16 +82,16 @@ fn the_pairing_dialog_opens_closes_and_explains_an_unreachable_worker(cx: &mut T
         )];
         view
     });
-    let id = view.read_with(cx, |view, _| view.worker_nodes[0].id);
+    let id = view.read_with(cx, |view, _| view.workers.entries[0].id);
     view.update(cx, |view, cx| view.open_phone_pairing(id, cx));
     cx.run_until_parked();
     assert!(view.read_with(cx, |view, _| matches!(
-        view.phone_pairing.as_ref().map(|dialog| &dialog.outcome),
+        view.dialogs.phone_pairing.as_ref().map(|dialog| &dialog.outcome),
         Some(PhonePairingOutcome::Unavailable(_))
     )));
     view.update(cx, |view, cx| view.copy_phone_pairing_link(cx));
     view.update(cx, |view, cx| view.close_phone_pairing(cx));
-    assert!(view.read_with(cx, |view, _| view.phone_pairing.is_none()));
+    assert!(view.read_with(cx, |view, _| view.dialogs.phone_pairing.is_none()));
 }
 
 #[gpui_kit::test]
@@ -102,7 +102,7 @@ fn the_pairing_dialog_draws_the_code_and_closes(cx: &mut TestAppContext) {
     let handle = cx.open_window(size(px(900.), px(700.)), move |window, cx| {
         let view = cx.new(|cx| {
             let mut view = LoomView::new_for_test(cx.focus_handle());
-            view.phone_pairing = Some(PhonePairing {
+            view.dialogs.phone_pairing = Some(PhonePairing {
                 worker_name: "Fleet".to_owned(),
                 outcome: fleet_pairing_outcome(
                     &["wss://host.ts.net/ws".to_owned()],
@@ -127,7 +127,7 @@ fn the_pairing_dialog_draws_the_code_and_closes(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
-    assert!(view.read_with(cx, |view, _| view.phone_pairing.is_none()));
+    assert!(view.read_with(cx, |view, _| view.dialogs.phone_pairing.is_none()));
 }
 
 #[gpui_kit::test]
@@ -136,7 +136,7 @@ fn the_pairing_dialog_shows_why_a_worker_cannot_be_paired(cx: &mut TestAppContex
     let handle = cx.open_window(size(px(900.), px(700.)), move |window, cx| {
         let view = cx.new(|cx| {
             let mut view = LoomView::new_for_test(cx.focus_handle());
-            view.phone_pairing = Some(PhonePairing {
+            view.dialogs.phone_pairing = Some(PhonePairing {
                 worker_name: "Fleet".to_owned(),
                 outcome: fleet_pairing_outcome(
                     &["ws://127.0.0.1:8765/ws".to_owned()],
@@ -234,7 +234,8 @@ fn apply_fleet_state_tracks_active_workers_retired_workers_and_devices(cx: &mut 
         view.apply_fleet_state(state.clone(), Vec::new(), local_id, cx);
     });
     assert!(view.read_with(cx, |view, _| {
-        view.worker_nodes
+        view.workers
+            .entries
             .iter()
             .any(|node| node.url.as_deref() == Some("wss://gpu-box.ts.net/ws"))
             && view.fleet.devices.len() == 1
@@ -251,7 +252,8 @@ fn apply_fleet_state_tracks_active_workers_retired_workers_and_devices(cx: &mut 
         view.apply_fleet_state(retired_state, Vec::new(), local_id, cx);
     });
     assert!(view.read_with(cx, |view, _| {
-        view.worker_nodes
+        view.workers
+            .entries
             .iter()
             .all(|node| node.url.as_deref() != Some("wss://gpu-box.ts.net/ws"))
     }));

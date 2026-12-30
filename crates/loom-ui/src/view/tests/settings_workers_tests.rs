@@ -185,7 +185,7 @@ fn settings_workers_uses_separate_masked_token_and_exposes_inline_validation_err
             .within("settings-dialog")
             .click("connect-worker-node", cx);
         window.render_frame(cx);
-        assert!(view.read(cx).worker_nodes.is_empty());
+        assert!(view.read(cx).workers.entries.is_empty());
         let error = window
             .within("settings-dialog")
             .find("worker-connect-error");
@@ -204,7 +204,7 @@ fn settings_workers_uses_separate_masked_token_and_exposes_inline_validation_err
             .within("settings-dialog")
             .click("connect-worker-node", cx);
         window.render_frame(cx);
-        assert!(view.read(cx).worker_nodes.is_empty());
+        assert!(view.read(cx).workers.entries.is_empty());
         let error = window
             .within("settings-dialog")
             .find("worker-connect-error");
@@ -225,13 +225,13 @@ fn failed_worker_connect_stays_on_screen_with_remove_control_at_1280x800(cx: &mu
         let mut view = LoomView::new_for_test(cx.focus_handle());
         // Seed enough existing workers to overflow the 1280x800 Settings body.
         for id in 0..7u64 {
-            view.worker_nodes.push(sample_worker(
+            view.workers.entries.push(sample_worker(
                 id,
                 &format!("worker-{id}"),
                 &format!("ws://127.0.0.1:{}/ws", 8765 + id),
             ));
         }
-        view.next_worker_node_id = 7;
+        view.workers.next_id = 7;
         view.show_surface(CoveringSurface::Settings(SettingsSection::Workers));
         view
     });
@@ -315,7 +315,7 @@ fn failed_worker_connect_stays_on_screen_with_remove_control_at_1280x800(cx: &mu
         window.render_frame(cx);
         assert!(
             view.read(cx)
-                .worker_nodes
+                .workers.entries
                 .iter()
                 .all(|node| node.id != 7)
         );
@@ -510,7 +510,7 @@ fn an_offline_worker_can_be_removed_on_a_phone(cx: &mut TestAppContext) {
                 _ => format!("Could not reach {long_address}"),
             });
             let node_id = worker.status.node_id.clone();
-            view.worker_nodes.push(worker);
+            view.workers.entries.push(worker);
             if state == WorkerConnectionState::Connected {
                 let backend = crate::backend_host::BackendWorker::deferred_for_test().0;
                 view.node_backends.insert(node_id, backend);
@@ -554,7 +554,11 @@ fn an_offline_worker_can_be_removed_on_a_phone(cx: &mut TestAppContext) {
                 .click("remove-worker-node-7", cx);
             window.render_frame(cx);
             assert!(
-                view.read(cx).worker_nodes.iter().all(|node| node.id != 7),
+                view.read(cx)
+                    .workers
+                    .entries
+                    .iter()
+                    .all(|node| node.id != 7),
                 "{width}px {state:?} {text}: clicking Remove did not remove the worker"
             );
         })
@@ -574,7 +578,7 @@ fn a_browser_page_can_remove_its_starting_worker(cx: &mut TestAppContext) {
             let mut home = sample_worker(0, "home", "wss://home.example/ws");
             home.status.online = false;
             home.connection_state = WorkerConnectionState::Connected;
-            view.worker_nodes = vec![home];
+            view.workers.entries = vec![home];
             view.show_surface(CoveringSurface::Settings(SettingsSection::Workers));
             view
         });
@@ -595,7 +599,7 @@ fn a_browser_page_can_remove_its_starting_worker(cx: &mut TestAppContext) {
                     .within("settings-dialog")
                     .click("remove-worker-node-0", cx);
                 window.render_frame(cx);
-                assert!(view.read(cx).worker_nodes.is_empty());
+                assert!(view.read(cx).workers.entries.is_empty());
             }
         })
         .unwrap();
@@ -634,7 +638,7 @@ fn the_desktop_client_can_remove_the_worker_it_was_set_up_with(cx: &mut TestAppC
         });
         let mut home = sample_worker(0, "home", "wss://home.example/ws");
         home.status.online = false;
-        view.worker_nodes = vec![home];
+        view.workers.entries = vec![home];
         view.show_surface(CoveringSurface::Settings(SettingsSection::Workers));
         view
     });

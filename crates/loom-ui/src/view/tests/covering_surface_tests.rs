@@ -308,7 +308,8 @@ fn a_submitted_rename_steps_its_dialog_aside(cx: &mut TestAppContext) {
         window.render_frame(cx);
         let input = view
             .read(cx)
-            .rename_input_state
+            .dialogs
+            .rename_input
             .clone()
             .expect("the rename dialog renders its input");
         input.update(cx, |state, cx| state.set_value("renamed", window, cx));

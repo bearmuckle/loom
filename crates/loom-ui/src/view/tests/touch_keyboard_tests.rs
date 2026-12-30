@@ -522,7 +522,7 @@ fn dismissible_surface_tracking_peels_stacked_mobile_overlays(cx: &mut TestAppCo
         assert!(!view.has_dismissible_surface(phone));
         view.review.open = true;
         view.session_drawer_open = true;
-        view.archive_confirm_dialog = Some((view.active_session.id, "loom".to_owned()));
+        view.dialogs.archive_confirm = Some((view.active_session.id, "loom".to_owned()));
         view.command_palette_open = true;
         assert!(view.has_dismissible_surface(phone));
 
@@ -532,7 +532,7 @@ fn dismissible_surface_tracking_peels_stacked_mobile_overlays(cx: &mut TestAppCo
         assert!(view.has_dismissible_surface(phone));
 
         assert!(view.dismiss_open_surface(cx));
-        assert!(view.archive_confirm_dialog.is_none());
+        assert!(view.dialogs.archive_confirm.is_none());
         assert!(view.has_dismissible_surface(phone));
 
         assert!(view.dismiss_open_surface(cx));

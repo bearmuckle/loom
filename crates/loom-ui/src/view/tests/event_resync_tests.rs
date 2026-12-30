@@ -689,7 +689,7 @@ fn session_event_snapshot_resync_keeps_the_conversation(cx: &mut TestAppContext)
         view.owned_backend = Some(view_backend);
         // Avoid starting the live worker's delayed status poll in this
         // synchronous UI test.
-        view.worker_nodes.clear();
+        view.workers.entries.clear();
         view.select_session(view_session, cx);
         view
     });
@@ -1173,7 +1173,7 @@ fn a_poll_drains_every_bounded_event_page(cx: &mut TestAppContext) {
         view.owned_backend = Some(view_backend);
         // Avoid starting the live worker's delayed status poll in this
         // synchronous UI test.
-        view.worker_nodes.clear();
+        view.workers.entries.clear();
         view.select_session(view_session, cx);
         view
     });

@@ -13,7 +13,7 @@ impl LoomView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let Some(dialog) = &self.migration_dialog else {
+        let Some(dialog) = &self.dialogs.migration else {
             return div().into_any();
         };
         let phone = layout.phone;
@@ -244,7 +244,7 @@ impl LoomView {
         phone: bool,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
-        let Some(dialog) = &self.migration_dialog else {
+        let Some(dialog) = &self.dialogs.migration else {
             return card;
         };
         let targets = self.migration_targets(&dialog.source_node_id);

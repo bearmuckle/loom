@@ -259,7 +259,8 @@ impl LoomView {
     ) -> Option<gpui_kit::AnyElement> {
         let scoped = self.retention_node_id();
         let choices = self
-            .worker_nodes
+            .workers
+            .entries
             .iter()
             .filter(|node| self.node_backends.contains_key(&node.status.node_id))
             .map(|node| {

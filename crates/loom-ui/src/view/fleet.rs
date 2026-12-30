@@ -78,7 +78,7 @@ impl LoomView {
             .flat_map(|entry| entry.value.endpoints.iter().map(|ep| ep.url.clone()))
             .collect();
         if !retired_urls.is_empty() {
-            self.worker_nodes.retain(|node| {
+            self.workers.entries.retain(|node| {
                 node.is_local
                     || node
                         .url
@@ -101,15 +101,16 @@ impl LoomView {
                 continue;
             }
             if self
-                .worker_nodes
+                .workers
+                .entries
                 .iter()
                 .any(|node| node.url.as_deref() == Some(url.as_str()))
             {
                 continue;
             }
-            let id = self.next_worker_node_id;
-            self.next_worker_node_id += 1;
-            self.worker_nodes.push(connection_placeholder(
+            let id = self.workers.next_id;
+            self.workers.next_id += 1;
+            self.workers.entries.push(connection_placeholder(
                 id,
                 url,
                 WorkerConnectionState::Disconnected,
@@ -166,7 +167,7 @@ impl LoomView {
     /// with a `#join=<seeds>&enroll=loom_pair_<code>` link (never `?token=`).
     pub(crate) fn open_fleet_device_pairing(&mut self, cx: &mut Context<Self>) {
         if self.demo_workspace {
-            self.phone_pairing = Some(pairing::PhonePairing {
+            self.dialogs.phone_pairing = Some(pairing::PhonePairing {
                 worker_name: "Fleet".to_owned(),
                 outcome: pairing::PhonePairingOutcome::Unavailable(
                     "Device pairing is unavailable in demo mode.".to_owned(),
@@ -207,13 +208,13 @@ impl LoomView {
                         {
                             seed_urls.push(url);
                         }
-                        view.phone_pairing = Some(pairing::PhonePairing {
+                        view.dialogs.phone_pairing = Some(pairing::PhonePairing {
                             worker_name: "Fleet".to_owned(),
                             outcome: pairing::fleet_pairing_outcome(&seed_urls, &enroll_code),
                         });
                     }
                     Ok(_) => {
-                        view.phone_pairing = Some(pairing::PhonePairing {
+                        view.dialogs.phone_pairing = Some(pairing::PhonePairing {
                             worker_name: "Fleet".to_owned(),
                             outcome: pairing::PhonePairingOutcome::Unavailable(
                                 "Unexpected response while creating device pairing code."
@@ -222,7 +223,7 @@ impl LoomView {
                         });
                     }
                     Err(error) => {
-                        view.phone_pairing = Some(pairing::PhonePairing {
+                        view.dialogs.phone_pairing = Some(pairing::PhonePairing {
                             worker_name: "Fleet".to_owned(),
                             outcome: pairing::PhonePairingOutcome::Unavailable(error.message),
                         });

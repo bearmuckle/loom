@@ -48,11 +48,11 @@ impl LoomView {
             return;
         };
         self.show_surface(CoveringSurface::SubProject);
-        self.sub_project_dialog = Some(SubProjectDialogState {
+        self.dialogs.sub_project = Some(SubProjectDialogState {
             parent_session_id,
             parent_name,
         });
-        self.sub_project_input_state = None;
+        self.dialogs.sub_project_input = None;
         cx.notify();
     }
 
@@ -61,8 +61,8 @@ impl LoomView {
         if self.covering_surface() == Some(CoveringSurface::SubProject) {
             self.close_covering_surface();
         } else {
-            self.sub_project_dialog = None;
-            self.sub_project_input_state = None;
+            self.dialogs.sub_project = None;
+            self.dialogs.sub_project_input = None;
         }
         cx.notify();
     }
@@ -113,11 +113,12 @@ impl LoomView {
     /// does not discard the new project, which the user can still work in and
     /// add a source to.
     pub(crate) fn confirm_sub_project(&mut self, cx: &mut Context<Self>) {
-        let Some(dialog) = self.sub_project_dialog.take() else {
+        let Some(dialog) = self.dialogs.sub_project.take() else {
             return;
         };
         let name = self
-            .sub_project_input_state
+            .dialogs
+            .sub_project_input
             .as_ref()
             .map(|input| input.read(cx).value().to_string())
             .unwrap_or_default()
@@ -125,14 +126,14 @@ impl LoomView {
             .to_owned();
         if name.is_empty() {
             self.record_status("Sub project name cannot be empty");
-            self.sub_project_dialog = Some(dialog);
+            self.dialogs.sub_project = Some(dialog);
             cx.notify();
             return;
         }
         let backend = match self.backend_for_session(dialog.parent_session_id) {
             Ok(backend) => backend,
             Err(error) => {
-                self.sub_project_dialog = Some(dialog);
+                self.dialogs.sub_project = Some(dialog);
                 self.record_backend_error("create sub project", error);
                 cx.notify();
                 return;
@@ -141,8 +142,8 @@ impl LoomView {
         if self.covering_surface() == Some(CoveringSurface::SubProject) {
             self.close_covering_surface();
         } else {
-            self.sub_project_dialog = None;
-            self.sub_project_input_state = None;
+            self.dialogs.sub_project = None;
+            self.dialogs.sub_project_input = None;
         }
         let parent_session_id = dialog.parent_session_id;
         let parent_name = dialog.parent_name.clone();

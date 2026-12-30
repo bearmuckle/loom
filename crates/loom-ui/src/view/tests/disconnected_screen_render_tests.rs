@@ -44,7 +44,7 @@ fn open_status_window(
         let view = cx.new(|cx| {
             let mut view = LoomView::new_for_test(cx.focus_handle());
             view.browser_connection_lost = Some(LONG_CLOSE_REASON.to_owned());
-            view.reconnecting = Some(Reconnecting::new(
+            view.connectivity.reconnecting = Some(Reconnecting::new(
                 ConnectivityFailure::ConnectionLost,
                 &closed_connection(),
             ));
@@ -211,7 +211,7 @@ fn a_narrow_phone_wraps_the_copy_instead_of_overflowing_the_card(cx: &mut TestAp
 fn a_long_reconnect_keeps_spinning_and_offers_a_retry(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let handle = open_status_window(cx, 1280., 800., |view| {
-        if let Some(state) = view.reconnecting.as_mut() {
+        if let Some(state) = view.connectivity.reconnecting.as_mut() {
             for _ in 0..100 {
                 state.take_attempt();
             }
@@ -235,7 +235,7 @@ fn a_startup_in_flight_shows_progress_and_offers_no_actions(cx: &mut TestAppCont
         // settings, and no raw details.
         view.browser_starting = true;
         view.browser_connection_lost = None;
-        view.reconnecting = None;
+        view.connectivity.reconnecting = None;
     });
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);

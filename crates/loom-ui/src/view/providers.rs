@@ -52,7 +52,7 @@ impl LoomView {
         // a flow that is not on screen, so a new one starts instead of the tap
         // being swallowed by state the user cannot see.
         if self.github_login_open()
-            && self.github_login.as_ref().is_some_and(|state| {
+            && self.github.login.as_ref().is_some_and(|state| {
                 matches!(
                     state,
                     GitHubLoginState::Success | GitHubLoginState::Error(_)
@@ -75,8 +75,8 @@ impl LoomView {
             cx.notify();
             return;
         }
-        self.github_login_kind = kind;
-        self.github_login_node_id = Some(node_id);
+        self.github.login_kind = kind;
+        self.github.login_node_id = Some(node_id);
         self.start_github_login(cx);
     }
 
@@ -85,7 +85,7 @@ impl LoomView {
     /// belongs to the pane the flow already put on screen.
     pub(crate) fn show_github_login(&mut self, state: GitHubLoginState) {
         self.show_surface(CoveringSurface::GitHubLogin);
-        self.github_login = Some(state);
+        self.github.login = Some(state);
     }
 
     /// Closes the GitHub login pane, which is the surface its own close control
@@ -93,7 +93,7 @@ impl LoomView {
     /// the state it held.
     pub(crate) fn close_github_login(&mut self, cx: &mut Context<Self>) {
         if !self.github_login_open() {
-            self.github_login = None;
+            self.github.login = None;
             cx.notify();
             return;
         }
@@ -124,18 +124,19 @@ impl LoomView {
     /// provider implementation.
     pub(crate) fn start_github_login_flow(&mut self, cx: &mut Context<Self>) {
         let node_id = self
-            .github_login_node_id
+            .github
+            .login_node_id
             .clone()
             .or_else(|| self.providers_node_id.clone())
             .unwrap_or_else(|| self.default_backend_node_id.clone());
         let Some(backend) = self.node_backends.get(&node_id).cloned() else {
-            self.github_login = Some(GitHubLoginState::Error(
+            self.github.login = Some(GitHubLoginState::Error(
                 "The selected worker is not connected.".to_owned(),
             ));
             cx.notify();
             return;
         };
-        let kind = self.github_login_kind;
+        let kind = self.github.login_kind;
         let start_request = github_login_start_request(kind);
         let pending = backend.submit(RequestEnvelope::new(start_request));
         cx.spawn(async move |view, cx| {
@@ -148,7 +149,7 @@ impl LoomView {
                 Ok(started) => started,
                 Err(error) => {
                     view.update(cx, |view, cx| {
-                        view.github_login = Some(GitHubLoginState::Error(error.message));
+                        view.github.login = Some(GitHubLoginState::Error(error.message));
                         cx.notify();
                     })
                     .ok();
@@ -157,7 +158,7 @@ impl LoomView {
             };
             if view
                 .update(cx, |view, cx| {
-                    view.github_login = Some(GitHubLoginState::Awaiting {
+                    view.github.login = Some(GitHubLoginState::Awaiting {
                         verification_uri,
                         user_code,
                         expires_in,
@@ -173,7 +174,7 @@ impl LoomView {
             loop {
                 if let Err(error) = github_login_delay(cx, interval).await {
                     view.update(cx, |view, cx| {
-                        view.github_login = Some(GitHubLoginState::Error(error.message));
+                        view.github.login = Some(GitHubLoginState::Error(error.message));
                         cx.notify();
                     })
                     .ok();
@@ -192,7 +193,7 @@ impl LoomView {
                     Ok(status) => status,
                     Err(error) => {
                         view.update(cx, |view, cx| {
-                            view.github_login = Some(GitHubLoginState::Error(error.message));
+                            view.github.login = Some(GitHubLoginState::Error(error.message));
                             cx.notify();
                         })
                         .ok();
@@ -232,7 +233,7 @@ impl LoomView {
                     }
                     DeviceLoginStatus::Failed(message) => {
                         view.update(cx, |view, cx| {
-                            view.github_login = Some(GitHubLoginState::Error(message));
+                            view.github.login = Some(GitHubLoginState::Error(message));
                             cx.notify();
                         })
                         .ok();
@@ -250,8 +251,8 @@ impl LoomView {
         node_id: String,
         cx: &mut Context<Self>,
     ) {
-        self.github_login = Some(GitHubLoginState::Success);
-        self.github_repository_connected = true;
+        self.github.login = Some(GitHubLoginState::Success);
+        self.github.repository_connected = true;
         self.record_status(format!(
             "GitHub repository access configured on {}",
             self.node_names
@@ -280,8 +281,8 @@ impl LoomView {
         node_id: String,
         cx: &mut Context<Self>,
     ) {
-        self.github_login = Some(GitHubLoginState::Success);
-        self.github_connected = true;
+        self.github.login = Some(GitHubLoginState::Success);
+        self.github.connected = true;
         let active_node_id = self
             .session_node_ids
             .get(&self.active_session.id)
@@ -315,7 +316,7 @@ impl LoomView {
                     {
                         view.model = model.id.clone();
                     }
-                    view.github_connected = providers
+                    view.github.connected = providers
                         .iter()
                         .any(|provider| provider.kind == ProviderKind::GitHubCopilot);
                     let is_active_node = view
@@ -349,7 +350,7 @@ impl LoomView {
             ClientRequest::Provider(ProviderRequest::GetGitHubWriteAccess),
             |view, response, _| match response.result {
                 Ok(ServerResponse::Provider(ProviderResponse::GitHubWriteAccess { enabled })) => {
-                    view.github_write_access = enabled;
+                    view.github.write_access = enabled;
                 }
                 Err(error) => view.record_backend_error("read GitHub write access", error),
                 Ok(response) => view.record_backend_error(
@@ -369,7 +370,7 @@ impl LoomView {
                 Ok(ServerResponse::Provider(ProviderResponse::GitHubRepositoryAccess {
                     connected,
                 })) => {
-                    view.github_repository_connected = connected;
+                    view.github.repository_connected = connected;
                 }
                 Err(error) => view.record_backend_error("read GitHub repository access", error),
                 Ok(response) => view.record_backend_error(
@@ -381,7 +382,7 @@ impl LoomView {
     }
 
     pub(crate) fn toggle_github_write_access(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.github_write_access = enabled;
+        self.github.write_access = enabled;
         let node_id = self
             .providers_node_id
             .clone()
@@ -394,7 +395,7 @@ impl LoomView {
                 Ok(ServerResponse::Provider(ProviderResponse::GitHubWriteAccess {
                     enabled: configured,
                 })) => {
-                    view.github_write_access = configured;
+                    view.github.write_access = configured;
                     view.record_status(if configured {
                         "GitHub write access enabled"
                     } else {
@@ -402,11 +403,11 @@ impl LoomView {
                     });
                 }
                 Err(error) => {
-                    view.github_write_access = !enabled;
+                    view.github.write_access = !enabled;
                     view.record_backend_error("configure GitHub write access", error);
                 }
                 Ok(response) => {
-                    view.github_write_access = !enabled;
+                    view.github.write_access = !enabled;
                     view.record_backend_error(
                         "configure GitHub write access",
                         unexpected_response("GitHub write access", response),
@@ -785,7 +786,7 @@ impl LoomView {
         self.providers_node_id = Some(node_id.clone());
         self.load_node_workspace_config(node_id.clone(), cx);
         self.providers.clear();
-        self.github_connected = false;
+        self.github.connected = false;
         let limits_node_id = node_id.clone();
         self.dispatch_to_node(
             cx,
@@ -793,7 +794,7 @@ impl LoomView {
             ClientRequest::Provider(ProviderRequest::ListProviders),
             move |view, response, _| match response.result {
                 Ok(ServerResponse::Provider(ProviderResponse::Providers { providers })) => {
-                    view.github_connected = providers
+                    view.github.connected = providers
                         .iter()
                         .any(|provider| provider.kind == ProviderKind::GitHubCopilot);
                     let is_active_node = view
@@ -915,7 +916,8 @@ impl LoomView {
         let config = self.workspace_config.clone();
         let source = self.connection.clone();
         let peers = self
-            .worker_nodes
+            .workers
+            .entries
             .iter()
             .filter(|node| !node.is_local)
             // A pre-login connection is refused the workspace reads this

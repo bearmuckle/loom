@@ -77,7 +77,7 @@ fn returning_to_a_session_restores_it_without_reloading(cx: &mut TestAppContext)
         )
         .unwrap();
         view.owned_backend = Some(backend);
-        view.worker_nodes.clear();
+        view.workers.entries.clear();
         view.select_session(opened, cx);
         view
     });

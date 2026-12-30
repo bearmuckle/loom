@@ -339,7 +339,8 @@ mod header_shortcuts {
             window.render_frame(cx);
             let input = view
                 .read(cx)
-                .sub_project_input_state
+                .dialogs
+                .sub_project_input
                 .clone()
                 .expect("the dialog renders its input");
             input.update(cx, |state, cx| state.set_value("Branch out", window, cx));
@@ -539,7 +540,8 @@ mod header_shortcuts {
             window.render_frame(cx);
             let input = view
                 .read(cx)
-                .sub_project_input_state
+                .dialogs
+                .sub_project_input
                 .clone()
                 .expect("the dialog renders its input");
             input.update(cx, |state, cx| state.set_value("Folder branch", window, cx));
@@ -720,7 +722,8 @@ mod header_shortcuts {
             window.render_frame(cx);
             let input = view
                 .read(cx)
-                .sub_project_input_state
+                .dialogs
+                .sub_project_input
                 .clone()
                 .expect("the dialog renders its input");
             input.update(cx, |state, cx| {

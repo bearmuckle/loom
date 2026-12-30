@@ -254,7 +254,7 @@ impl LoomView {
             guard.disarm();
         }
         view.remote_options = remote_options;
-        view.github_sign_in_available = offers_sign_in;
+        view.github.sign_in_available = offers_sign_in;
         // The link is honoured once: a reconnect returns to the session that was
         // open rather than pulling the workspace back to the linked one.
         view.startup = Some(crate::worker_setup::StartupConnection {
@@ -470,7 +470,7 @@ impl LoomView {
                                     Some(url.clone()),
                                     local,
                                 )?;
-                                initialized.github_sign_in_available = offers_sign_in;
+                                initialized.github.sign_in_available = offers_sign_in;
                                 Ok(initialized)
                             })
                         };

@@ -57,7 +57,7 @@ fn a_native_client_without_a_worker_starts_on_the_setup_screen(cx: &mut gpui_kit
         let view = view.read(cx);
         assert!(view.setup.is_some());
         assert!(!view.is_connected());
-        assert!(view.worker_nodes.is_empty());
+        assert!(view.workers.entries.is_empty());
         assert!(view.sessions.is_empty());
     });
 }
@@ -319,7 +319,7 @@ fn a_desktop_client_opens_the_session_its_flag_names(cx: &mut TestAppContext) {
             )
             .unwrap();
             // The delayed worker-status poll is not part of this test.
-            view.worker_nodes.clear();
+            view.workers.entries.clear();
             view
         })
     };

@@ -312,7 +312,7 @@ fn provider_model_and_mode_controls_update_state(cx: &mut TestAppContext) {
         assert_eq!(view.settings_section(), Some(SettingsSection::Providers));
 
         view.handle_github_provider_configured("test-node".to_owned(), cx);
-        assert!(view.github_connected);
+        assert!(view.github.connected);
 
         let appearance = window.appearance();
         view.apply_appearance(appearance, window, cx);
@@ -328,8 +328,8 @@ fn github_write_access_toggle_round_trips(cx: &mut TestAppContext) {
     let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
         crate::connection::negotiate(&view.connection).unwrap();
-        assert!(!view.github_write_access);
-        view.github_repository_connected = true;
+        assert!(!view.github.write_access);
+        view.github.repository_connected = true;
         view.show_surface(CoveringSurface::Settings(SettingsSection::Providers));
         view
     });
@@ -345,7 +345,7 @@ fn github_write_access_toggle_round_trips(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| {
         let view = window.root::<LoomView>().unwrap().unwrap();
         view.update(cx, |view, cx| {
-            assert!(view.github_write_access);
+            assert!(view.github.write_access);
             view.toggle_github_write_access(false, cx);
         });
     })
@@ -354,7 +354,7 @@ fn github_write_access_toggle_round_trips(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| {
         let view = window.root::<LoomView>().unwrap().unwrap();
         view.update(cx, |view, cx| {
-            assert!(!view.github_write_access);
+            assert!(!view.github.write_access);
             view.refresh_github_write_access("missing-node".to_owned(), cx);
         });
     })
@@ -569,7 +569,7 @@ fn the_login_pane_explains_which_flow_it_runs(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
-        view.github_login_kind = crate::state::GitHubLoginKind::Identity;
+        view.github.login_kind = crate::state::GitHubLoginKind::Identity;
         view.show_github_login(GitHubLoginState::Awaiting {
             verification_uri: "https://github.com/login/device".to_owned(),
             user_code: "ABCD-1234".to_owned(),
@@ -589,7 +589,7 @@ fn the_login_pane_explains_which_flow_it_runs(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| {
         let view = window.root::<LoomView>().unwrap().unwrap();
         view.update(cx, |view, _| {
-            view.github_login_kind = crate::state::GitHubLoginKind::Copilot;
+            view.github.login_kind = crate::state::GitHubLoginKind::Copilot;
         });
     })
     .unwrap();
@@ -624,11 +624,11 @@ fn begin_github_login_clears_finished_states(cx: &mut TestAppContext) {
         let mut view = LoomView::new_for_test(cx.focus_handle());
         view.show_github_login(GitHubLoginState::Success);
         view.begin_github_login(crate::state::GitHubLoginKind::Repository, cx);
-        assert!(view.github_login.is_none());
+        assert!(view.github.login.is_none());
         assert!(!view.github_login_open());
         view.show_github_login(GitHubLoginState::Error("failed".to_owned()));
         view.begin_github_login(crate::state::GitHubLoginKind::Copilot, cx);
-        assert!(view.github_login.is_none());
+        assert!(view.github.login.is_none());
         assert!(!view.github_login_open());
         view
     });
@@ -644,7 +644,7 @@ fn github_repository_access_row_renders_when_disconnected(cx: &mut TestAppContex
         let mut view = LoomView::new_for_test(cx.focus_handle());
         crate::connection::negotiate(&view.connection).unwrap();
         view.login_enabled = true;
-        view.github_repository_connected = false;
+        view.github.repository_connected = false;
         view.show_surface(CoveringSurface::Settings(SettingsSection::Providers));
         view
     });
@@ -660,7 +660,7 @@ fn a_signed_in_worker_offers_reauthentication_and_sign_out(cx: &mut TestAppConte
         let mut view = LoomView::new_for_test(cx.focus_handle());
         view.sessions = vec![view.active_session.clone()];
         view.login_enabled = true;
-        view.github_sign_in_available = true;
+        view.github.sign_in_available = true;
         view.collaboration.identity = Some(loom_core::ParticipantIdentity {
             id: loom_core::ParticipantId::new(),
             display_name: "octocat".to_owned(),
@@ -683,7 +683,7 @@ fn an_operator_without_an_identity_can_link_one(cx: &mut TestAppContext) {
     let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
         view.login_enabled = true;
-        view.github_sign_in_available = true;
+        view.github.sign_in_available = true;
         view.show_surface(CoveringSurface::Settings(SettingsSection::Workers));
         view
     });
@@ -841,7 +841,7 @@ fn github_copilot_login_finishes_by_registering_the_provider(cx: &mut TestAppCon
     let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
         crate::connection::negotiate(&view.connection).unwrap();
-        view.github_login_kind = crate::state::GitHubLoginKind::Copilot;
+        view.github.login_kind = crate::state::GitHubLoginKind::Copilot;
         // The worker stores the credential when its device flow completes;
         // here the test stores one directly, as that flow would.
         let configured = view
@@ -860,8 +860,8 @@ fn github_copilot_login_finishes_by_registering_the_provider(cx: &mut TestAppCon
     cx.update_window(handle.into(), |_, window, cx| {
         let view = window.root::<LoomView>().unwrap().unwrap();
         view.update(cx, |view, _| {
-            assert!(view.github_connected);
-            assert!(matches!(view.github_login, Some(GitHubLoginState::Success)));
+            assert!(view.github.connected);
+            assert!(matches!(view.github.login, Some(GitHubLoginState::Success)));
         });
     })
     .unwrap();
@@ -993,7 +993,7 @@ fn the_providers_page_can_be_scoped_to_any_connected_worker(cx: &mut TestAppCont
             None,
         );
         home.status.node_id = view.default_backend_node_id.clone();
-        view.worker_nodes.push(home);
+        view.workers.entries.push(home);
         let node_id = "other-node".to_owned();
         let (backend, _jobs) = BackendWorker::deferred_for_test();
         view.node_backends.insert(node_id.clone(), backend);
@@ -1004,7 +1004,7 @@ fn the_providers_page_can_be_scoped_to_any_connected_worker(cx: &mut TestAppCont
             None,
         );
         entry.status.node_id = node_id;
-        view.worker_nodes.push(entry);
+        view.workers.entries.push(entry);
         view.open_providers_for_node(view.default_backend_node_id.clone(), cx);
         view
     });

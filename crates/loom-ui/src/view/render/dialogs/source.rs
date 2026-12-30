@@ -7,7 +7,7 @@ impl LoomView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let Some(dialog) = &self.source_dialog else {
+        let Some(dialog) = &self.dialogs.source else {
             return div().into_any();
         };
         let phone = layout.phone;
@@ -21,6 +21,7 @@ impl LoomView {
             });
         let selected_repo = dialog.selected_repository.as_deref();
         let repository_query = self
+            .dialogs
             .repository_filter_input
             .as_ref()
             .map(|input| input.read(cx).value().to_string())
@@ -36,13 +37,15 @@ impl LoomView {
         // The "Run on" picker lists connected workers with the home worker
         // first. Selecting one scopes repository discovery and creation.
         let mut worker_choices = self
-            .worker_nodes
+            .workers
+            .entries
             .iter()
             .map(|node| (node.status.node_id.clone(), worker_node_display_name(node)))
             .collect::<Vec<_>>();
         worker_choices = order_session_nodes(worker_choices, &self.default_backend_node_id);
         let worker_online = self
-            .worker_nodes
+            .workers
+            .entries
             .iter()
             .map(|node| {
                 (
@@ -78,7 +81,7 @@ impl LoomView {
                     .child(div().text_sm().child(name.clone()))
                     .child(div().text_xs().text_color(theme::muted()).child(subtitle))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(dialog) = &mut this.source_dialog {
+                        if let Some(dialog) = &mut this.dialogs.source {
                             dialog.selected_repository = Some(name.clone());
                         }
                         cx.notify();
@@ -141,7 +144,7 @@ impl LoomView {
                         }),
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(dialog) = &mut this.source_dialog {
+                        if let Some(dialog) = &mut this.dialogs.source {
                             dialog.selected_repository = Some(name.clone());
                         }
                         cx.notify();
@@ -164,7 +167,7 @@ impl LoomView {
                         .gap_2()
                         .child({
                             let source_input = self
-                                .source_path_input
+                                .dialogs.source_path_input
                                 .as_ref()
                                 .expect("source input initialized before rendering");
                             focusable_input(
@@ -299,6 +302,7 @@ impl LoomView {
                         .child(div().flex_1().h(px(1.)).bg(theme::border())),
                 );
                 let filter_input = self
+                    .dialogs
                     .repository_filter_input
                     .as_ref()
                     .expect("repository filter initialized before rendering");
@@ -344,7 +348,7 @@ impl LoomView {
                                 .label("Open GitHub settings")
                                 .small()
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.source_dialog = None;
+                                    this.dialogs.source = None;
                                     this.open_settings_from_menu(cx);
                                 })),
                         )

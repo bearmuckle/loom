@@ -282,17 +282,17 @@ impl LoomView {
                 .items_center()
                 .gap_3()
                 .child(settings_status_pill(
-                    if self.github_connected {
+                    if self.github.connected {
                         "connected"
                     } else {
                         "not connected"
                     },
-                    self.github_connected,
+                    self.github.connected,
                 ))
                 .when(self.login_enabled, |element| {
                     element.child(
                         Button::new("connect-github-account")
-                            .label(if self.github_connected {
+                            .label(if self.github.connected {
                                 "Reconnect Copilot"
                             } else {
                                 "Sign in to Copilot"
@@ -308,17 +308,17 @@ impl LoomView {
                 .items_center()
                 .gap_3()
                 .child(settings_status_pill(
-                    if self.github_repository_connected {
+                    if self.github.repository_connected {
                         "authorized"
                     } else {
                         "not authorized"
                     },
-                    self.github_repository_connected,
+                    self.github.repository_connected,
                 ))
                 .when(self.login_enabled, |element| {
                     element.child(
                         Button::new("connect-github-repository")
-                            .label(if self.github_repository_connected {
+                            .label(if self.github.repository_connected {
                                 "Re-authorize repository"
                             } else {
                                 "Authorize repository"
@@ -329,8 +329,8 @@ impl LoomView {
                 })
                 .into_any_element(),
             SettingsControl::GitHubWrites => Switch::new("github-write-access-toggle")
-                .checked(self.github_write_access)
-                .disabled(!self.github_repository_connected)
+                .checked(self.github.write_access)
+                .disabled(!self.github.repository_connected)
                 .accessibility_label("Allow GitHub writes and pull requests")
                 .on_change(cx.listener(|view, checked: &bool, _, cx| {
                     view.toggle_github_write_access(*checked, cx);

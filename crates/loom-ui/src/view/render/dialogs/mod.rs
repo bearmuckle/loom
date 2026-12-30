@@ -18,7 +18,7 @@ impl LoomView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let Some(dialog) = &self.project_delete_dialog else {
+        let Some(dialog) = &self.dialogs.project_delete else {
             return div().into_any();
         };
         let in_flight = dialog.in_flight;
@@ -180,7 +180,7 @@ impl LoomView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let Some((project_session_id, project_name)) = self.archive_confirm_dialog.clone() else {
+        let Some((project_session_id, project_name)) = self.dialogs.archive_confirm.clone() else {
             return div().into_any();
         };
         let card = div()
@@ -220,7 +220,7 @@ impl LoomView {
                                 .when(layout.touch, |button| button.h(layout.control_size()))
                                 .when(layout.phone, |button| button.w_full())
                                 .on_click(cx.listener(|view, _, _, cx| {
-                                    view.archive_confirm_dialog = None;
+                                    view.dialogs.archive_confirm = None;
                                     cx.notify();
                                 })),
                         ),
@@ -233,7 +233,7 @@ impl LoomView {
                                 .when(layout.touch, |button| button.h(layout.control_size()))
                                 .when(layout.phone, |button| button.w_full())
                                 .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.archive_confirm_dialog = None;
+                                    view.dialogs.archive_confirm = None;
                                     view.archive_header_project(project_session_id, cx);
                                 })),
                         ),
@@ -255,7 +255,7 @@ impl LoomView {
             .window_rounded()
             .bg(gpui_kit::hsla(0., 0., 0., 0.55))
             .on_click(cx.listener(|view, _, _, cx| {
-                view.archive_confirm_dialog = None;
+                view.dialogs.archive_confirm = None;
                 cx.notify();
             }))
             .child(card.on_click(cx.listener(|_, _, _, cx| cx.stop_propagation())))
@@ -269,7 +269,7 @@ impl LoomView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let Some(dialog) = &self.rename_dialog else {
+        let Some(dialog) = &self.dialogs.rename else {
             return div().into_any();
         };
         let phone = layout.phone;
@@ -296,7 +296,8 @@ impl LoomView {
                 )
                 .child({
                     let rename_input = self
-                        .rename_input_state
+                        .dialogs
+                        .rename_input
                         .as_ref()
                         .expect("rename input initialized before rendering");
                     focusable_input(
@@ -365,7 +366,7 @@ impl LoomView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let Some(dialog) = &self.sub_project_dialog else {
+        let Some(dialog) = &self.dialogs.sub_project else {
             return div().into_any();
         };
         let phone = layout.phone;
@@ -394,7 +395,8 @@ impl LoomView {
                 )
                 .child({
                     let sub_project_input = self
-                        .sub_project_input_state
+                        .dialogs
+                        .sub_project_input
                         .as_ref()
                         .expect("sub project input initialized before rendering");
                     focusable_input(

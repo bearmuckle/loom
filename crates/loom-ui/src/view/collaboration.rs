@@ -97,7 +97,7 @@ impl LoomView {
 
     /// Whether the connected worker advertises `git_hub_sign_in`.
     pub(crate) fn offers_github_sign_in(&self) -> bool {
-        self.github_sign_in_available
+        self.github.sign_in_available
     }
 }
 
@@ -528,7 +528,10 @@ impl LoomView {
     /// Dispatches the next buffered rapid-fire send for the active session once
     /// the preceding send has settled with a fresh run revision.
     pub(crate) fn drain_pending_sends(&mut self, cx: &mut Context<Self>) {
-        if self.session.sending_message || self.is_offline() || self.silent_reconnect_in_flight {
+        if self.session.sending_message
+            || self.is_offline()
+            || self.connectivity.silent_reconnect_in_flight
+        {
             return;
         }
         let Some(pending) = self.session.pending_sends.pop_front() else {
@@ -1661,7 +1664,7 @@ impl LoomView {
                 self.complete_identity_sign_in(node_id.to_owned(), participant, resume_token, cx);
             }
             GitHubSignInStatus::Failed { message } => {
-                self.github_login = Some(GitHubLoginState::Error(message));
+                self.github.login = Some(GitHubLoginState::Error(message));
                 cx.notify();
             }
         }
@@ -1716,7 +1719,7 @@ impl LoomView {
         if self.github_login_open() {
             self.close_covering_surface();
         } else {
-            self.github_login = None;
+            self.github.login = None;
         }
         self.reload_after_sign_in(node_id, cx);
         if signed_in_the_active_node {

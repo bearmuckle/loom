@@ -335,7 +335,7 @@ impl LoomView {
                 })
                 .await;
             view.update(cx, |view, cx| {
-                let is_pending = view.worker_nodes.iter().any(|node| {
+                let is_pending = view.workers.entries.iter().any(|node| {
                     node.id == id
                         && !node.is_local
                         && node.url.as_deref() == Some(url.as_str())
@@ -352,7 +352,7 @@ impl LoomView {
                         remembered,
                         offers_sign_in,
                     )) if is_pending => {
-                        view.github_sign_in_available |= offers_sign_in;
+                        view.github.sign_in_available |= offers_sign_in;
                         // Marked before the node is added, because adding it
                         // reloads every connected worker's sessions and a
                         // pre-login connection is refused that read.
@@ -530,7 +530,7 @@ impl LoomView {
             }
             .await;
             view.update(cx, |view, cx| {
-                let is_pending = view.worker_nodes.iter().any(|node| {
+                let is_pending = view.workers.entries.iter().any(|node| {
                     node.id == id
                         && !node.is_local
                         && node.url.as_deref() == Some(url.as_str())
@@ -546,7 +546,7 @@ impl LoomView {
                         remembered,
                         offers_sign_in,
                     )) if is_pending => {
-                        view.github_sign_in_available |= offers_sign_in;
+                        view.github.sign_in_available |= offers_sign_in;
                         // Marked before the node is added, because adding it
                         // reloads every connected worker's sessions and a
                         // pre-login connection is refused that read.

@@ -100,7 +100,7 @@ impl LoomView {
         // An opening session has no cursor yet; its load starts the
         // subscription once it has one.
         if self.event_push.session_broken
-            || self.reconnecting.is_some()
+            || self.connectivity.reconnecting.is_some()
             || self.session.transcript_loading
             || self.conversation_opening
         {
@@ -205,7 +205,7 @@ impl LoomView {
     /// Keeps a subscription to the workspace session lifecycle feed. `false`
     /// means the caller has to poll.
     pub(crate) fn follow_workspace_feed(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.event_push.workspace_broken || self.reconnecting.is_some() {
+        if self.event_push.workspace_broken || self.connectivity.reconnecting.is_some() {
             self.event_push.workspace = None;
             return false;
         }

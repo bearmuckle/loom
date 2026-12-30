@@ -142,8 +142,9 @@ impl LoomView {
         .with_progress(self.reconnect_progress());
         // The spinner reports work in flight: a bootstrap, or an automatic
         // reconnect.
-        let busy = self.browser_starting || self.reconnecting.is_some();
+        let busy = self.browser_starting || self.connectivity.reconnecting.is_some();
         let retry_label = self
+            .connectivity
             .reconnecting
             .as_ref()
             .map(|state| state.retry_label())

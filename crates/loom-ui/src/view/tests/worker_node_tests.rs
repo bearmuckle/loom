@@ -1286,7 +1286,8 @@ fn a_deployed_worker_is_listed_under_its_own_address(cx: &mut gpui_kit::TestAppC
     view.update(cx, |view, _| {
         let address = "wss://box.tail1234.ts.net/ws";
         let listed = |view: &crate::view::LoomView| {
-            view.worker_nodes
+            view.workers
+                .entries
                 .iter()
                 .filter_map(|node| node.url.clone())
                 .collect::<Vec<_>>()

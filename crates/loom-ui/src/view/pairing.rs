@@ -116,7 +116,7 @@ impl LoomView {
     }
 
     pub(crate) fn close_phone_pairing(&mut self, cx: &mut Context<Self>) {
-        if self.phone_pairing.take().is_some() {
+        if self.dialogs.phone_pairing.take().is_some() {
             cx.notify();
         }
     }
@@ -125,7 +125,7 @@ impl LoomView {
         let Some(PhonePairing {
             outcome: PhonePairingOutcome::Code { link, .. },
             ..
-        }) = &self.phone_pairing
+        }) = &self.dialogs.phone_pairing
         else {
             return;
         };
@@ -158,7 +158,7 @@ impl LoomView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let Some(pairing) = &self.phone_pairing else {
+        let Some(pairing) = &self.dialogs.phone_pairing else {
             return div().into_any();
         };
         let title = format!("Connect a phone to {}", pairing.worker_name);

@@ -41,7 +41,8 @@ impl LoomView {
     /// The connected workers the settings dialog can be scoped to: their row id,
     /// worker node id and display name.
     pub(crate) fn settings_scope_choices(&self) -> Vec<(u64, String, String)> {
-        self.worker_nodes
+        self.workers
+            .entries
             .iter()
             .filter(|node| self.node_backends.contains_key(&node.status.node_id))
             .map(|node| {
@@ -80,7 +81,8 @@ impl LoomView {
             return Some((name, self.connection.clone(), Some(self.workspace_id)));
         }
         let node = self
-            .worker_nodes
+            .workers
+            .entries
             .iter()
             .find(|node| node.status.node_id == node_id)?;
         let connection = node.connection.clone()?;

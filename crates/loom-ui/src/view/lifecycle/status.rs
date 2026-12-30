@@ -55,8 +55,8 @@ impl LoomView {
         let status = status.into();
         // Never let an unrelated status message clear an active reconnect
         // schedule or overwrite the reconnecting notice while offline; recovery
-        // clears `self.reconnecting` first in `note_worker_answered`.
-        if self.reconnecting.is_some() {
+        // clears `self.connectivity.reconnecting` first in `note_worker_answered`.
+        if self.connectivity.reconnecting.is_some() {
             log::debug!("[loom-ui] suppressing status while reconnecting: {status}");
             return;
         }
@@ -104,7 +104,8 @@ impl LoomView {
         failure: ConnectivityFailure,
         error: &LoomError,
     ) {
-        if self.silent_reconnect_in_flight && self.reconnecting.is_none() {
+        if self.connectivity.silent_reconnect_in_flight && self.connectivity.reconnecting.is_none()
+        {
             log::debug!(
                 "[loom-ui] deferring connectivity failure during {operation} while a silent \
                  reconnect is in flight: {}: {}",
@@ -113,7 +114,7 @@ impl LoomView {
             );
             return;
         }
-        if let Some(state) = self.reconnecting.as_mut() {
+        if let Some(state) = self.connectivity.reconnecting.as_mut() {
             if state.failure() == failure {
                 // The state and its attempt counter are already showing; the
                 // failure is expected while the worker is unreachable, so only
@@ -133,7 +134,7 @@ impl LoomView {
                 error.code,
                 error.message
             );
-            self.reconnecting = Some(Reconnecting::new(failure, error));
+            self.connectivity.reconnecting = Some(Reconnecting::new(failure, error));
         }
         self.show_reconnecting_notice();
     }
@@ -144,7 +145,7 @@ impl LoomView {
     /// headline carries no internal code and no nested transport text while
     /// the failure stays debuggable.
     fn show_reconnecting_notice(&mut self) {
-        let Some(state) = self.reconnecting.as_ref() else {
+        let Some(state) = self.connectivity.reconnecting.as_ref() else {
             return;
         };
         self.status_banner = Some(SystemNote {
@@ -163,10 +164,11 @@ impl LoomView {
     /// so a lost connection is retried with backoff and recovers without a
     /// click. One attempt is in flight at a time.
     pub(crate) fn schedule_connectivity_retry(&mut self, cx: &mut Context<Self>) {
-        if self.connectivity_attempt_in_flight {
+        if self.connectivity.attempt_in_flight {
             return;
         }
         let Some((delay, attempt)) = self
+            .connectivity
             .reconnecting
             .as_mut()
             .map(|state| (state.take_attempt(), state.schedule().attempts()))
@@ -174,7 +176,7 @@ impl LoomView {
             return;
         };
         let wait_millis = jittered_reconnect_delay_millis(delay, attempt);
-        self.connectivity_attempt_in_flight = true;
+        self.connectivity.attempt_in_flight = true;
         self.show_reconnecting_notice();
         cx.spawn(async move |view, cx| {
             #[cfg(target_family = "wasm")]
@@ -194,8 +196,8 @@ impl LoomView {
                 .timer(Duration::from_millis(wait_millis))
                 .await;
             view.update(cx, |view, cx| {
-                view.connectivity_attempt_in_flight = false;
-                if view.reconnecting.is_some() {
+                view.connectivity.attempt_in_flight = false;
+                if view.connectivity.reconnecting.is_some() {
                     view.run_connectivity_attempt(cx);
                 }
             })
@@ -210,7 +212,7 @@ impl LoomView {
     /// here, so a retry the user asks for behaves exactly like an automatic
     /// one, and a successful attempt shows the normal workspace again.
     pub(crate) fn run_connectivity_attempt(&mut self, cx: &mut Context<Self>) {
-        if self.reconnecting.is_none() {
+        if self.connectivity.reconnecting.is_none() {
             return;
         }
         log::info!("[loom-ui] attempting to restore the worker connection");
@@ -295,7 +297,7 @@ impl LoomView {
         if let Some(url) = endpoint_url.as_ref() {
             self.backend_endpoint = Some(url.clone());
         }
-        self.github_sign_in_available |= offers_sign_in;
+        self.github.sign_in_available |= offers_sign_in;
 
         self.unsigned_nodes.remove(&old_node_id);
         self.awaiting_sign_in_nodes.remove(&old_node_id);
@@ -349,7 +351,8 @@ impl LoomView {
         self.node_backends.insert(new_node_id.clone(), new_backend);
 
         if let Some(node) = self
-            .worker_nodes
+            .workers
+            .entries
             .iter_mut()
             .find(|node| node.id == ACTIVE_BACKEND_NODE_ENTRY_ID)
         {
@@ -375,8 +378,8 @@ impl LoomView {
         }
         self.browser_connection_lost = None;
         self.browser_starting = false;
-        self.silent_reconnect_in_flight = false;
-        self.connectivity_attempt_in_flight = false;
+        self.connectivity.silent_reconnect_in_flight = false;
+        self.connectivity.attempt_in_flight = false;
 
         // Re-arm server push subscriptions and polls on the fresh socket
         // without clearing the transcript or resetting event cursors; if the
@@ -386,7 +389,7 @@ impl LoomView {
         self.event_push.workspace_broken = false;
         self.run_poll_scheduled = false;
         self.workspace_feed_poll_scheduled = false;
-        self.worker_node_polls_scheduled.clear();
+        self.workers.polls_scheduled.clear();
         self.wake_session_poll();
         self.wake_workspace_feed_poll();
         #[cfg(target_family = "wasm")]
@@ -404,7 +407,7 @@ impl LoomView {
             self.model_catalog_refreshed_at.remove(&new_node_id);
         }
 
-        if silent && self.reconnecting.is_none() {
+        if silent && self.connectivity.reconnecting.is_none() {
             log::info!("[loom-ui] worker connection seamlessly restored in place");
             self.flush_offline_queue(cx);
         } else {
@@ -418,9 +421,9 @@ impl LoomView {
     /// Tailscale or network blips recover without flashing an error banner.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn maybe_silent_native_reconnect(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.reconnecting.is_some()
-            || self.silent_reconnect_in_flight
-            || self.connectivity_attempt_in_flight
+        if self.connectivity.reconnecting.is_some()
+            || self.connectivity.silent_reconnect_in_flight
+            || self.connectivity.attempt_in_flight
             || !self.can_reconnect_in_place()
         {
             return false;
@@ -434,7 +437,7 @@ impl LoomView {
         log::debug!(
             "[loom-ui] primary worker socket closed; attempting seamless in-place reconnect"
         );
-        self.silent_reconnect_in_flight = true;
+        self.connectivity.silent_reconnect_in_flight = true;
         self.event_push.end_all();
         self.reach_startup_worker_with(startup, true, cx);
         true
@@ -459,7 +462,7 @@ impl LoomView {
         silent: bool,
         cx: &mut Context<Self>,
     ) {
-        self.connectivity_attempt_in_flight = true;
+        self.connectivity.attempt_in_flight = true;
         let remote_options = self.remote_options.clone();
         cx.spawn(async move |view, cx| {
             let target = startup.clone();
@@ -520,9 +523,9 @@ impl LoomView {
                 })
                 .await;
             view.update(cx, |view, cx| {
-                view.connectivity_attempt_in_flight = false;
-                view.silent_reconnect_in_flight = false;
-                if !silent && view.reconnecting.is_none() {
+                view.connectivity.attempt_in_flight = false;
+                view.connectivity.silent_reconnect_in_flight = false;
+                if !silent && view.connectivity.reconnecting.is_none() {
                     if let Ok(reconnected) = reached {
                         cx.background_spawn(async move {
                             let _ = reconnected.connection.close();
@@ -551,7 +554,7 @@ impl LoomView {
                         })
                         .detach();
                         view.rebuild_from_startup(startup);
-                        if view.reconnecting.is_none() {
+                        if view.connectivity.reconnecting.is_none() {
                             view.reconnect_configured_worker_nodes(cx);
                         }
                     }
@@ -612,15 +615,15 @@ impl LoomView {
     /// Both surfaces show the same state, so a retry restarts the schedule and
     /// attempts immediately instead of waiting out its backoff.
     pub(crate) fn retry_status_action(&mut self, cx: &mut Context<Self>) {
-        let Some(state) = self.reconnecting.as_mut() else {
+        let Some(state) = self.connectivity.reconnecting.as_mut() else {
             return;
         };
         state.reset_schedule();
-        self.connectivity_attempt_in_flight = false;
+        self.connectivity.attempt_in_flight = false;
         #[cfg(target_family = "wasm")]
         {
             self.browser_resume_in_flight = false;
-            self.silent_reconnect_in_flight = false;
+            self.connectivity.silent_reconnect_in_flight = false;
         }
         self.run_connectivity_attempt(cx);
     }
@@ -631,9 +634,9 @@ impl LoomView {
     /// so, so a recovery the client performed on its own is visible rather
     /// than silent.
     pub(crate) fn note_worker_answered(&mut self, cx: &mut Context<Self>) {
-        self.connectivity_attempt_in_flight = false;
-        self.silent_reconnect_in_flight = false;
-        if self.reconnecting.take().is_some() {
+        self.connectivity.attempt_in_flight = false;
+        self.connectivity.silent_reconnect_in_flight = false;
+        if self.connectivity.reconnecting.take().is_some() {
             self.browser_connection_lost = None;
             log::info!("[loom-ui] worker connection restored");
             self.record_status(CONNECTION_RESTORED_BANNER);
@@ -682,16 +685,19 @@ impl LoomView {
 
     /// Forgets the reconnecting state, which stops the automatic attempts.
     pub(crate) fn clear_connectivity_state(&mut self) {
-        self.reconnecting = None;
-        self.connectivity_attempt_in_flight = false;
-        self.silent_reconnect_in_flight = false;
+        self.connectivity.reconnecting = None;
+        self.connectivity.attempt_in_flight = false;
+        self.connectivity.silent_reconnect_in_flight = false;
     }
 
     /// The attempt indicator the disconnected screen shows while the client is
     /// reconnecting on its own.
     #[cfg(any(target_family = "wasm", test))]
     pub(crate) fn reconnect_progress(&self) -> Option<String> {
-        self.reconnecting.as_ref().map(Reconnecting::progress)
+        self.connectivity
+            .reconnecting
+            .as_ref()
+            .map(Reconnecting::progress)
     }
 
     pub(crate) fn dismiss_status_banner(&mut self, cx: &mut Context<Self>) {

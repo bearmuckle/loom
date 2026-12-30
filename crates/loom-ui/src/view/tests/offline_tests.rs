@@ -92,14 +92,24 @@ fn prompts_sent_while_offline_are_queued_and_shown_in_the_composer(cx: &mut Test
         view.session.sending_message = true;
         view.note_worker_answered(cx);
         assert!(!view.is_offline());
-        assert_eq!(view.offline_queue.count_for(view.active_session.id), 2);
+        assert_eq!(
+            view.connectivity
+                .offline_queue
+                .count_for(view.active_session.id),
+            2
+        );
         assert_eq!(
             view.offline_strip().as_deref(),
             Some("Back online · sending 2 prompts queued")
         );
 
         view.discard_offline_prompts(cx);
-        assert_eq!(view.offline_queue.count_for(view.active_session.id), 0);
+        assert_eq!(
+            view.connectivity
+                .offline_queue
+                .count_for(view.active_session.id),
+            0
+        );
         assert_eq!(view.offline_strip(), None);
 
         // The strip renders while offline.
@@ -169,11 +179,11 @@ fn ordered_send_acceptance_flushes_next_offline_prompt_and_waits_for_silent_reco
 
         assert!(view.queue_offline_prompt("queued prompt 2".to_owned()));
         // A silent reconnect in flight holds the offline queue until it settles.
-        view.silent_reconnect_in_flight = true;
+        view.connectivity.silent_reconnect_in_flight = true;
         view.flush_offline_queue(cx);
-        assert_eq!(view.offline_queue.count_for(session_id), 1);
+        assert_eq!(view.connectivity.offline_queue.count_for(session_id), 1);
 
-        view.silent_reconnect_in_flight = false;
+        view.connectivity.silent_reconnect_in_flight = false;
         view.session.sending_message = true;
         let next_revision = loom_core::RunRevision {
             attempt_id: run.attempt_id,
@@ -209,7 +219,7 @@ fn ordered_send_acceptance_flushes_next_offline_prompt_and_waits_for_silent_reco
             cx,
         );
         // Accepting prompt 1 immediately dequeues and dispatches prompt 2.
-        assert_eq!(view.offline_queue.count_for(session_id), 0);
+        assert_eq!(view.connectivity.offline_queue.count_for(session_id), 0);
         assert!(view.session.sending_message);
         view
     });

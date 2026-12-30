@@ -46,7 +46,8 @@ impl LoomView {
     /// An unknown node keeps its own id, so it can never read another worker's
     /// person.
     pub(crate) fn identity_key_for_node(&self, node_id: &str) -> String {
-        self.worker_nodes
+        self.workers
+            .entries
             .iter()
             .find(|node| node.status.node_id == node_id)
             .map_or_else(
@@ -66,7 +67,8 @@ impl LoomView {
         let node_id = status.node_id.clone();
         let backend = BackendWorker::spawn(connection.clone());
         if let Some(previous_node_id) = self
-            .worker_nodes
+            .workers
+            .entries
             .iter()
             .find(|node| !node.is_local && node.url.as_deref() == Some(&url))
             .map(|node| node.status.node_id.clone())
@@ -75,7 +77,8 @@ impl LoomView {
             self.node_backends.remove(&previous_node_id);
         }
         if let Some(node) = self
-            .worker_nodes
+            .workers
+            .entries
             .iter_mut()
             .find(|node| !node.is_local && node.url.as_deref() == Some(&url))
         {
@@ -84,9 +87,9 @@ impl LoomView {
             node.connection_state = WorkerConnectionState::Connected;
             node.connection_detail = connection_detail;
         } else {
-            let id = self.next_worker_node_id;
-            self.next_worker_node_id += 1;
-            self.worker_nodes.push(WorkerNodeEntry {
+            let id = self.workers.next_id;
+            self.workers.next_id += 1;
+            self.workers.entries.push(WorkerNodeEntry {
                 id,
                 status,
                 is_local: false,
@@ -100,7 +103,8 @@ impl LoomView {
         }
         self.node_backends.insert(node_id.clone(), backend);
         if let Some(node) = self
-            .worker_nodes
+            .workers
+            .entries
             .iter()
             .find(|node| node.status.node_id == node_id)
         {
@@ -119,19 +123,21 @@ impl LoomView {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn rename_pending_worker_node(&mut self, id: u64, url: &str) {
         let known = self
-            .worker_nodes
+            .workers
+            .entries
             .iter()
             .any(|node| node.id != id && !node.is_local && node.url.as_deref() == Some(url));
         if known {
-            self.worker_nodes.retain(|node| node.id != id);
-        } else if let Some(node) = self.worker_nodes.iter_mut().find(|node| node.id == id) {
+            self.workers.entries.retain(|node| node.id != id);
+        } else if let Some(node) = self.workers.entries.iter_mut().find(|node| node.id == id) {
             node.url = Some(url.to_owned());
         }
     }
 
     pub(crate) fn begin_worker_node_connection(&mut self, url: &str) -> Result<u64, String> {
         if let Some(node) = self
-            .worker_nodes
+            .workers
+            .entries
             .iter_mut()
             .find(|node| !node.is_local && node.url.as_deref() == Some(url))
         {
@@ -146,9 +152,9 @@ impl LoomView {
             return Ok(node.id);
         }
 
-        let id = self.next_worker_node_id;
-        self.next_worker_node_id = self.next_worker_node_id.saturating_add(1);
-        self.worker_nodes.push(connection_placeholder(
+        let id = self.workers.next_id;
+        self.workers.next_id = self.workers.next_id.saturating_add(1);
+        self.workers.entries.push(connection_placeholder(
             id,
             url.to_owned(),
             WorkerConnectionState::Connecting,
@@ -167,7 +173,8 @@ impl LoomView {
         cleanup_failed: bool,
     ) {
         let Some(node) = self
-            .worker_nodes
+            .workers
+            .entries
             .iter_mut()
             .find(|node| node.id == id && !node.is_local && node.url.as_deref() == Some(url))
         else {
@@ -190,7 +197,8 @@ impl LoomView {
         detail: String,
     ) {
         if let Some(node) = self
-            .worker_nodes
+            .workers
+            .entries
             .iter_mut()
             .find(|node| node.id == id && !node.is_local && node.url.as_deref() == Some(url))
         {
@@ -208,7 +216,7 @@ impl LoomView {
     ) -> bool {
         let node_id = status.node_id.clone();
         let backend = BackendWorker::spawn(connection.clone());
-        let Some(node) = self.worker_nodes.iter_mut().find(|node| {
+        let Some(node) = self.workers.entries.iter_mut().find(|node| {
             node.id == id
                 && !node.is_local
                 && node.url.as_deref() == Some(url)
@@ -250,10 +258,11 @@ impl LoomView {
     /// does not bring it back. A worker running on this machine keeps running.
     fn forget_startup_worker(&mut self, cx: &mut Context<Self>) {
         let node = self
-            .worker_nodes
+            .workers
+            .entries
             .iter()
             .position(|node| node.id == ACTIVE_BACKEND_NODE_ENTRY_ID)
-            .map(|index| self.worker_nodes.remove(index));
+            .map(|index| self.workers.entries.remove(index));
         if let Some(node) = &node {
             self.node_backends.remove(&node.status.node_id);
             self.node_workspaces.remove(&node.status.node_id);
@@ -306,12 +315,13 @@ impl LoomView {
             self.forget_startup_worker(cx);
             return;
         }
-        let Some(node) = remove_worker_node_entry(&mut self.worker_nodes, id) else {
+        let Some(node) = remove_worker_node_entry(&mut self.workers.entries, id) else {
             return;
         };
-        self.worker_node_polls_scheduled.remove(&id);
+        self.workers.polls_scheduled.remove(&id);
         if !self
-            .worker_nodes
+            .workers
+            .entries
             .iter()
             .any(|remaining| remaining.status.node_id == node.status.node_id)
         {

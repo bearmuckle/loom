@@ -95,7 +95,8 @@ impl LoomView {
 
     fn reload_sessions_inner(&mut self, open_landing: bool, cx: &mut Context<Self>) {
         let node_backends = self
-            .worker_nodes
+            .workers
+            .entries
             .iter()
             .filter(|node| node.connection.is_some() && node.status.online)
             .filter(|node| !self.awaiting_sign_in_nodes.contains(&node.status.node_id))

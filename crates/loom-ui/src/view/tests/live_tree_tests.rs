@@ -581,7 +581,7 @@ fn a_worker_feed_brings_another_clients_rename_into_the_tree(cx: &mut TestAppCon
         )
         .unwrap();
         // The delayed worker-status poll is not part of this test.
-        view.worker_nodes.clear();
+        view.workers.entries.clear();
         view
     });
     cx.run_until_parked();

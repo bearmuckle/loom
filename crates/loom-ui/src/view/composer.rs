@@ -22,7 +22,7 @@ impl LoomView {
             self.run_slash_command(&text, cx);
             return;
         }
-        if self.is_offline() || self.silent_reconnect_in_flight {
+        if self.is_offline() || self.connectivity.silent_reconnect_in_flight {
             if !self.queue_offline_prompt(text) {
                 // The queue is full, so the draft stays for a later send.
                 self.clear_composer_on_render = false;
@@ -213,9 +213,9 @@ impl LoomView {
     #[cfg(any(target_family = "wasm", test))]
     pub(crate) fn has_dismissible_surface(&self, layout: ResponsiveLayout) -> bool {
         self.command_palette_open
-            || self.archive_confirm_dialog.is_some()
-            || self.project_delete_dialog.is_some()
-            || self.phone_pairing.is_some()
+            || self.dialogs.archive_confirm.is_some()
+            || self.dialogs.project_delete.is_some()
+            || self.dialogs.phone_pairing.is_some()
             || self.covering_surface().is_some()
             || self.session_drawer_open
             || (layout.phone && self.review.open)
@@ -226,15 +226,15 @@ impl LoomView {
             self.close_command_palette(cx);
             return true;
         }
-        if self.archive_confirm_dialog.take().is_some() {
+        if self.dialogs.archive_confirm.take().is_some() {
             cx.notify();
             return true;
         }
-        if self.project_delete_dialog.is_some() {
+        if self.dialogs.project_delete.is_some() {
             self.cancel_project_delete(cx);
             return true;
         }
-        if self.phone_pairing.is_some() {
+        if self.dialogs.phone_pairing.is_some() {
             self.close_phone_pairing(cx);
             return true;
         }

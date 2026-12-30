@@ -6,7 +6,7 @@ impl LoomView {
         layout: ResponsiveLayout,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let Some(state) = &self.github_login else {
+        let Some(state) = &self.github.login else {
             return div().into_any();
         };
         let touch = layout.touch;
@@ -142,7 +142,7 @@ impl LoomView {
             GitHubLoginState::Success => div()
                 .text_sm()
                 .text_color(theme::success())
-                .child(self.github_login_kind.success_message()),
+                .child(self.github.login_kind.success_message()),
             GitHubLoginState::Error(error) => div()
                 .text_sm()
                 .text_color(theme::danger())
@@ -172,7 +172,7 @@ impl LoomView {
                         div()
                             .text_sm()
                             .text_color(theme::foreground())
-                            .child(self.github_login_kind.pane_title()),
+                            .child(self.github.login_kind.pane_title()),
                     )
                     .child(
                         div()
@@ -204,11 +204,11 @@ impl LoomView {
                 div()
                     .id("github-login-intro")
                     .test_support()
-                    .aria_label(self.github_login_kind.intro())
+                    .aria_label(self.github.login_kind.intro())
                     .mt_2()
                     .text_xs()
                     .text_color(theme::muted())
-                    .child(self.github_login_kind.intro()),
+                    .child(self.github.login_kind.intro()),
             )
             .child(div().mt_4().child(body))
             .into_any()

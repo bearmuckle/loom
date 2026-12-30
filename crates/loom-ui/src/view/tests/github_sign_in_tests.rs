@@ -28,7 +28,7 @@ fn signed_in_binds_the_identity_and_ends_the_wait(cx: &mut TestAppContext) {
     cx.open_window(size(px(1280.), px(800.)), |_window, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
         view.sessions = vec![view.active_session.clone()];
-        view.github_sign_in_available = true;
+        view.github.sign_in_available = true;
         let node_id = view.default_backend_node_id.clone();
         view.mark_node_pre_login(node_id.clone());
         view.collaboration.identity_loaded = true;
@@ -48,7 +48,7 @@ fn signed_in_binds_the_identity_and_ends_the_wait(cx: &mut TestAppContext) {
         assert_eq!(view.collaboration.identity.as_ref(), Some(&octocat));
         assert!(view.collaboration.identity_loaded);
         assert!(
-            view.github_login.is_none(),
+            view.github.login.is_none(),
             "the pane closes once the person is bound"
         );
         // A signed-in person starts read-only: the worker grants roles.
@@ -68,7 +68,7 @@ fn a_failed_sign_in_stays_in_the_pane(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     cx.open_window(size(px(1280.), px(800.)), |_window, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
-        view.github_sign_in_available = true;
+        view.github.sign_in_available = true;
         let node_id = view.default_backend_node_id.clone();
         view.mark_node_pre_login(node_id.clone());
         view.show_github_login(GitHubLoginState::Starting);
@@ -83,11 +83,11 @@ fn a_failed_sign_in_stays_in_the_pane(cx: &mut TestAppContext) {
         );
         assert!(
             matches!(
-                view.github_login,
+                view.github.login,
                 Some(GitHubLoginState::Error(ref message)) if message.contains("not allowed")
             ),
             "the worker's reason is shown in the pane: {:?}",
-            view.github_login
+            view.github.login
         );
         assert!(view.awaits_sign_in(), "a failed sign-in binds nobody");
         assert!(view.collaboration.identity.is_none());
@@ -101,7 +101,7 @@ fn signing_out_clears_the_identity_and_permissions(cx: &mut TestAppContext) {
     cx.open_window(size(px(1280.), px(800.)), |_window, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
         view.sessions = vec![view.active_session.clone()];
-        view.github_sign_in_available = true;
+        view.github.sign_in_available = true;
         let node_id = view.default_backend_node_id.clone();
         view.mark_node_pre_login(node_id.clone());
         view.collaboration.identity_loaded = true;
@@ -200,7 +200,7 @@ fn a_remembered_person_is_named_in_the_sign_in_prompt(cx: &mut TestAppContext) {
     let handle = cx.open_window(size(px(1280.), px(800.)), |_window, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
         view.sessions = vec![view.active_session.clone()];
-        view.github_sign_in_available = true;
+        view.github.sign_in_available = true;
         view.mark_node_pre_login(view.default_backend_node_id.clone());
         view.collaboration.identity_loaded = true;
         view
@@ -251,7 +251,7 @@ fn a_sign_in_that_carries_a_credential_is_kept_for_the_worker(cx: &mut TestAppCo
     cx.open_window(size(px(1280.), px(800.)), |_window, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
         view.sessions = vec![view.active_session.clone()];
-        view.github_sign_in_available = true;
+        view.github.sign_in_available = true;
         // A node of this test's own, so the entry it stores cannot be mistaken
         // for another test's: the store a test build uses is shared in memory.
         let node_id = format!("kept-sign-in-{}", ParticipantId::new());
@@ -297,7 +297,7 @@ fn signing_out_forgets_the_kept_credential(cx: &mut TestAppContext) {
     cx.open_window(size(px(1280.), px(800.)), |_window, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
         view.sessions = vec![view.active_session.clone()];
-        view.github_sign_in_available = true;
+        view.github.sign_in_available = true;
         let node_id = format!("sign-out-{}", ParticipantId::new());
         let (backend, _jobs) = BackendWorker::deferred_for_test();
         view.node_backends.insert(node_id.clone(), backend);
@@ -331,7 +331,7 @@ fn removing_a_worker_node_forgets_the_kept_credential(cx: &mut TestAppContext) {
         let mut node =
             connection_placeholder(1, url.clone(), WorkerConnectionState::Connected, None);
         node.status.node_id = node_id.clone();
-        view.worker_nodes.push(node);
+        view.workers.entries.push(node);
         let identity_key = crate::identity_store::worker_key(Some(url.as_str()));
         crate::credential_store::save(&identity_key, "github-sign-in-credential");
 
@@ -347,7 +347,7 @@ fn a_kept_credential_does_not_make_a_connection_an_operator(cx: &mut TestAppCont
     cx.open_window(size(px(1280.), px(800.)), |_window, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
         view.sessions = vec![view.active_session.clone()];
-        view.github_sign_in_available = true;
+        view.github.sign_in_available = true;
         let node_id = view.default_backend_node_id.clone();
         // The connect paths mark every connection opened without an operator
         // token, including one the kept credential signs in straight away.
@@ -394,7 +394,7 @@ fn the_sign_in_prompt_says_the_sign_in_is_remembered(cx: &mut TestAppContext) {
     let handle = cx.open_window(size(px(1280.), px(800.)), |_window, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
         view.sessions = vec![view.active_session.clone()];
-        view.github_sign_in_available = true;
+        view.github.sign_in_available = true;
         view.mark_node_pre_login(view.default_backend_node_id.clone());
         view.collaboration.identity_loaded = true;
         // A connection whose transport is not secure for secrets cannot keep
@@ -424,7 +424,7 @@ fn an_unsigned_connection_shows_the_sign_in_prompt(cx: &mut TestAppContext) {
     let handle = cx.open_window(size(px(1280.), px(800.)), |_window, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
         view.sessions = vec![view.active_session.clone()];
-        view.github_sign_in_available = true;
+        view.github.sign_in_available = true;
         view.mark_node_pre_login(view.default_backend_node_id.clone());
         view.collaboration.identity_loaded = true;
         assert!(!view.send_composer_text("hello".to_owned(), cx));

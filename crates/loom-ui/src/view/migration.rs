@@ -175,7 +175,8 @@ impl LoomView {
     /// The workers a project on `source_node_id` can be moved to: the other
     /// connected, online ones that are signed in.
     pub(crate) fn migration_targets(&self, source_node_id: &str) -> Vec<(String, String)> {
-        self.worker_nodes
+        self.workers
+            .entries
             .iter()
             .filter(|node| {
                 node.status.node_id != source_node_id
@@ -214,7 +215,7 @@ impl LoomView {
             _ => None,
         };
         self.show_surface(CoveringSurface::MigrateProject);
-        self.migration_dialog = Some(ProjectMigrationDialog {
+        self.dialogs.migration = Some(ProjectMigrationDialog {
             project_id,
             name,
             source_node_id: source_node_id.clone(),
@@ -229,7 +230,8 @@ impl LoomView {
             ClientRequest::Project(ProjectRequest::PreflightProjectMigration { project_id }),
             move |view, response, cx| {
                 let Some(dialog) = view
-                    .migration_dialog
+                    .dialogs
+                    .migration
                     .as_mut()
                     .filter(|dialog| dialog.project_id == project_id)
                 else {
@@ -256,7 +258,7 @@ impl LoomView {
     }
 
     pub(crate) fn select_migration_target(&mut self, node_id: String, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.migration_dialog.as_mut()
+        if let Some(dialog) = self.dialogs.migration.as_mut()
             && matches!(dialog.phase, MigrationPhase::Choosing)
         {
             dialog.target_node_id = Some(node_id);
@@ -269,7 +271,7 @@ impl LoomView {
         acknowledged: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some(dialog) = self.migration_dialog.as_mut() {
+        if let Some(dialog) = self.dialogs.migration.as_mut() {
             dialog.acknowledged = acknowledged;
             cx.notify();
         }
@@ -281,14 +283,14 @@ impl LoomView {
         if self.covering_surface() == Some(CoveringSurface::MigrateProject) {
             self.close_covering_surface();
         } else {
-            self.migration_dialog = None;
+            self.dialogs.migration = None;
         }
         cx.notify();
     }
 
     /// Opens the moved project, now on the target.
     pub(crate) fn open_migrated_project(&mut self, cx: &mut Context<Self>) {
-        let Some(dialog) = self.migration_dialog.clone() else {
+        let Some(dialog) = self.dialogs.migration.clone() else {
             return;
         };
         self.close_migration_dialog(cx);
@@ -304,7 +306,7 @@ impl LoomView {
 
     /// Starts the move: copy to the target, verify, then archive the source.
     pub(crate) fn start_project_migration(&mut self, cx: &mut Context<Self>) {
-        let Some(dialog) = self.migration_dialog.as_mut() else {
+        let Some(dialog) = self.dialogs.migration.as_mut() else {
             return;
         };
         if !dialog.can_start() {
@@ -355,7 +357,7 @@ impl LoomView {
                 acknowledge,
                 |received, total| {
                     view.update(cx, |view, cx| {
-                        if let Some(dialog) = view.migration_dialog.as_mut()
+                        if let Some(dialog) = view.dialogs.migration.as_mut()
                             && dialog.project_id == project_id
                         {
                             dialog.phase = MigrationPhase::Moving { received, total };
@@ -393,7 +395,7 @@ impl LoomView {
                         detached,
                         |current, total, path| {
                             view.update(cx, |view, cx| {
-                                if let Some(dialog) = view.migration_dialog.as_mut()
+                                if let Some(dialog) = view.dialogs.migration.as_mut()
                                     && dialog.project_id == project_id
                                 {
                                     dialog.phase = MigrationPhase::Reattaching {
@@ -428,7 +430,7 @@ impl LoomView {
     }
 
     fn fail_migration(&mut self, message: String, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.migration_dialog.as_mut() {
+        if let Some(dialog) = self.dialogs.migration.as_mut() {
             dialog.phase = MigrationPhase::Failed(message);
         }
         cx.notify();
@@ -441,12 +443,13 @@ impl LoomView {
         cx: &mut Context<Self>,
     ) {
         let current = self
-            .migration_dialog
+            .dialogs
+            .migration
             .as_ref()
             .is_some_and(|dialog| dialog.project_id == project_id);
         match outcome {
             Ok(outcome) => {
-                if current && let Some(dialog) = self.migration_dialog.as_mut() {
+                if current && let Some(dialog) = self.dialogs.migration.as_mut() {
                     dialog.phase = MigrationPhase::Done(outcome);
                 }
                 // The project is now listed by the target and archived on the

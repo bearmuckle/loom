@@ -118,20 +118,20 @@ impl LoomView {
     /// A client that never connected is not offline: it has nothing to send
     /// queued prompts to, and says so through its own startup copy.
     pub(crate) fn is_offline(&self) -> bool {
-        self.reconnecting.is_some() || self.browser_connection_lost.is_some()
+        self.connectivity.reconnecting.is_some() || self.browser_connection_lost.is_some()
     }
 
     /// Holds a prompt for the active session until the worker answers again.
     /// Returns `false` when the queue is full, so the caller keeps the draft.
     pub(crate) fn queue_offline_prompt(&mut self, text: String) -> bool {
         let session_id = self.active_session.id;
-        if !self.offline_queue.push(session_id, text) {
+        if !self.connectivity.offline_queue.push(session_id, text) {
             log::warn!("[loom-ui] the offline prompt queue is full; keeping the draft");
             return false;
         }
         log::info!(
             "[loom-ui] worker is offline; queued a prompt for session {session_id} ({} queued)",
-            self.offline_queue.count_for(session_id)
+            self.connectivity.offline_queue.count_for(session_id)
         );
         true
     }
@@ -140,14 +140,19 @@ impl LoomView {
     pub(crate) fn offline_strip(&self) -> Option<String> {
         offline_strip_text(
             self.is_offline(),
-            self.offline_queue.count_for(self.active_session.id),
-            self.offline_queue.is_full(),
+            self.connectivity
+                .offline_queue
+                .count_for(self.active_session.id),
+            self.connectivity.offline_queue.is_full(),
         )
     }
 
     /// Drops the prompts queued for the active session.
     pub(crate) fn discard_offline_prompts(&mut self, cx: &mut Context<Self>) {
-        let dropped = self.offline_queue.discard_for(self.active_session.id);
+        let dropped = self
+            .connectivity
+            .offline_queue
+            .discard_for(self.active_session.id);
         log::info!("[loom-ui] discarded {dropped} queued offline prompts");
         cx.notify();
     }
@@ -163,7 +168,11 @@ impl LoomView {
         if !self.offline_queue_ready() {
             return;
         }
-        let Some(text) = self.offline_queue.take_next_for(self.active_session.id) else {
+        let Some(text) = self
+            .connectivity
+            .offline_queue
+            .take_next_for(self.active_session.id)
+        else {
             return;
         };
         log::info!("[loom-ui] the worker is back; sending a queued prompt");
@@ -177,13 +186,18 @@ impl LoomView {
     /// that would pass on its own.
     fn offline_queue_ready(&self) -> bool {
         if self.is_offline()
-            || self.silent_reconnect_in_flight
+            || self.connectivity.silent_reconnect_in_flight
             || self.session.sending_message
             || self.browser_starting
         {
             return false;
         }
-        if self.offline_queue.count_for(self.active_session.id) == 0 {
+        if self
+            .connectivity
+            .offline_queue
+            .count_for(self.active_session.id)
+            == 0
+        {
             return false;
         }
         match self.active_run_id {

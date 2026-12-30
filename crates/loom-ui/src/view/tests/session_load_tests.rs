@@ -184,7 +184,7 @@ fn reopening_a_session_with_a_concurrent_event_restores_durable_run_state(cx: &m
         view.owned_backend = Some(backend);
         // Avoid starting the live worker's delayed status poll in this
         // synchronous UI test.
-        view.worker_nodes.clear();
+        view.workers.entries.clear();
         view.select_session(view_session, cx);
         view
     });
@@ -444,7 +444,7 @@ pub(super) fn open_selected_session_view(
         )
         .unwrap();
         view.owned_backend = Some(backend);
-        view.worker_nodes.clear();
+        view.workers.entries.clear();
         view.select_session(session, cx);
         view
     });
@@ -724,7 +724,7 @@ fn reopening_a_finished_session_reads_its_transcript_from_the_cache(cx: &mut Tes
         )
         .unwrap();
         view.owned_backend = Some(backend);
-        view.worker_nodes.clear();
+        view.workers.entries.clear();
         view.select_session(view_session, cx);
         view
     });

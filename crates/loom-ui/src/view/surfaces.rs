@@ -13,7 +13,7 @@ use super::*;
 impl LoomView {
     /// The covering surface on screen, if any.
     pub(crate) fn covering_surface(&self) -> Option<CoveringSurface> {
-        self.covering_surface
+        self.dialogs.covering_surface
     }
 
     /// Whether the settings dialog is on screen. About and Providers are that
@@ -25,7 +25,7 @@ impl LoomView {
     /// The settings section on screen, or `None` when the settings dialog is not
     /// the covering surface.
     pub(crate) fn settings_section(&self) -> Option<SettingsSection> {
-        match self.covering_surface {
+        match self.dialogs.covering_surface {
             Some(CoveringSurface::Settings(section)) => Some(section),
             _ => None,
         }
@@ -33,17 +33,17 @@ impl LoomView {
 
     /// Whether the archived-sessions surface is on screen.
     pub(crate) fn archived_sessions_open(&self) -> bool {
-        self.covering_surface == Some(CoveringSurface::ArchivedSessions)
+        self.dialogs.covering_surface == Some(CoveringSurface::ArchivedSessions)
     }
 
     /// Whether the new-project pane is on screen.
     pub(crate) fn source_dialog_open(&self) -> bool {
-        self.covering_surface == Some(CoveringSurface::NewProject)
+        self.dialogs.covering_surface == Some(CoveringSurface::NewProject)
     }
 
     /// Whether the GitHub login pane is on screen.
     pub(crate) fn github_login_open(&self) -> bool {
-        self.covering_surface == Some(CoveringSurface::GitHubLogin)
+        self.dialogs.covering_surface == Some(CoveringSurface::GitHubLogin)
     }
 
     /// Shows `surface` and nothing else.
@@ -53,7 +53,7 @@ impl LoomView {
     /// behind holds is dropped, so opening it again starts from its own state
     /// rather than from the state it had when it was covered.
     pub(crate) fn show_surface(&mut self, surface: CoveringSurface) {
-        if let Some(replaced) = self.covering_surface.replace(surface) {
+        if let Some(replaced) = self.dialogs.covering_surface.replace(surface) {
             self.discard_surface_content(replaced);
         }
         // The phone's session drawer and the review column are secondary
@@ -66,7 +66,7 @@ impl LoomView {
     /// Closes the covering surface, dropping what it holds. Returns whether one
     /// was on screen.
     pub(crate) fn close_covering_surface(&mut self) -> bool {
-        let Some(shown) = self.covering_surface.take() else {
+        let Some(shown) = self.dialogs.covering_surface.take() else {
             return false;
         };
         self.discard_surface_content(shown);
@@ -104,20 +104,20 @@ impl LoomView {
             }
             CoveringSurface::ArchivedSessions => {}
             CoveringSurface::NewProject => {
-                self.source_dialog = None;
-                self.source_path_input = None;
-                self.repository_filter_input = None;
+                self.dialogs.source = None;
+                self.dialogs.source_path_input = None;
+                self.dialogs.repository_filter_input = None;
                 self.source_discovery.pending_source_path = None;
             }
-            CoveringSurface::GitHubLogin => self.github_login = None,
+            CoveringSurface::GitHubLogin => self.github.login = None,
             CoveringSurface::Rename => {
-                self.rename_dialog = None;
-                self.rename_input_state = None;
+                self.dialogs.rename = None;
+                self.dialogs.rename_input = None;
             }
-            CoveringSurface::MigrateProject => self.migration_dialog = None,
+            CoveringSurface::MigrateProject => self.dialogs.migration = None,
             CoveringSurface::SubProject => {
-                self.sub_project_dialog = None;
-                self.sub_project_input_state = None;
+                self.dialogs.sub_project = None;
+                self.dialogs.sub_project_input = None;
             }
         }
     }

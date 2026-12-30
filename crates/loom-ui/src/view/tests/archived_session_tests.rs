@@ -2584,7 +2584,8 @@ fn a_project_confirmation_submits_nothing_until_delete(cx: &mut TestAppContext) 
     cx.update(|cx| {
         let view = view.read(cx);
         let dialog = view
-            .project_delete_dialog
+            .dialogs
+            .project_delete
             .as_ref()
             .expect("the confirmation is open");
         assert_eq!(dialog.session_id, root_id);
@@ -2609,7 +2610,7 @@ fn a_project_confirmation_submits_nothing_until_delete(cx: &mut TestAppContext) 
     cx.run_until_parked();
     cx.update(|cx| {
         let view = view.read(cx);
-        assert!(view.project_delete_dialog.is_none());
+        assert!(view.dialogs.project_delete.is_none());
         assert!(view.archived_sessions.refusal.is_none());
         assert!(view.sessions.iter().any(|session| session.id == root_id));
         assert!(
@@ -2649,7 +2650,8 @@ fn a_project_confirmation_submits_nothing_until_delete(cx: &mut TestAppContext) 
     cx.update(|cx| {
         let view = view.read(cx);
         let dialog = view
-            .project_delete_dialog
+            .dialogs
+            .project_delete
             .as_ref()
             .expect("a refused deletion keeps the confirmation open");
         assert!(!dialog.in_flight, "the request is no longer in flight");
@@ -2716,7 +2718,7 @@ fn a_confirmed_project_deletion_removes_the_tree_and_closes_the_dialog(cx: &mut 
     cx.update(|cx| {
         let view = view.read(cx);
         assert!(
-            view.project_delete_dialog.is_none(),
+            view.dialogs.project_delete.is_none(),
             "success closes the confirmation"
         );
         let names = view
@@ -2838,7 +2840,7 @@ fn the_project_context_menu_offers_no_delete_because_only_archived_projects_are_
     })
     .unwrap();
     cx.update(|cx| {
-        assert!(root_view.read(cx).project_delete_dialog.is_none());
+        assert!(root_view.read(cx).dialogs.project_delete.is_none());
     });
 
     // A delegated sub agent is managed by its manager: the menu opens its
@@ -2856,7 +2858,7 @@ fn the_project_context_menu_offers_no_delete_because_only_archived_projects_are_
     })
     .unwrap();
     cx.update(|cx| {
-        assert!(child_view.read(cx).project_delete_dialog.is_none());
+        assert!(child_view.read(cx).dialogs.project_delete.is_none());
     });
 
     // Neither does a session that belongs to no project at all, though the
@@ -2876,7 +2878,7 @@ fn the_project_context_menu_offers_no_delete_because_only_archived_projects_are_
     })
     .unwrap();
     cx.update(|cx| {
-        assert!(plain_view.read(cx).project_delete_dialog.is_none());
+        assert!(plain_view.read(cx).dialogs.project_delete.is_none());
     });
 }
 
@@ -2892,7 +2894,7 @@ fn the_project_deletion_confirmation_renders_its_consequences(cx: &mut TestAppCo
             // which stays behind it.
             view.show_surface(CoveringSurface::ArchivedSessions);
             view.archived_sessions.loaded = true;
-            view.project_delete_dialog = Some(ProjectDeleteDialogState {
+            view.dialogs.project_delete = Some(ProjectDeleteDialogState {
                 session_id: root,
                 name: "Checkout flow".to_owned(),
                 session_count: 3,
@@ -2950,7 +2952,7 @@ fn the_project_deletion_confirmation_renders_its_consequences(cx: &mut TestAppCo
     .unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert!(view.read(cx).project_delete_dialog.is_none());
+        assert!(view.read(cx).dialogs.project_delete.is_none());
         assert!(window.try_find("project-delete-dialog").is_none());
     })
     .unwrap();
@@ -2964,7 +2966,7 @@ fn a_refused_project_deletion_renders_the_reason_in_the_dialog(cx: &mut TestAppC
     let handle = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
         let view = cx.new(|cx| {
             let mut view = LoomView::new_for_test(cx.focus_handle());
-            view.project_delete_dialog = Some(ProjectDeleteDialogState {
+            view.dialogs.project_delete = Some(ProjectDeleteDialogState {
                 session_id: root,
                 name: "Checkout flow".to_owned(),
                 session_count: 1,
@@ -3007,7 +3009,7 @@ fn a_refused_project_deletion_renders_the_reason_in_the_dialog(cx: &mut TestAppC
     })
     .unwrap();
     cx.update(|cx| {
-        assert!(view.read(cx).project_delete_dialog.is_some());
+        assert!(view.read(cx).dialogs.project_delete.is_some());
     });
 }
 
@@ -3023,7 +3025,7 @@ fn the_retention_card_can_be_scoped_to_any_connected_worker(cx: &mut TestAppCont
             None,
         );
         home.status.node_id = view.default_backend_node_id.clone();
-        view.worker_nodes.push(home);
+        view.workers.entries.push(home);
         let (backend, _jobs) = BackendWorker::deferred_for_test();
         view.node_backends.insert("other-node".to_owned(), backend);
         let mut other = connection_placeholder(
@@ -3033,7 +3035,7 @@ fn the_retention_card_can_be_scoped_to_any_connected_worker(cx: &mut TestAppCont
             None,
         );
         other.status.node_id = "other-node".to_owned();
-        view.worker_nodes.push(other);
+        view.workers.entries.push(other);
         assert_eq!(view.retention_node_id(), view.default_backend_node_id);
         view.open_archived_sessions(cx);
         view
@@ -3124,7 +3126,8 @@ fn finished_sub_agent_menu_offers_archive_and_delete_with_confirmation(cx: &mut 
     cx.update(|cx| {
         let dialog = done_view
             .read(cx)
-            .project_delete_dialog
+            .dialogs
+            .project_delete
             .as_ref()
             .expect("Delete sub-agent opens the confirmation dialog");
         assert_eq!(dialog.session_id, done_child);
@@ -3212,7 +3215,7 @@ fn finished_sub_agent_menu_offers_archive_and_delete_with_confirmation(cx: &mut 
     // with force=true goes directly to DeleteAgentSession.
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        let dialog = view.read(cx).project_delete_dialog.as_ref().unwrap();
+        let dialog = view.read(cx).dialogs.project_delete.as_ref().unwrap();
         assert!(!dialog.archive_before_delete);
         assert_eq!(
             dialog.refusal.as_deref(),
@@ -3245,7 +3248,7 @@ fn finished_sub_agent_menu_offers_archive_and_delete_with_confirmation(cx: &mut 
 
     cx.update(|cx| {
         let view = view.read(cx);
-        assert!(view.project_delete_dialog.is_none());
+        assert!(view.dialogs.project_delete.is_none());
         assert!(!view.sessions.iter().any(|s| s.id == failed_child));
         assert_eq!(
             view.active_session.id, root,

@@ -207,7 +207,7 @@ impl LoomView {
                 )
             })
             .when_some(self.offline_strip(), |element, text| {
-                let queued = self.offline_queue.count_for(self.active_session.id) > 0;
+                let queued = self.connectivity.offline_queue.count_for(self.active_session.id) > 0;
                 element.child(
                     div()
                         .id("offline-strip")
@@ -621,6 +621,7 @@ impl LoomView {
         // The label follows the reconnecting state: a spent schedule asks for a
         // retry rather than offering one that is already running.
         let retry_label = self
+            .connectivity
             .reconnecting
             .as_ref()
             .map_or("Retry", Reconnecting::retry_label);

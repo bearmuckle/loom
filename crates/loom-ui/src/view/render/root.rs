@@ -248,9 +248,10 @@ impl Render for LoomView {
         ) {
             return self.render_startup_screen(window, cx);
         }
-        if self.rename_dialog.is_some() && self.rename_input_state.is_none() {
+        if self.dialogs.rename.is_some() && self.dialogs.rename_input.is_none() {
             let initial_value = self
-                .rename_dialog
+                .dialogs
+                .rename
                 .as_ref()
                 .map(|dialog| dialog.input.clone())
                 .unwrap_or_default();
@@ -268,9 +269,9 @@ impl Render for LoomView {
                     }
                 },
             ));
-            self.rename_input_state = Some(input);
+            self.dialogs.rename_input = Some(input);
         }
-        if self.sub_project_dialog.is_some() && self.sub_project_input_state.is_none() {
+        if self.dialogs.sub_project.is_some() && self.dialogs.sub_project_input.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("Sub project name"));
             input.update(cx, |state, cx| state.focus(window, cx));
             self.input_subscriptions.push(cx.subscribe(
@@ -281,7 +282,7 @@ impl Render for LoomView {
                     }
                 },
             ));
-            self.sub_project_input_state = Some(input);
+            self.dialogs.sub_project_input = Some(input);
         }
         if self.settings_section() == Some(SettingsSection::Providers) {
             for provider in self
@@ -332,13 +333,14 @@ impl Render for LoomView {
                     }
                 },
             ));
-            self.source_path_input = Some(input);
+            self.dialogs.source_path_input = Some(input);
         }
         if self
-            .source_dialog
+            .dialogs
+            .source
             .as_ref()
             .is_some_and(|dialog| dialog.choice == SessionSourceChoice::LocalDirectory)
-            && self.source_path_input.is_none()
+            && self.dialogs.source_path_input.is_none()
             && self.source_discovery.pending_source_path.is_none()
         {
             let input =
@@ -352,9 +354,9 @@ impl Render for LoomView {
                     }
                 },
             ));
-            self.source_path_input = Some(input);
+            self.dialogs.source_path_input = Some(input);
         }
-        if self.source_dialog.as_ref().is_some_and(|dialog| {
+        if self.dialogs.source.as_ref().is_some_and(|dialog| {
             dialog.choice == SessionSourceChoice::GitHub && dialog.filter_subscription.is_none()
         }) {
             let filter = cx.new(|cx| {
@@ -367,8 +369,8 @@ impl Render for LoomView {
                     view.on_repository_search_changed(cx);
                 }
             });
-            self.repository_filter_input = Some(filter);
-            if let Some(dialog) = &mut self.source_dialog {
+            self.dialogs.repository_filter_input = Some(filter);
+            if let Some(dialog) = &mut self.dialogs.source {
                 dialog.filter_subscription = Some(subscription);
             }
         }
@@ -489,7 +491,7 @@ impl Render for LoomView {
                             })
                             // A phone header has no room beside its actions; the
                             // project drawer names the worker there instead.
-                            .when(!layout.phone && !self.worker_nodes.is_empty(), |element| {
+                            .when(!layout.phone && !self.workers.entries.is_empty(), |element| {
                                 element.child(self.render_session_worker_chip(cx))
                             })
                             .child(
@@ -700,7 +702,7 @@ impl Render for LoomView {
                                                 PopupMenuItem::new("Archive project…").on_click(
                                                     move |_, _, cx| {
                                                         archive_view.update(cx, |this, cx| {
-                                                            this.archive_confirm_dialog = Some((
+                                                            this.dialogs.archive_confirm = Some((
                                                                 project_session_id,
                                                                 archive_name.clone(),
                                                             ));
@@ -1344,15 +1346,15 @@ impl Render for LoomView {
             .when(self.command_palette_open, |element| {
                 element.child(self.render_command_palette(layout, window, cx))
             })
-            .when(self.archive_confirm_dialog.is_some(), |element| {
+            .when(self.dialogs.archive_confirm.is_some(), |element| {
                 element.child(self.render_archive_confirm_dialog(layout, window, cx))
             })
             // Rendered last so the confirmation covers the full-screen
             // archived-sessions surface it is usually opened from.
-            .when(self.project_delete_dialog.is_some(), |element| {
+            .when(self.dialogs.project_delete.is_some(), |element| {
                 element.child(self.render_project_delete_dialog(layout, window, cx))
             })
-            .when(self.phone_pairing.is_some(), |element| {
+            .when(self.dialogs.phone_pairing.is_some(), |element| {
                 element.child(self.render_phone_pairing_dialog(layout, window, cx))
             });
         content.into_any()

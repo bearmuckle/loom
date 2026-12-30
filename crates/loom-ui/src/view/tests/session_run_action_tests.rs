@@ -12,7 +12,7 @@ fn session_and_run_actions_update_state(cx: &mut TestAppContext) {
         view.load_session(session.clone());
         view.select_session(session.clone(), cx);
         view.begin_session_rename(session.clone(), false, window, cx);
-        assert!(view.rename_dialog.is_some());
+        assert!(view.dialogs.rename.is_some());
         view.confirm_rename(cx);
         let archive_id = view.active_session.id;
         view.archive_session(archive_id, cx);

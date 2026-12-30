@@ -13,7 +13,7 @@ fn github_login_error_paths(cx: &mut TestAppContext) {
         view.providers_node_id = Some("missing-node".to_owned());
         view.start_github_login_flow(cx);
         assert!(matches!(
-            &view.github_login,
+            &view.github.login,
             Some(GitHubLoginState::Error(message)) if message.contains("not connected")
         ));
         view.persist_and_distribute_workspace_config(None, cx);

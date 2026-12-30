@@ -336,7 +336,7 @@ fn connection_bootstrap_creates_and_attaches_a_local_workspace_session(cx: &mut 
         )));
         assert_eq!(view.session_directories.len(), 1);
         // Avoid starting the live worker's delayed status poll in this synchronous UI test.
-        view.worker_nodes.clear();
+        view.workers.entries.clear();
         let _ = std::fs::remove_dir_all(workspace_root);
         view.shutdown_owned_backend();
         assert!(
@@ -362,7 +362,7 @@ fn session_list_renders_owner_and_resource_summary(cx: &mut TestAppContext) {
             .insert(view.active_session.id, "test-node".to_owned());
         view.node_names
             .insert("test-node".to_owned(), "Local worker".to_owned());
-        view.worker_nodes.push(WorkerNodeEntry {
+        view.workers.entries.push(WorkerNodeEntry {
             id: 0,
             status: WorkerNodeStatus {
                 node_id: "test-node".to_owned(),
@@ -905,7 +905,7 @@ fn session_source_dialog_choices_and_close_button_work(cx: &mut TestAppContext) 
         let view = cx.new(|cx| {
             let mut view = LoomView::new_for_test(cx.focus_handle());
             view.show_surface(CoveringSurface::NewProject);
-            view.source_dialog = Some(SessionSourceDialog {
+            view.dialogs.source = Some(SessionSourceDialog {
                 purpose: SessionSourceDialogPurpose::StartSession,
                 target_node_id: String::new(),
                 choice: SessionSourceChoice::Empty,
@@ -997,7 +997,7 @@ fn phone_source_dialog_stacks_choices_and_keeps_actions_visible(cx: &mut TestApp
         let view = cx.new(|cx| {
             let mut view = LoomView::new_for_test(cx.focus_handle());
             view.show_surface(CoveringSurface::NewProject);
-            view.source_dialog = Some(SessionSourceDialog {
+            view.dialogs.source = Some(SessionSourceDialog {
                 purpose: SessionSourceDialogPurpose::StartSession,
                 target_node_id: String::new(),
                 choice: SessionSourceChoice::GitHub,
@@ -1083,7 +1083,7 @@ fn github_source_body_stacks_vertically(cx: &mut TestAppContext) {
         let view = cx.new(|cx| {
             let mut view = LoomView::new_for_test(cx.focus_handle());
             view.show_surface(CoveringSurface::NewProject);
-            view.source_dialog = Some(SessionSourceDialog {
+            view.dialogs.source = Some(SessionSourceDialog {
                 purpose: SessionSourceDialogPurpose::StartSession,
                 target_node_id: String::new(),
                 choice: SessionSourceChoice::GitHub,
@@ -1197,18 +1197,18 @@ fn session_source_and_review_actions_cover_empty_invalid_and_missing_states(
             view.begin_source_dialog(SessionSourceDialogPurpose::StartSession, cx);
             view.choose_source(SessionSourceChoice::LocalDirectory, cx);
             view.confirm_source_dialog(cx);
-            assert!(view.source_dialog.is_some());
+            assert!(view.dialogs.source.is_some());
             assert!(view.status_banner.is_some());
 
             view.choose_source(SessionSourceChoice::GitHub, cx);
             view.choose_source(SessionSourceChoice::Empty, cx);
             view.confirm_source_dialog(cx);
-            assert!(view.source_dialog.is_none());
+            assert!(view.dialogs.source.is_none());
 
             view.begin_source_dialog(SessionSourceDialogPurpose::AddToSession, cx);
             view.choose_source(SessionSourceChoice::GitHub, cx);
             view.confirm_source_dialog(cx);
-            assert!(view.source_dialog.is_some());
+            assert!(view.dialogs.source.is_some());
 
             view.review.open = false;
             view.toggle_review_pane(cx);
@@ -1255,7 +1255,7 @@ fn settings_provider_views_and_theme_actions_update_the_view_state(cx: &mut Test
         assert!(view.settings_open());
         assert_eq!(view.settings_section(), Some(SettingsSection::Providers));
         assert!(!view.review.open);
-        assert!(view.github_login.is_none());
+        assert!(view.github.login.is_none());
         assert_eq!(view.providers_node_id.as_deref(), Some("test-node"));
 
         view.observe_system_appearance(window, cx);
@@ -1977,13 +1977,13 @@ fn escape_dismisses_each_open_surface(cx: &mut TestAppContext) {
         let view = view.downcast::<LoomView>().unwrap();
         view.update(cx, |view, cx| view.run_command("repo", None, cx));
         window.render_frame(cx);
-        assert!(view.read(cx).source_dialog.is_some());
+        assert!(view.read(cx).dialogs.source.is_some());
     })
     .unwrap();
     cx.dispatch_keystroke(window, escape_shortcut());
     cx.update_window(window, |view, window, cx| {
         let view = view.downcast::<LoomView>().unwrap();
-        assert!(view.read(cx).source_dialog.is_none());
+        assert!(view.read(cx).dialogs.source.is_none());
         window.render_frame(cx);
         assert!(window.try_find("source-dialog-pane").is_none());
     })
@@ -2192,10 +2192,10 @@ fn github_login_failures_update_account_state(cx: &mut TestAppContext) {
     let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
         view.providers_node_id = Some("missing-node".to_owned());
-        view.github_login_kind = crate::state::GitHubLoginKind::Repository;
+        view.github.login_kind = crate::state::GitHubLoginKind::Repository;
         view.start_github_login_flow(cx);
         assert!(matches!(
-            view.github_login,
+            view.github.login,
             Some(GitHubLoginState::Error(_))
         ));
         view
@@ -2210,7 +2210,7 @@ fn github_repository_login_finishes_by_configuring_repository_access(cx: &mut Te
     let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
         crate::connection::negotiate(&view.connection).unwrap();
-        view.github_login_kind = crate::state::GitHubLoginKind::Repository;
+        view.github.login_kind = crate::state::GitHubLoginKind::Repository;
         let configured = view
             .connection
             .request(RequestEnvelope::new(ClientRequest::Provider(
@@ -2227,8 +2227,8 @@ fn github_repository_login_finishes_by_configuring_repository_access(cx: &mut Te
     cx.update_window(handle.into(), |_, window, cx| {
         let view = window.root::<LoomView>().unwrap().unwrap();
         view.update(cx, |view, cx| {
-            assert!(view.github_repository_connected);
-            assert!(matches!(view.github_login, Some(GitHubLoginState::Success)));
+            assert!(view.github.repository_connected);
+            assert!(matches!(view.github.login, Some(GitHubLoginState::Success)));
             view.refresh_github_repository_access(view.default_backend_node_id.clone(), cx);
         });
     })
@@ -2244,7 +2244,7 @@ fn worker_connection_rejects_empty_credentialed_and_duplicate_inputs(cx: &mut Te
     let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
         view.connect_worker_node(cx);
-        assert!(view.worker_nodes.is_empty());
+        assert!(view.workers.entries.is_empty());
         assert!(
             view.worker_connect_error
                 .as_deref()
@@ -2255,7 +2255,7 @@ fn worker_connection_rejects_empty_credentialed_and_duplicate_inputs(cx: &mut Te
         view.node_input_initial = "wss://user:secret@worker.example/ws".to_owned();
         view.node_token_initial = "token".to_owned();
         view.connect_worker_node(cx);
-        assert!(view.worker_nodes.is_empty());
+        assert!(view.workers.entries.is_empty());
         assert!(
             view.worker_connect_error
                 .as_deref()
@@ -2266,7 +2266,7 @@ fn worker_connection_rejects_empty_credentialed_and_duplicate_inputs(cx: &mut Te
         view.node_input_initial = "ws://127.0.0.1:1/ws leaked-token".to_owned();
         view.node_token_initial.clear();
         view.connect_worker_node(cx);
-        assert!(view.worker_nodes.is_empty());
+        assert!(view.workers.entries.is_empty());
         assert!(
             view.worker_connect_error
                 .as_deref()
@@ -2279,15 +2279,15 @@ fn worker_connection_rejects_empty_credentialed_and_duplicate_inputs(cx: &mut Te
         view.node_input_initial = "ws://127.0.0.1:1/ws".to_owned();
         view.connect_worker_node(cx);
         assert!(view.worker_connect_error.is_none());
-        assert_eq!(view.worker_nodes.len(), 1);
+        assert_eq!(view.workers.entries.len(), 1);
         assert_eq!(
-            view.worker_nodes[0].connection_state,
+            view.workers.entries[0].connection_state,
             WorkerConnectionState::Connecting
         );
 
         // A duplicate attempt while already connecting surfaces an inline error.
         view.connect_worker_node(cx);
-        assert_eq!(view.worker_nodes.len(), 1);
+        assert_eq!(view.workers.entries.len(), 1);
         assert!(
             view.worker_connect_error
                 .as_deref()
@@ -2308,13 +2308,13 @@ async fn worker_connection_failure_after_valid_input_is_reported(cx: &mut TestAp
         view.node_input_initial = "ws://127.0.0.1:1/ws".to_owned();
         view.node_token_initial = "test-token".to_owned();
         view.connect_worker_node(cx);
-        assert_eq!(view.worker_nodes.len(), 1);
+        assert_eq!(view.workers.entries.len(), 1);
         view
     });
     cx.wait_for(handle.into(), Duration::from_secs(5), |window, cx| {
         window.root::<LoomView>().flatten().is_some_and(|view| {
             let view = view.read(cx);
-            view.worker_nodes.iter().any(|node| {
+            view.workers.entries.iter().any(|node| {
                 node.url.as_deref() == Some("ws://127.0.0.1:1/ws")
                     && node.connection_state == WorkerConnectionState::Failed
                     && node.connection.is_none()
@@ -2329,7 +2329,7 @@ fn reconnect_rejects_saved_url_credentials_and_worker_can_be_removed(cx: &mut Te
     cx.update(gpui_kit::init);
     let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
-        view.worker_nodes.push(super::connection_placeholder(
+        view.workers.entries.push(super::connection_placeholder(
             9,
             "wss://user:secret@worker.example/ws".to_owned(),
             WorkerConnectionState::Failed,
@@ -2337,18 +2337,18 @@ fn reconnect_rejects_saved_url_credentials_and_worker_can_be_removed(cx: &mut Te
         ));
         view.reconnect_configured_worker_nodes(cx);
         assert_eq!(
-            view.worker_nodes[0].connection_state,
+            view.workers.entries[0].connection_state,
             WorkerConnectionState::Failed
         );
         assert!(
-            view.worker_nodes[0]
+            view.workers.entries[0]
                 .connection_detail
                 .as_deref()
                 .unwrap()
                 .contains("credentials")
         );
         view.remove_worker_node(9, cx);
-        assert!(view.worker_nodes.is_empty());
+        assert!(view.workers.entries.is_empty());
         view
     });
     cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))
@@ -3119,7 +3119,7 @@ fn composer_commands_and_failed_run_responses_are_projected(cx: &mut TestAppCont
         view.run_slash_command("/help", cx);
         view.run_slash_command("/unknown", cx);
         view.run_slash_command("/repo", cx);
-        assert!(view.source_dialog.is_some());
+        assert!(view.dialogs.source.is_some());
         view.close_source_dialog(cx);
         view.run_slash_command("/review", cx);
         assert!(view.review.open);
@@ -3258,7 +3258,7 @@ fn settings_and_provider_dialogs_render_configured_entries(cx: &mut TestAppConte
     render_scenario(cx, |view| {
         view.show_surface(CoveringSurface::Settings(SettingsSection::Agents));
         view.browser_startup_error = Some("Workspace setup failed".to_owned());
-        view.worker_nodes.push(WorkerNodeEntry {
+        view.workers.entries.push(WorkerNodeEntry {
             id: 1,
             status: WorkerNodeStatus {
                 node_id: "remote-worker".to_owned(),
@@ -3289,7 +3289,7 @@ fn settings_and_provider_dialogs_render_configured_entries(cx: &mut TestAppConte
             (4, WorkerConnectionState::Connected, true),
             (5, WorkerConnectionState::Connected, false),
         ] {
-            view.worker_nodes.push(WorkerNodeEntry {
+            view.workers.entries.push(WorkerNodeEntry {
                 id,
                 status: WorkerNodeStatus {
                     node_id: format!("worker-{id}"),
@@ -3321,7 +3321,7 @@ fn settings_and_provider_dialogs_render_configured_entries(cx: &mut TestAppConte
         let local_provider_id = loom_model::ProviderId::new("company-gateway");
         let github_provider_id = loom_model::ProviderId::new("github-copilot");
         view.show_surface(CoveringSurface::Settings(SettingsSection::Providers));
-        view.github_connected = true;
+        view.github.connected = true;
         view.providers = vec![
             ProviderSummary {
                 id: local_provider_id.clone(),
@@ -4164,7 +4164,7 @@ async fn confirming_an_existing_clone_creates_a_session_from_it(cx: &mut TestApp
                     branch: Some("main".to_owned()),
                     last_used_at: Timestamp::from_unix_millis(1),
                 }];
-                if let Some(dialog) = &mut view.source_dialog {
+                if let Some(dialog) = &mut view.dialogs.source {
                     dialog.selected_repository = Some("owner/cached".to_owned());
                 }
                 // A short filter is handled locally and never reaches the worker.
@@ -4229,7 +4229,7 @@ async fn github_source_selection_reports_unconfigured_provider_and_requires_a_re
                     .downcast::<LoomView>()
                     .ok()
                     .is_some_and(|view| {
-                        view.read(cx).source_dialog.as_ref().is_some_and(|dialog| {
+                        view.read(cx).dialogs.source.as_ref().is_some_and(|dialog| {
                             !dialog.repositories_loading && dialog.error.is_some()
                         })
                     })
@@ -4248,7 +4248,7 @@ async fn github_source_selection_reports_unconfigured_provider_and_requires_a_re
                     .unwrap()
                     .update(cx, |view, cx| {
                         view.confirm_source_dialog(cx);
-                        assert!(view.source_dialog.is_some());
+                        assert!(view.dialogs.source.is_some());
                         assert!(
                             view.status_banner
                                 .as_ref()
@@ -4265,7 +4265,7 @@ fn rename_and_source_dialogs_render(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     render_scenario(cx, |view| {
         view.show_surface(CoveringSurface::Rename);
-        view.rename_dialog = Some(RenameDialogState {
+        view.dialogs.rename = Some(RenameDialogState {
             session: view.active_session.clone(),
             input: "Renamed session".to_owned(),
             is_project: true,
@@ -4273,7 +4273,7 @@ fn rename_and_source_dialogs_render(cx: &mut TestAppContext) {
     });
     render_scenario(cx, |view| {
         view.show_surface(CoveringSurface::NewProject);
-        view.source_dialog = Some(SessionSourceDialog {
+        view.dialogs.source = Some(SessionSourceDialog {
             purpose: SessionSourceDialogPurpose::StartSession,
             target_node_id: String::new(),
             choice: SessionSourceChoice::Empty,
@@ -4287,7 +4287,7 @@ fn rename_and_source_dialogs_render(cx: &mut TestAppContext) {
     });
     render_scenario(cx, |view| {
         view.show_surface(CoveringSurface::NewProject);
-        view.source_dialog = Some(SessionSourceDialog {
+        view.dialogs.source = Some(SessionSourceDialog {
             purpose: SessionSourceDialogPurpose::AddToSession,
             target_node_id: String::new(),
             choice: SessionSourceChoice::LocalDirectory,
@@ -4301,7 +4301,7 @@ fn rename_and_source_dialogs_render(cx: &mut TestAppContext) {
     });
     render_scenario(cx, |view| {
         view.show_surface(CoveringSurface::NewProject);
-        view.source_dialog = Some(SessionSourceDialog {
+        view.dialogs.source = Some(SessionSourceDialog {
             purpose: SessionSourceDialogPurpose::StartSession,
             target_node_id: String::new(),
             choice: SessionSourceChoice::GitHub,
@@ -4321,7 +4321,7 @@ fn rename_and_source_dialogs_render(cx: &mut TestAppContext) {
     });
     render_scenario(cx, |view| {
         view.show_surface(CoveringSurface::NewProject);
-        view.source_dialog = Some(SessionSourceDialog {
+        view.dialogs.source = Some(SessionSourceDialog {
             purpose: SessionSourceDialogPurpose::StartSession,
             target_node_id: String::new(),
             choice: SessionSourceChoice::GitHub,
@@ -4335,7 +4335,7 @@ fn rename_and_source_dialogs_render(cx: &mut TestAppContext) {
     });
     render_scenario(cx, |view| {
         view.show_surface(CoveringSurface::NewProject);
-        view.source_dialog = Some(SessionSourceDialog {
+        view.dialogs.source = Some(SessionSourceDialog {
             purpose: SessionSourceDialogPurpose::AddToSession,
             target_node_id: String::new(),
             choice: SessionSourceChoice::GitHub,
@@ -4349,7 +4349,7 @@ fn rename_and_source_dialogs_render(cx: &mut TestAppContext) {
     });
     render_scenario(cx, |view| {
         view.show_surface(CoveringSurface::NewProject);
-        view.source_dialog = Some(SessionSourceDialog {
+        view.dialogs.source = Some(SessionSourceDialog {
             purpose: SessionSourceDialogPurpose::StartSession,
             target_node_id: String::new(),
             choice: SessionSourceChoice::GitHub,
@@ -4370,7 +4370,7 @@ fn rename_and_source_dialogs_render(cx: &mut TestAppContext) {
             last_used_at: Timestamp::from_unix_millis(0),
         }];
         view.show_surface(CoveringSurface::NewProject);
-        view.source_dialog = Some(SessionSourceDialog {
+        view.dialogs.source = Some(SessionSourceDialog {
             purpose: SessionSourceDialogPurpose::StartSession,
             target_node_id: String::new(),
             choice: SessionSourceChoice::GitHub,

@@ -90,7 +90,7 @@ fn selecting_the_open_project_dismisses_the_new_project_pane(cx: &mut TestAppCon
     cx.update(gpui_kit::init);
     let (handle, view) = open_view_window(cx, |view| {
         view.show_surface(CoveringSurface::NewProject);
-        view.source_dialog = Some(source_dialog());
+        view.dialogs.source = Some(source_dialog());
     });
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -104,7 +104,7 @@ fn selecting_the_open_project_dismisses_the_new_project_pane(cx: &mut TestAppCon
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(
-            view.read(cx).source_dialog.is_none(),
+            view.read(cx).dialogs.source.is_none(),
             "selecting the open project must close the new-project pane"
         );
         assert!(window.try_find("source-dialog-pane").is_none());
@@ -635,7 +635,7 @@ fn pane_actions_stay_targeted_after_the_width_leaves_the_phone_layout(cx: &mut T
         window.render_frame(cx);
         assert!(view.read(cx).settings_open(), "settings must be the action");
         assert!(
-            view.read(cx).source_dialog.is_none(),
+            view.read(cx).dialogs.source.is_none(),
             "a tap on settings must not open the new-project pane"
         );
     })

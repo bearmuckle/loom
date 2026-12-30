@@ -55,3 +55,63 @@ pub(crate) struct SourceDiscoveryState {
     pub(crate) repository_search_query: String,
     pub(crate) pending_source_path: Option<String>,
 }
+
+/// Modal dialogs, covering surfaces, and their transient text inputs.
+#[derive(Default)]
+pub(crate) struct DialogState {
+    /// The one covering surface on screen, if any.
+    pub(crate) covering_surface: Option<CoveringSurface>,
+    pub(crate) rename: Option<RenameDialogState>,
+    pub(crate) sub_project: Option<SubProjectDialogState>,
+    pub(crate) migration: Option<migration::ProjectMigrationDialog>,
+    pub(crate) project_delete: Option<ProjectDeleteDialogState>,
+    pub(crate) archive_confirm: Option<(AgentSessionId, String)>,
+    pub(crate) phone_pairing: Option<pairing::PhonePairing>,
+    pub(crate) source: Option<SessionSourceDialog>,
+    pub(crate) rename_input: Option<Entity<InputState>>,
+    pub(crate) sub_project_input: Option<Entity<InputState>>,
+    pub(crate) source_path_input: Option<Entity<InputState>>,
+    pub(crate) repository_filter_input: Option<Entity<InputState>>,
+}
+
+/// Registered worker nodes, synthetic ID allocator, and active status polls.
+#[derive(Default)]
+pub(crate) struct WorkerNodesState {
+    pub(crate) entries: Vec<WorkerNodeEntry>,
+    pub(crate) next_id: u64,
+    pub(crate) polls_scheduled: BTreeSet<u64>,
+}
+
+/// Reconnect state and offline prompt queue.
+#[derive(Default)]
+pub(crate) struct ConnectivityState {
+    pub(crate) reconnecting: Option<Reconnecting>,
+    pub(crate) offline_queue: offline::OfflineQueue,
+    pub(crate) attempt_in_flight: bool,
+    pub(crate) silent_reconnect_in_flight: bool,
+}
+
+/// GitHub OAuth device-flow state and per-worker sign-in status.
+pub(crate) struct GitHubAuthViewState {
+    pub(crate) connected: bool,
+    pub(crate) repository_connected: bool,
+    pub(crate) write_access: bool,
+    pub(crate) login: Option<GitHubLoginState>,
+    pub(crate) login_kind: GitHubLoginKind,
+    pub(crate) sign_in_available: bool,
+    pub(crate) login_node_id: Option<String>,
+}
+
+impl Default for GitHubAuthViewState {
+    fn default() -> Self {
+        Self {
+            connected: false,
+            repository_connected: false,
+            write_access: false,
+            login: None,
+            login_kind: GitHubLoginKind::Copilot,
+            sign_in_available: false,
+            login_node_id: None,
+        }
+    }
+}

@@ -36,19 +36,19 @@ fn worker_failures_and_removal_update_nodes(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let handle = cx.open_window(size(px(1280.), px(800.)), |_window, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
-        view.worker_nodes.push(remote_node(
+        view.workers.entries.push(remote_node(
             1,
             "wss://one.example/ws",
             WorkerConnectionState::Connecting,
         ));
-        view.worker_nodes.push(remote_node(
+        view.workers.entries.push(remote_node(
             2,
             "wss://two.example/ws",
             WorkerConnectionState::Connected,
         ));
         view.set_worker_node_connection_failure(1, "wss://one.example/ws", "boom".to_owned());
         assert_eq!(
-            view.worker_nodes[0].connection_state,
+            view.workers.entries[0].connection_state,
             WorkerConnectionState::Failed
         );
         let error = loom_core::LoomError::new(
@@ -64,9 +64,9 @@ fn worker_failures_and_removal_update_nodes(cx: &mut TestAppContext) {
             Some("secret-token"),
             false,
         );
-        assert!(view.worker_nodes[1].connection_detail.is_some());
+        assert!(view.workers.entries[1].connection_detail.is_some());
         view.remove_worker_node(1, cx);
-        assert!(view.worker_nodes.iter().all(|node| node.id != 1));
+        assert!(view.workers.entries.iter().all(|node| node.id != 1));
         view
     });
     cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx))

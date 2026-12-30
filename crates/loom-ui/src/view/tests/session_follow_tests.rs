@@ -37,7 +37,7 @@ fn only_a_shared_worker_session_is_followed_while_idle(cx: &mut TestAppContext) 
 
         // A session on another worker node is followed when that node was
         // reached at an address.
-        view.worker_nodes = vec![connection_placeholder(
+        view.workers.entries = vec![connection_placeholder(
             1,
             "ws://second.example:8765".to_owned(),
             WorkerConnectionState::Connected,
@@ -178,7 +178,7 @@ fn an_idle_viewer_sees_a_run_another_person_started(cx: &mut TestAppContext) {
         )
         .unwrap();
         // The delayed worker-status poll is not part of this test.
-        view.worker_nodes.clear();
+        view.workers.entries.clear();
         view
     });
     cx.run_until_parked();
@@ -583,9 +583,9 @@ fn idle_and_unfocused_windows_back_off_polls_and_pause_worker_node_polls_while_o
         assert_eq!(view.poll_delay_millis(20_000), 30_000);
 
         // Silent reconnect suppresses new worker-node poll scheduling.
-        view.silent_reconnect_in_flight = true;
+        view.connectivity.silent_reconnect_in_flight = true;
         view.schedule_worker_node_poll(cx);
-        assert!(view.worker_node_polls_scheduled.is_empty());
+        assert!(view.workers.polls_scheduled.is_empty());
         view
     });
 }

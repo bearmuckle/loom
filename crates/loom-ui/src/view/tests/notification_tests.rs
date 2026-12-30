@@ -282,7 +282,7 @@ fn a_run_finishing_on_the_worker_is_announced(cx: &mut TestAppContext) {
         )
         .unwrap();
         view.owned_backend = Some(backend);
-        view.worker_nodes.clear();
+        view.workers.entries.clear();
         view.select_session(opened, cx);
         view
     });

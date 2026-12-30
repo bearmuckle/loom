@@ -848,7 +848,8 @@ impl LoomView {
             .trim()
             .to_lowercase();
         let node_order = self
-            .worker_nodes
+            .workers
+            .entries
             .iter()
             .map(|node| node.status.node_id.clone())
             .collect::<Vec<_>>();
@@ -1005,7 +1006,8 @@ impl LoomView {
     /// carries no expand/collapse control.
     pub(crate) fn worker_section_header(&self, node_id: &str) -> WorkerSectionHeader {
         let node = self
-            .worker_nodes
+            .workers
+            .entries
             .iter()
             .find(|node| node.status.node_id == node_id);
         let name = self

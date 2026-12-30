@@ -233,7 +233,7 @@ impl LoomView {
         self.set_run_state(state);
     }
     pub(crate) fn send_message(&mut self, message: String, cx: &mut Context<Self>) {
-        if self.reconnecting.is_none() {
+        if self.connectivity.reconnecting.is_none() {
             self.status_banner = None;
         }
         #[cfg(target_family = "wasm")]

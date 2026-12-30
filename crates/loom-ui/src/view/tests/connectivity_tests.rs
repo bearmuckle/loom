@@ -247,7 +247,8 @@ fn a_connectivity_failure_shows_one_plain_language_reconnecting_state(cx: &mut T
             .count();
         assert_eq!(note_count, 0, "the notice stays out of the timeline");
         assert_eq!(
-            view.reconnecting
+            view.connectivity
+                .reconnecting
                 .as_ref()
                 .map(Reconnecting::schedule)
                 .map(|schedule| schedule.attempts()),
@@ -258,7 +259,8 @@ fn a_connectivity_failure_shows_one_plain_language_reconnecting_state(cx: &mut T
         // The automatic schedule advances one attempt at a time.
         view.schedule_connectivity_retry(cx);
         assert_eq!(
-            view.reconnecting
+            view.connectivity
+                .reconnecting
                 .as_ref()
                 .map(Reconnecting::schedule)
                 .map(|schedule| schedule.attempts()),
@@ -268,7 +270,8 @@ fn a_connectivity_failure_shows_one_plain_language_reconnecting_state(cx: &mut T
         // stack a second attempt.
         view.schedule_connectivity_retry(cx);
         assert_eq!(
-            view.reconnecting
+            view.connectivity
+                .reconnecting
                 .as_ref()
                 .map(Reconnecting::schedule)
                 .map(|schedule| schedule.attempts()),
@@ -277,12 +280,13 @@ fn a_connectivity_failure_shows_one_plain_language_reconnecting_state(cx: &mut T
 
         // A retry the user asks for runs an attempt immediately and restarts
         // the schedule, so a spent one can run again.
-        if let Some(state) = view.reconnecting.as_mut() {
+        if let Some(state) = view.connectivity.reconnecting.as_mut() {
             state.reset_schedule();
         }
         view.retry_status_action(cx);
         assert_eq!(
-            view.reconnecting
+            view.connectivity
+                .reconnecting
                 .as_ref()
                 .map(Reconnecting::schedule)
                 .map(|schedule| schedule.attempts()),
@@ -291,7 +295,7 @@ fn a_connectivity_failure_shows_one_plain_language_reconnecting_state(cx: &mut T
 
         // An answer from the worker ends the state and says so.
         view.note_worker_answered(cx);
-        assert!(view.reconnecting.is_none());
+        assert!(view.connectivity.reconnecting.is_none());
         assert!(view.reconnect_progress().is_none());
         assert!(
             view.status_banner
@@ -325,7 +329,7 @@ fn an_operation_error_keeps_the_coded_banner_and_promises_no_retry(cx: &mut Test
         );
         assert!(!banner.retryable);
         assert!(banner.progress.is_none());
-        assert!(view.reconnecting.is_none());
+        assert!(view.connectivity.reconnecting.is_none());
         assert_eq!(view.poll_delay_millis(250), 250);
         view
     });
@@ -350,14 +354,14 @@ fn polls_back_off_while_the_worker_is_unreachable(cx: &mut TestAppContext) {
         view.schedule_connectivity_retry(cx);
         view.schedule_connectivity_retry(cx);
         assert_eq!(view.poll_delay_millis(250), 1_000);
-        view.connectivity_attempt_in_flight = false;
+        view.connectivity.attempt_in_flight = false;
         view.schedule_connectivity_retry(cx);
         assert_eq!(view.poll_delay_millis(250), 2_000);
 
         // Dismissing the notice stops the automatic attempts.
         view.dismiss_status_banner(cx);
         assert!(view.status_banner.is_none());
-        assert!(view.reconnecting.is_none());
+        assert!(view.connectivity.reconnecting.is_none());
         assert_eq!(view.poll_delay_millis(250), 250);
         view
     });
@@ -478,7 +482,10 @@ fn a_client_reconnects_after_its_worker_was_away_for_a_long_time(cx: &mut TestAp
                 true,
             ),
         );
-        assert!(view.reconnecting.is_some(), "the loss is recognised");
+        assert!(
+            view.connectivity.reconnecting.is_some(),
+            "the loss is recognised"
+        );
     });
     for _ in 0..12 {
         view.update(cx, |view, cx| view.run_connectivity_attempt(cx));
@@ -488,7 +495,7 @@ fn a_client_reconnects_after_its_worker_was_away_for_a_long_time(cx: &mut TestAp
         cx.run_until_parked();
     }
     view.read_with(cx, |view, _| {
-        assert!(view.reconnecting.is_some(), "still trying");
+        assert!(view.connectivity.reconnecting.is_some(), "still trying");
     });
 
     let mut config = loom_server::RemoteServerConfig::local_ephemeral();
@@ -499,7 +506,10 @@ fn a_client_reconnects_after_its_worker_was_away_for_a_long_time(cx: &mut TestAp
     cx.run_until_parked();
 
     view.read_with(cx, |view, _| {
-        assert!(view.reconnecting.is_none(), "reconnected on its own");
+        assert!(
+            view.connectivity.reconnecting.is_none(),
+            "reconnected on its own"
+        );
         assert!(view.is_connected());
     });
     runtime.block_on(server.stop()).unwrap();
@@ -562,7 +572,8 @@ fn in_place_reconnect_preserves_state_remaps_restarted_node_and_respects_silent_
         view.model_catalog_node_id = Some(old_node_id.clone());
         view.providers_node_id = Some(old_node_id.clone());
         if let Some(node) = view
-            .worker_nodes
+            .workers
+            .entries
             .iter_mut()
             .find(|node| node.id == ACTIVE_BACKEND_NODE_ENTRY_ID)
         {
@@ -571,7 +582,7 @@ fn in_place_reconnect_preserves_state_remaps_restarted_node_and_respects_silent_
         view.timeline
             .push(TimelineItem::User("keep this conversation".to_owned()));
         view.review.open = true;
-        view.covering_surface = Some(CoveringSurface::Settings(SettingsSection::Workers));
+        view.dialogs.covering_surface = Some(CoveringSurface::Settings(SettingsSection::Workers));
         let input = cx.new(|cx| TextareaState::new(window, cx));
         input.update(cx, |state, cx| {
             state.set_value("unsent draft text", window, cx)
@@ -580,9 +591,9 @@ fn in_place_reconnect_preserves_state_remaps_restarted_node_and_respects_silent_
 
         // While a silent first reconnect attempt is in flight, redundant
         // transport failures do not flash the red error banner.
-        view.silent_reconnect_in_flight = true;
+        view.connectivity.silent_reconnect_in_flight = true;
         view.record_backend_error("background poll", closed_connection());
-        assert!(view.reconnecting.is_none());
+        assert!(view.connectivity.reconnecting.is_none());
         assert!(view.status_banner.is_none());
 
         // Apply a silent in-place reconnect with a new process node_id.
@@ -614,8 +625,8 @@ fn in_place_reconnect_preserves_state_remaps_restarted_node_and_respects_silent_
             cx,
         );
 
-        assert!(!view.silent_reconnect_in_flight);
-        assert!(view.reconnecting.is_none());
+        assert!(!view.connectivity.silent_reconnect_in_flight);
+        assert!(view.connectivity.reconnecting.is_none());
         assert!(
             view.status_banner.is_none(),
             "a silent recovery must not flash a banner"
@@ -645,7 +656,7 @@ fn in_place_reconnect_preserves_state_remaps_restarted_node_and_respects_silent_
         );
         assert!(view.review.open);
         assert_eq!(
-            view.covering_surface,
+            view.dialogs.covering_surface,
             Some(CoveringSurface::Settings(SettingsSection::Workers))
         );
         assert_eq!(
@@ -660,7 +671,7 @@ fn in_place_reconnect_preserves_state_remaps_restarted_node_and_respects_silent_
         // A visible outage that later recovers in place shows the restored
         // confirmation banner and clears it after the auto-dismiss window.
         view.record_backend_error("session poll", closed_connection());
-        assert!(view.reconnecting.is_some());
+        assert!(view.connectivity.reconnecting.is_some());
         let second_connection = view.connection.clone();
         let second_status = loom_protocol::WorkerNodeStatus {
             node_id: new_node_id.clone(),
@@ -680,7 +691,7 @@ fn in_place_reconnect_preserves_state_remaps_restarted_node_and_respects_silent_
             false,
             cx,
         );
-        assert!(view.reconnecting.is_none());
+        assert!(view.connectivity.reconnecting.is_none());
         assert_eq!(
             view.status_banner.as_ref().map(|note| note.text.as_str()),
             Some("Worker connection restored")
@@ -719,6 +730,7 @@ fn reconnect_attempt_timeout_keeps_automatic_retries_running(cx: &mut TestAppCon
             true,
         ));
         let reconnecting = view
+            .connectivity
             .reconnecting
             .as_ref()
             .expect("a reconnect timeout keeps reconnecting active");
@@ -747,12 +759,12 @@ fn status_messages_and_session_switches_do_not_cancel_reconnecting(cx: &mut Test
         view.sessions = vec![first, second.clone()];
 
         view.record_backend_error("session poll", closed_connection());
-        assert!(view.reconnecting.is_some());
+        assert!(view.connectivity.reconnecting.is_some());
 
         // Incidental status updates while offline must not clear `reconnecting`
         // or replace the reconnecting banner.
         view.record_status("Worker node primary is unavailable");
-        assert!(view.reconnecting.is_some());
+        assert!(view.connectivity.reconnecting.is_some());
         assert_eq!(
             view.status_banner
                 .as_ref()
@@ -762,7 +774,7 @@ fn status_messages_and_session_switches_do_not_cancel_reconnecting(cx: &mut Test
 
         // Switching sessions while offline keeps the reconnecting state and banner.
         view.select_session(second, cx);
-        assert!(view.reconnecting.is_some());
+        assert!(view.connectivity.reconnecting.is_some());
         assert_eq!(
             view.status_banner
                 .as_ref()
@@ -773,7 +785,7 @@ fn status_messages_and_session_switches_do_not_cancel_reconnecting(cx: &mut Test
         // Once the worker actually answers, reconnecting clears and the
         // restored banner is displayed.
         view.note_worker_answered(cx);
-        assert!(view.reconnecting.is_none());
+        assert!(view.connectivity.reconnecting.is_none());
         assert_eq!(
             view.status_banner
                 .as_ref()

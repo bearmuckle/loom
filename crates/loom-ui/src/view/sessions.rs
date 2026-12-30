@@ -292,11 +292,12 @@ impl LoomView {
     }
 
     pub(crate) fn confirm_rename(&mut self, cx: &mut Context<Self>) {
-        let Some(dialog) = self.rename_dialog.take() else {
+        let Some(dialog) = self.dialogs.rename.take() else {
             return;
         };
         let name = self
-            .rename_input_state
+            .dialogs
+            .rename_input
             .as_ref()
             .map(|input| input.read(cx).value().to_string())
             .unwrap_or_default()
@@ -304,7 +305,7 @@ impl LoomView {
             .to_owned();
         if name.is_empty() {
             self.record_status("Session name cannot be empty");
-            self.rename_dialog = Some(dialog);
+            self.dialogs.rename = Some(dialog);
             return;
         }
         // The dialog steps aside while the rename is in flight, which is what a
@@ -328,7 +329,7 @@ impl LoomView {
                 }
                 Err(error) => {
                     view.show_surface(CoveringSurface::Rename);
-                    view.rename_dialog = Some(dialog);
+                    view.dialogs.rename = Some(dialog);
                     view.record_backend_error("rename session", error);
                 }
                 Ok(response) => view.record_backend_error(
@@ -628,7 +629,7 @@ impl LoomView {
             return;
         }
         self.dismiss_surfaces();
-        if self.reconnecting.is_none() {
+        if self.connectivity.reconnecting.is_none() {
             self.status_banner = None;
         }
         self.review.open = false;
@@ -1434,12 +1435,12 @@ impl LoomView {
     ) {
         self.select_session(session, cx);
         self.show_surface(CoveringSurface::Rename);
-        self.rename_dialog = Some(RenameDialogState {
+        self.dialogs.rename = Some(RenameDialogState {
             session: self.active_session.clone(),
             input: self.active_session.name.clone(),
             is_project,
         });
-        self.rename_input_state = None;
+        self.dialogs.rename_input = None;
     }
 
     /// Closes the rename dialog, which is the surface its own close control
@@ -1449,8 +1450,8 @@ impl LoomView {
             // Closing the surface drops the dialog with its input state.
             self.close_covering_surface();
         } else {
-            self.rename_dialog = None;
-            self.rename_input_state = None;
+            self.dialogs.rename = None;
+            self.dialogs.rename_input = None;
         }
         cx.notify();
     }

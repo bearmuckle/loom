@@ -128,7 +128,7 @@ fn observers_cannot_send_or_act(cx: &mut TestAppContext) {
         assert!(view.timeline.is_empty());
         assert!(!view.can_manage_sources());
         view.begin_source_dialog(SessionSourceDialogPurpose::AddToSession, cx);
-        assert!(view.source_dialog.is_none());
+        assert!(view.dialogs.source.is_none());
         view.approve_pending_action(cx);
         assert!(!view.approval_request_in_flight);
         view
@@ -871,7 +871,7 @@ fn a_remembered_identity_is_keyed_by_the_worker_not_by_its_instance_id(cx: &mut 
             None,
         );
         remote.status.node_id = "first-instance".to_owned();
-        view.worker_nodes = vec![startup, remote];
+        view.workers.entries = vec![startup, remote];
 
         let startup_key = view.identity_key_for_node(&startup_node_id);
         assert_eq!(startup_key, crate::identity_store::worker_key(None));
@@ -887,7 +887,7 @@ fn a_remembered_identity_is_keyed_by_the_worker_not_by_its_instance_id(cx: &mut 
         );
         // The same worker after a restart reports a new node id and keeps the
         // key the client remembered, which is what makes the person resumable.
-        view.worker_nodes[1].status.node_id = "second-instance".to_owned();
+        view.workers.entries[1].status.node_id = "second-instance".to_owned();
         assert_eq!(view.identity_key_for_node("second-instance"), remembered);
         // A node the view no longer holds keeps its own id, so it can never read
         // another worker's person.
@@ -929,7 +929,7 @@ fn the_active_sessions_worker_answers_who_the_client_is(cx: &mut TestAppContext)
         );
         entry.status.node_id = node_id.clone();
         entry.connection = Some(other_connection);
-        view.worker_nodes.push(entry);
+        view.workers.entries.push(entry);
         view.session_node_ids
             .insert(view.active_session.id, node_id);
         view.collaboration.identity_loaded = false;

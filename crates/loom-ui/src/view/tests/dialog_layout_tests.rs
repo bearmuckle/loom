@@ -33,7 +33,7 @@ const DIALOGS: [Dialog; 2] = [
         actions: ["cancel-rename", "confirm-rename"],
         configure: |view| {
             view.show_surface(CoveringSurface::Rename);
-            view.rename_dialog = Some(RenameDialogState {
+            view.dialogs.rename = Some(RenameDialogState {
                 session: view.active_session.clone(),
                 input: "Renamed session".to_owned(),
                 is_project: false,
@@ -47,7 +47,7 @@ const DIALOGS: [Dialog; 2] = [
         actions: ["cancel-sub-project", "confirm-sub-project"],
         configure: |view| {
             view.show_surface(CoveringSurface::SubProject);
-            view.sub_project_dialog = Some(SubProjectDialogState {
+            view.dialogs.sub_project = Some(SubProjectDialogState {
                 parent_session_id: view.active_session.id,
                 parent_name: "loom".to_owned(),
             });
@@ -201,7 +201,7 @@ fn command_palette_and_confirmation_dialogs_fit_narrow_phones(cx: &mut TestAppCo
         let delete_handle = cx.open_window(size(width, px(844.)), |_, cx| {
             let mut view = LoomView::new_for_test(cx.focus_handle());
             view.sessions = vec![view.active_session.clone()];
-            view.project_delete_dialog = Some(ProjectDeleteDialogState {
+            view.dialogs.project_delete = Some(ProjectDeleteDialogState {
                 session_id: view.active_session.id,
                 node_id: view.default_backend_node_id.clone(),
                 name: "loom".to_owned(),
@@ -241,7 +241,7 @@ fn command_palette_and_confirmation_dialogs_fit_narrow_phones(cx: &mut TestAppCo
                 ],
                 "loom_pair_0123456789abcdef0123456789abcdef",
             );
-            view.phone_pairing = Some(pairing::PhonePairing {
+            view.dialogs.phone_pairing = Some(pairing::PhonePairing {
                 worker_name: "worker-one".to_owned(),
                 outcome,
             });
@@ -295,7 +295,7 @@ fn phone_source_dialog_and_archive_confirm_stay_above_keyboard(cx: &mut TestAppC
     let archive_handle = cx.open_window(size(px(390.), px(844.)), |_, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
         view.sessions = vec![view.active_session.clone()];
-        view.archive_confirm_dialog = Some((view.active_session.id, "loom".to_owned()));
+        view.dialogs.archive_confirm = Some((view.active_session.id, "loom".to_owned()));
         view
     });
     cx.update_window(archive_handle.into(), |_, window, cx| {

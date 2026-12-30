@@ -1330,7 +1330,7 @@ impl LoomView {
         log::debug!(
             "[loom-ui] asking to confirm the deletion of project {session_id} ({session_count} session(s)) on worker {node_id}"
         );
-        self.project_delete_dialog = Some(ProjectDeleteDialogState {
+        self.dialogs.project_delete = Some(ProjectDeleteDialogState {
             session_id,
             name,
             session_count,
@@ -1377,7 +1377,7 @@ impl LoomView {
         log::debug!(
             "[loom-ui] asking to confirm the deletion of sub-agent {session_id} on worker {node_id}"
         );
-        self.project_delete_dialog = Some(ProjectDeleteDialogState {
+        self.dialogs.project_delete = Some(ProjectDeleteDialogState {
             session_id,
             name,
             session_count: 1,
@@ -1393,7 +1393,7 @@ impl LoomView {
 
     /// Sets the confirmation's force choice.
     pub(crate) fn set_project_delete_force(&mut self, force: bool, cx: &mut Context<Self>) {
-        let Some(dialog) = self.project_delete_dialog.as_mut() else {
+        let Some(dialog) = self.dialogs.project_delete.as_mut() else {
             return;
         };
         if dialog.force == force {
@@ -1405,7 +1405,7 @@ impl LoomView {
 
     /// Closes the confirmation without submitting anything.
     pub(crate) fn cancel_project_delete(&mut self, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.project_delete_dialog.take() {
+        if let Some(dialog) = self.dialogs.project_delete.take() {
             log::debug!("[loom-ui] cancelled a project deletion");
             // If an earlier attempt archived the sub-agent before deletion was
             // refused (e.g. a dirty worktree), reflect the archive in the UI.
@@ -1425,7 +1425,7 @@ impl LoomView {
     /// The request the open confirmation would submit, or `None` when no
     /// confirmation is open.
     pub(crate) fn project_delete_request(&self) -> Option<(String, ClientRequest)> {
-        let dialog = self.project_delete_dialog.as_ref()?;
+        let dialog = self.dialogs.project_delete.as_ref()?;
         Some((
             dialog.node_id.clone(),
             delete_archived_session_request(dialog.session_id, dialog.force),
@@ -1437,7 +1437,7 @@ impl LoomView {
         let Some((node_id, request)) = self.project_delete_request() else {
             return;
         };
-        let Some(dialog) = self.project_delete_dialog.as_mut() else {
+        let Some(dialog) = self.dialogs.project_delete.as_mut() else {
             return;
         };
         if dialog.in_flight {
@@ -1508,7 +1508,7 @@ impl LoomView {
         };
         match archived {
             Ok(()) => {
-                if let Some(dialog) = self.project_delete_dialog.as_mut()
+                if let Some(dialog) = self.dialogs.project_delete.as_mut()
                     && dialog.session_id == session_id
                 {
                     dialog.archive_before_delete = false;
@@ -1529,7 +1529,7 @@ impl LoomView {
                 log::warn!(
                     "[loom-ui] archiving sub-agent {session_id} before delete was refused: {refusal}"
                 );
-                if let Some(dialog) = self.project_delete_dialog.as_mut()
+                if let Some(dialog) = self.dialogs.project_delete.as_mut()
                     && dialog.session_id == session_id
                 {
                     dialog.in_flight = false;
@@ -1551,7 +1551,8 @@ impl LoomView {
         cx: &mut Context<Self>,
     ) {
         let sub_agent = self
-            .project_delete_dialog
+            .dialogs
+            .project_delete
             .as_ref()
             .is_some_and(|dialog| dialog.session_id == session_id && dialog.sub_agent);
         let refusal = match response.result {
@@ -1570,7 +1571,7 @@ impl LoomView {
                     log::info!("[loom-ui] deleted project {deleted}");
                     "Project deleted"
                 };
-                self.project_delete_dialog = None;
+                self.dialogs.project_delete = None;
                 self.finish_deleted_session(deleted, status, cx);
                 None
             }
@@ -1592,7 +1593,7 @@ impl LoomView {
             }
         };
         if let Some(refusal) = refusal
-            && let Some(dialog) = self.project_delete_dialog.as_mut()
+            && let Some(dialog) = self.dialogs.project_delete.as_mut()
             && dialog.session_id == session_id
         {
             dialog.in_flight = false;

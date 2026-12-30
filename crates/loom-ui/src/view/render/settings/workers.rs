@@ -7,7 +7,7 @@ impl LoomView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let mut list = div().w_full().flex().flex_col();
-        if self.worker_nodes.is_empty() {
+        if self.workers.entries.is_empty() {
             let empty_message = "No worker connected. Add one below to load your sessions.";
             list = list.child(
                 div()
@@ -21,170 +21,176 @@ impl LoomView {
                     .child(empty_message),
             );
         }
-        list = list.children(self.worker_nodes.iter().enumerate().map(|(index, node)| {
-            let id = node.id;
-            let status = &node.status;
-            let node_id = status.node_id.clone();
-            let display_name = worker_node_display_name(node);
-            let fleet_worker_id = self.fleet.state.as_ref().and_then(|fleet| {
-                let active_count = fleet.active_workers().count();
-                if active_count <= 1 {
-                    return None;
-                }
-                if node.is_local {
-                    return self.fleet.local_worker_id;
-                }
-                let node_url = node.url.as_deref()?;
-                fleet
-                    .active_workers()
-                    .find(|w| w.endpoints.iter().any(|ep| ep.url == node_url))
-                    .map(|w| w.worker_id)
-            });
-            let online = node.connection_state == WorkerConnectionState::Connected && status.online;
-            let connection_label = match node.connection_state {
-                WorkerConnectionState::Disconnected => "not connected",
-                WorkerConnectionState::Connecting => "connecting",
-                WorkerConnectionState::Connected if status.online => "connected · online",
-                WorkerConnectionState::Connected => "connected · offline",
-                WorkerConnectionState::Failed => "connection failed",
-            };
-            let status_heading = format!("{display_name} · {connection_label}");
-            let resource_summary = format_worker_node_resources(&status.resources);
-            let identity_summary = format!("Reported as {}", node.status.name);
-            let failed = node.connection_state == WorkerConnectionState::Failed;
-            div()
-                .id(format!("worker-node-row-{id}"))
-                .test_support()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .py_2()
-                .when(index > 0, |element| {
-                    element.border_t_1().border_color(theme::border())
-                })
-                .child(
+        list = list.children(
+            self.workers
+                .entries
+                .iter()
+                .enumerate()
+                .map(|(index, node)| {
+                    let id = node.id;
+                    let status = &node.status;
+                    let node_id = status.node_id.clone();
+                    let display_name = worker_node_display_name(node);
+                    let fleet_worker_id = self.fleet.state.as_ref().and_then(|fleet| {
+                        let active_count = fleet.active_workers().count();
+                        if active_count <= 1 {
+                            return None;
+                        }
+                        if node.is_local {
+                            return self.fleet.local_worker_id;
+                        }
+                        let node_url = node.url.as_deref()?;
+                        fleet
+                            .active_workers()
+                            .find(|w| w.endpoints.iter().any(|ep| ep.url == node_url))
+                            .map(|w| w.worker_id)
+                    });
+                    let online =
+                        node.connection_state == WorkerConnectionState::Connected && status.online;
+                    let connection_label = match node.connection_state {
+                        WorkerConnectionState::Disconnected => "not connected",
+                        WorkerConnectionState::Connecting => "connecting",
+                        WorkerConnectionState::Connected if status.online => "connected · online",
+                        WorkerConnectionState::Connected => "connected · offline",
+                        WorkerConnectionState::Failed => "connection failed",
+                    };
+                    let status_heading = format!("{display_name} · {connection_label}");
+                    let resource_summary = format_worker_node_resources(&status.resources);
+                    let identity_summary = format!("Reported as {}", node.status.name);
+                    let failed = node.connection_state == WorkerConnectionState::Failed;
                     div()
-                        .w(px(8.))
-                        .h(px(8.))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(if online {
-                            theme::success()
-                        } else {
-                            theme::muted()
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(160.))
-                        .overflow_hidden()
+                        .id(format!("worker-node-row-{id}"))
+                        .test_support()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .py_2()
+                        .when(index > 0, |element| {
+                            element.border_t_1().border_color(theme::border())
+                        })
+                        .child(div().w(px(8.)).h(px(8.)).flex_shrink_0().rounded_full().bg(
+                            if online {
+                                theme::success()
+                            } else {
+                                theme::muted()
+                            },
+                        ))
                         .child(
                             div()
-                                .id(format!("worker-node-status-{id}"))
-                                .test_support()
-                                .role(Role::Label)
-                                .aria_label(status_heading.clone())
-                                .text_sm()
-                                .text_color(theme::foreground())
-                                .child(status_heading),
+                                .flex_1()
+                                .min_w(px(160.))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .id(format!("worker-node-status-{id}"))
+                                        .test_support()
+                                        .role(Role::Label)
+                                        .aria_label(status_heading.clone())
+                                        .text_sm()
+                                        .text_color(theme::foreground())
+                                        .child(status_heading),
+                                )
+                                .child(
+                                    div()
+                                        .id(format!("worker-node-resources-{id}"))
+                                        .test_support()
+                                        .role(Role::Label)
+                                        .aria_label(resource_summary.clone())
+                                        .text_xs()
+                                        .text_color(theme::muted())
+                                        .child(resource_summary),
+                                )
+                                .child(
+                                    div()
+                                        .id(format!("worker-node-identity-{id}"))
+                                        .test_support()
+                                        .role(Role::Label)
+                                        .aria_label(identity_summary.clone())
+                                        .text_xs()
+                                        .text_color(theme::muted())
+                                        .child(identity_summary),
+                                )
+                                .when_some(node.connection_detail.as_deref(), |element, detail| {
+                                    element.child(
+                                        div()
+                                            .id(format!("worker-node-detail-{id}"))
+                                            .test_support()
+                                            .role(if failed { Role::Alert } else { Role::Status })
+                                            .aria_label(detail.to_owned())
+                                            .mt_1()
+                                            .text_xs()
+                                            .text_color(if failed {
+                                                theme::danger()
+                                            } else {
+                                                theme::warning()
+                                            })
+                                            .child(detail.to_owned()),
+                                    )
+                                }),
                         )
-                        .child(
-                            div()
-                                .id(format!("worker-node-resources-{id}"))
-                                .test_support()
-                                .role(Role::Label)
-                                .aria_label(resource_summary.clone())
-                                .text_xs()
-                                .text_color(theme::muted())
-                                .child(resource_summary),
-                        )
-                        .child(
-                            div()
-                                .id(format!("worker-node-identity-{id}"))
-                                .test_support()
-                                .role(Role::Label)
-                                .aria_label(identity_summary.clone())
-                                .text_xs()
-                                .text_color(theme::muted())
-                                .child(identity_summary),
-                        )
-                        .when_some(node.connection_detail.as_deref(), |element, detail| {
+                        .when(self.node_backends.contains_key(&node_id), |element| {
                             element.child(
-                                div()
-                                    .id(format!("worker-node-detail-{id}"))
-                                    .test_support()
-                                    .role(if failed { Role::Alert } else { Role::Status })
-                                    .aria_label(detail.to_owned())
-                                    .mt_1()
-                                    .text_xs()
-                                    .text_color(if failed {
-                                        theme::danger()
-                                    } else {
-                                        theme::warning()
-                                    })
-                                    .child(detail.to_owned()),
+                                Button::new(format!("worker-node-providers-{id}"))
+                                    .label("Providers")
+                                    .accessibility_label(format!("Providers for {display_name}"))
+                                    .small()
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.open_providers_for_node(node_id.clone(), cx)
+                                    })),
                             )
-                        }),
-                )
-                .when(self.node_backends.contains_key(&node_id), |element| {
-                    element.child(
-                        Button::new(format!("worker-node-providers-{id}"))
-                            .label("Providers")
-                            .accessibility_label(format!("Providers for {display_name}"))
-                            .small()
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.open_providers_for_node(node_id.clone(), cx)
-                            })),
-                    )
-                })
-                .when(
-                    self.node_backends.contains_key(&node.status.node_id)
-                        && (!node.is_local || node.remote_startup),
-                    |element| {
-                        element.child(
-                            Button::new(format!("worker-node-phone-{id}"))
-                                .label("Phone")
-                                .accessibility_label(format!("Connect a phone to {display_name}"))
-                                .small()
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.open_phone_pairing(id, cx)
-                                })),
+                        })
+                        .when(
+                            self.node_backends.contains_key(&node.status.node_id)
+                                && (!node.is_local || node.remote_startup),
+                            |element| {
+                                element.child(
+                                    Button::new(format!("worker-node-phone-{id}"))
+                                        .label("Phone")
+                                        .accessibility_label(format!(
+                                            "Connect a phone to {display_name}"
+                                        ))
+                                        .small()
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            view.open_phone_pairing(id, cx)
+                                        })),
+                                )
+                            },
                         )
-                    },
-                )
-                .when_some(fleet_worker_id, |element, worker_id| {
-                    element.child(
-                        Button::new(format!("retire-fleet-worker-{id}"))
-                            .label("Retire")
-                            .accessibility_label(format!("Retire {display_name} from fleet"))
-                            .ghost()
-                            .small()
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.retire_fleet_worker(worker_id, cx)
-                            })),
-                    )
-                })
-                // The worker a browser page started with can be removed too:
-                // otherwise a page whose worker is gone has no way to forget it.
-                .when(
-                    !node.is_local || self.startup_worker_removable(),
-                    |element| {
-                        element.child(
-                            Button::new(format!("remove-worker-node-{id}"))
-                                .label("Remove")
-                                .accessibility_label(format!("Remove {display_name}"))
-                                .ghost()
-                                .small()
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.remove_worker_node(id, cx)
-                                })),
+                        .when_some(fleet_worker_id, |element, worker_id| {
+                            element.child(
+                                Button::new(format!("retire-fleet-worker-{id}"))
+                                    .label("Retire")
+                                    .accessibility_label(format!(
+                                        "Retire {display_name} from fleet"
+                                    ))
+                                    .ghost()
+                                    .small()
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.retire_fleet_worker(worker_id, cx)
+                                    })),
+                            )
+                        })
+                        // The worker a browser page started with can be removed too:
+                        // otherwise a page whose worker is gone has no way to forget it.
+                        .when(
+                            !node.is_local || self.startup_worker_removable(),
+                            |element| {
+                                element.child(
+                                    Button::new(format!("remove-worker-node-{id}"))
+                                        .label("Remove")
+                                        .accessibility_label(format!("Remove {display_name}"))
+                                        .ghost()
+                                        .small()
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            view.remove_worker_node(id, cx)
+                                        })),
+                                )
+                            },
                         )
-                    },
-                )
-        }));
+                }),
+        );
         list.into_any_element()
     }
 

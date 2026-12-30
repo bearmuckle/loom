@@ -537,7 +537,7 @@ async fn load_transcript_page(
 }
 
 #[derive(Clone)]
-struct WorkerNodeEntry {
+pub(crate) struct WorkerNodeEntry {
     id: u64,
     status: WorkerNodeStatus,
     is_local: bool,
@@ -712,15 +712,8 @@ pub(crate) struct LoomView {
     /// The latest operational status or backend error, shown as a dismissible
     /// banner above the composer rather than inside the conversation.
     pub(crate) status_banner: Option<SystemNote>,
-    /// The client's single reconnecting state. `Some` while the worker is
-    /// unreachable, so repeated connectivity failures update one state instead
-    /// of replacing the banner with a series of coded errors.
-    reconnecting: Option<Reconnecting>,
-    /// Prompts sent while the worker was unreachable, sent once it answers.
-    offline_queue: offline::OfflineQueue,
-    /// Whether an automatic reconnect attempt is already waiting on its timer,
-    /// so the scheduler never stacks two attempts.
-    connectivity_attempt_in_flight: bool,
+    /// Reconnect state and offline prompt queue.
+    connectivity: state_groups::ConnectivityState,
     /// Whether the status banner's raw details are expanded. A connectivity
     /// failure keeps its codes one disclosure away instead of in the headline.
     pub(crate) status_details_open: bool,
@@ -736,11 +729,8 @@ pub(crate) struct LoomView {
     /// retries instead of hiding behind a stale catalog.
     model_catalog_refreshed_at: BTreeMap<String, Timestamp>,
     model_selects: state_groups::ModelSelectWidgets,
-    /// The one covering surface on screen, if any. Set by the openers and read
-    /// by the renderer, so the settings dialog, the archived-session surface,
-    /// the new-project pane, the GitHub login pane, and the rename dialog can
-    /// never be shown at the same time.
-    covering_surface: Option<CoveringSurface>,
+    /// Modal dialogs, covering surfaces, and their transient inputs.
+    pub(crate) dialogs: state_groups::DialogState,
     pub(crate) providers: Vec<ProviderSummary>,
     providers_node_id: Option<String>,
     /// Each non-home worker's own workspace config, loaded when settings are
@@ -840,12 +830,8 @@ pub(crate) struct LoomView {
     /// the credential in [`crate::credential_store`] is for. Keyed by node id,
     /// never read while rendering a request.
     pub(crate) remembered_identities: BTreeMap<String, ParticipantIdentity>,
-    /// Whether the connected worker advertises `git_hub_sign_in`, which is what
-    /// lets a person join the roster by signing in.
-    pub(crate) github_sign_in_available: bool,
-    /// The node the GitHub sign-in pane is signing in to, remembered from the
-    /// control that opened it so a device flow targets one worker.
-    pub(crate) github_login_node_id: Option<String>,
+    /// GitHub OAuth device-flow state and per-worker sign-in status.
+    pub(crate) github: state_groups::GitHubAuthViewState,
     composer_input: Option<Entity<TextareaState>>,
     composer_placeholder: Option<String>,
     pending_completion_accept: bool,
@@ -864,9 +850,6 @@ pub(crate) struct LoomView {
     access_deny_inputs: BTreeMap<loom_protocol::AccessRequestId, Entity<InputState>>,
     clear_access_note: bool,
     clear_access_deny_reason: Option<loom_protocol::AccessRequestId>,
-    rename_input_state: Option<Entity<InputState>>,
-    source_path_input: Option<Entity<InputState>>,
-    repository_filter_input: Option<Entity<InputState>>,
     source_discovery: state_groups::SourceDiscoveryState,
     pub(crate) composer_focus_handle: FocusHandle,
     pub(crate) session_state: AgentSessionState,
@@ -878,30 +861,9 @@ pub(crate) struct LoomView {
     session_drawer_open: bool,
     /// A newer client release, once a check has found one.
     client_update: Option<client_update::UpdateNotice>,
-    pub(crate) rename_dialog: Option<RenameDialogState>,
-    /// The sub project dialog: its parent project, while the branch is named.
-    pub(crate) sub_project_dialog: Option<SubProjectDialogState>,
-    /// The dialog that moves a project to another worker.
-    pub(crate) migration_dialog: Option<migration::ProjectMigrationDialog>,
-    sub_project_input_state: Option<Entity<InputState>>,
-    /// The confirmation an archived project deletion goes through. A whole tree
-    /// is never removed without it.
-    pub(crate) project_delete_dialog: Option<ProjectDeleteDialogState>,
-    /// Confirmation modal when archiving a project from the phone overflow menu.
-    pub(crate) archive_confirm_dialog: Option<(AgentSessionId, String)>,
-    /// The QR code that connects a phone to a worker, while it is shown.
-    pub(crate) phone_pairing: Option<pairing::PhonePairing>,
-    source_dialog: Option<SessionSourceDialog>,
     pub(crate) demo_workspace: bool,
     pub(crate) login_enabled: bool,
-    pub(crate) github_connected: bool,
-    pub(crate) github_repository_connected: bool,
-    pub(crate) github_write_access: bool,
-    pub(crate) github_login: Option<GitHubLoginState>,
-    pub(crate) github_login_kind: GitHubLoginKind,
-    worker_nodes: Vec<WorkerNodeEntry>,
-    next_worker_node_id: u64,
-    worker_node_polls_scheduled: BTreeSet<u64>,
+    pub(crate) workers: state_groups::WorkerNodesState,
     workspace_config: WorkspaceConfig,
     /// Replicated Fleet Mesh state last fetched from the connected worker.
     pub(crate) fleet: state_groups::FleetViewState,
@@ -937,9 +899,6 @@ pub(crate) struct LoomView {
     /// handshake immediately.
     #[cfg(target_family = "wasm")]
     browser_reconnect_generation: u64,
-    /// True while a first quick in-place reconnect attempt is running before
-    /// surfacing a visible outage banner.
-    silent_reconnect_in_flight: bool,
     node_input_initial: String,
     node_token_initial: String,
     node_input_state: Option<Entity<InputState>>,
@@ -2139,7 +2098,7 @@ fn resolve_local_source_path(entered: &str, current: Option<&Path>) -> Option<St
     candidate.filter(|path| PathBuf::from(path).is_absolute())
 }
 
-struct SessionSourceDialog {
+pub(crate) struct SessionSourceDialog {
     purpose: SessionSourceDialogPurpose,
     /// The worker node the dialog creates the project on, chosen with the
     /// "Run on" picker. Resolved when the dialog opens and updated by
@@ -2258,9 +2217,7 @@ impl LoomView {
             session_composer_drafts: BTreeMap::new(),
             sync_composer_draft_on_render: None,
             status_banner: None,
-            reconnecting: None,
-            offline_queue: offline::OfflineQueue::default(),
-            connectivity_attempt_in_flight: false,
+            connectivity: state_groups::ConnectivityState::default(),
             status_details_open: false,
             model: model.clone(),
             models: vec![model.clone()],
@@ -2275,7 +2232,7 @@ impl LoomView {
             model_refreshes_in_flight: BTreeSet::new(),
             model_catalog_refreshed_at: BTreeMap::new(),
             model_selects: state_groups::ModelSelectWidgets::default(),
-            covering_surface: None,
+            dialogs: state_groups::DialogState::default(),
             providers: Vec::new(),
             providers_node_id: None,
             node_workspace_configs: BTreeMap::new(),
@@ -2312,8 +2269,7 @@ impl LoomView {
             unsigned_nodes: BTreeSet::new(),
             awaiting_sign_in_nodes: BTreeSet::new(),
             remembered_identities: BTreeMap::new(),
-            github_sign_in_available: false,
-            github_login_node_id: None,
+            github: state_groups::GitHubAuthViewState::default(),
             composer_input: None,
             composer_placeholder: None,
             pending_completion_accept: false,
@@ -2330,12 +2286,6 @@ impl LoomView {
             access_deny_inputs: BTreeMap::new(),
             clear_access_note: false,
             clear_access_deny_reason: None,
-            rename_input_state: None,
-            sub_project_dialog: None,
-            migration_dialog: None,
-            sub_project_input_state: None,
-            source_path_input: None,
-            repository_filter_input: None,
             source_discovery: state_groups::SourceDiscoveryState::default(),
             composer_focus_handle: focus_handle,
             session_state: active_session.state,
@@ -2346,21 +2296,10 @@ impl LoomView {
             selected_repository_id: None,
             session_drawer_open: false,
             client_update: None,
-            rename_dialog: None,
-            project_delete_dialog: None,
-            archive_confirm_dialog: None,
-            phone_pairing: None,
-            source_dialog: None,
             demo_workspace: false,
             login_enabled: false,
-            github_connected: false,
-            github_repository_connected: false,
-            github_write_access: false,
-            github_login: None,
-            github_login_kind: GitHubLoginKind::Copilot,
-            next_worker_node_id: 0,
-            worker_nodes: Vec::new(),
-            worker_node_polls_scheduled: BTreeSet::new(),
+
+            workers: state_groups::WorkerNodesState::default(),
             workspace_config: WorkspaceConfig::default(),
             fleet: state_groups::FleetViewState::default(),
             #[cfg(target_family = "wasm")]
@@ -2377,7 +2316,6 @@ impl LoomView {
             browser_close_watcher_generation: 0,
             #[cfg(target_family = "wasm")]
             browser_reconnect_generation: 0,
-            silent_reconnect_in_flight: false,
             node_input_initial: String::new(),
             node_token_initial: String::new(),
             node_input_state: None,

@@ -68,9 +68,11 @@ fn a_project_moves_to_another_worker_and_is_archived_on_the_first(cx: &mut TestA
             "target-node".to_owned(),
             BackendWorker::spawn(target.connection.clone()),
         );
-        view.worker_nodes
+        view.workers
+            .entries
             .push(node_entry(60, "source-node", &source.connection));
-        view.worker_nodes
+        view.workers
+            .entries
             .push(node_entry(61, "target-node", &target.connection));
         view.node_names
             .insert("source-node".to_owned(), "Source".to_owned());
@@ -89,7 +91,8 @@ fn a_project_moves_to_another_worker_and_is_archived_on_the_first(cx: &mut TestA
         let ready = cx.update(|cx| {
             matches!(
                 view.read(cx)
-                    .migration_dialog
+                    .dialogs
+                    .migration
                     .as_ref()
                     .map(|d| &d.preflight),
                 Some(crate::view::migration::MigrationPreflightState::Ready(_))
@@ -101,7 +104,7 @@ fn a_project_moves_to_another_worker_and_is_archived_on_the_first(cx: &mut TestA
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     cx.update(|cx| {
-        let dialog = view.read(cx).migration_dialog.clone().unwrap();
+        let dialog = view.read(cx).dialogs.migration.clone().unwrap();
         assert_eq!(dialog.target_node_id.as_deref(), Some("target-node"));
         assert!(dialog.can_start(), "{dialog:?}");
     });
@@ -111,7 +114,7 @@ fn a_project_moves_to_another_worker_and_is_archived_on_the_first(cx: &mut TestA
         cx.run_until_parked();
         let finished = cx.update(|cx| {
             matches!(
-                view.read(cx).migration_dialog.as_ref().map(|d| &d.phase),
+                view.read(cx).dialogs.migration.as_ref().map(|d| &d.phase),
                 Some(MigrationPhase::Done(_) | MigrationPhase::Failed(_))
             )
         });
@@ -121,7 +124,7 @@ fn a_project_moves_to_another_worker_and_is_archived_on_the_first(cx: &mut TestA
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     cx.update(|cx| {
-        let dialog = view.read(cx).migration_dialog.clone().unwrap();
+        let dialog = view.read(cx).dialogs.migration.clone().unwrap();
         let MigrationPhase::Done(outcome) = &dialog.phase else {
             panic!("the move did not finish: {:?}", dialog.phase);
         };
@@ -301,9 +304,11 @@ fn a_moved_project_reclones_its_remote_repository_on_the_target(cx: &mut TestApp
             "target-node".to_owned(),
             BackendWorker::spawn(target.connection.clone()),
         );
-        view.worker_nodes
+        view.workers
+            .entries
             .push(node_entry(70, "source-node", &source.connection));
-        view.worker_nodes
+        view.workers
+            .entries
             .push(node_entry(71, "target-node", &target.connection));
         view.node_names
             .insert("source-node".to_owned(), "Source".to_owned());
@@ -321,7 +326,8 @@ fn a_moved_project_reclones_its_remote_repository_on_the_target(cx: &mut TestApp
         let ready = cx.update(|cx| {
             matches!(
                 view.read(cx)
-                    .migration_dialog
+                    .dialogs
+                    .migration
                     .as_ref()
                     .map(|d| &d.preflight),
                 Some(crate::view::migration::MigrationPreflightState::Ready(_))
@@ -340,7 +346,7 @@ fn a_moved_project_reclones_its_remote_repository_on_the_target(cx: &mut TestApp
         cx.run_until_parked();
         let finished = cx.update(|cx| {
             matches!(
-                view.read(cx).migration_dialog.as_ref().map(|d| &d.phase),
+                view.read(cx).dialogs.migration.as_ref().map(|d| &d.phase),
                 Some(MigrationPhase::Done(_) | MigrationPhase::Failed(_))
             )
         });
@@ -350,7 +356,7 @@ fn a_moved_project_reclones_its_remote_repository_on_the_target(cx: &mut TestApp
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     cx.update(|cx| {
-        let dialog = view.read(cx).migration_dialog.clone().unwrap();
+        let dialog = view.read(cx).dialogs.migration.clone().unwrap();
         let MigrationPhase::Done(outcome) = &dialog.phase else {
             panic!("the move did not finish: {:?}", dialog.phase);
         };
@@ -426,9 +432,11 @@ fn a_failed_repository_reclone_is_reported_without_failing_the_migration(cx: &mu
             "target-node".to_owned(),
             BackendWorker::spawn(target.connection.clone()),
         );
-        view.worker_nodes
+        view.workers
+            .entries
             .push(node_entry(72, "source-node", &source.connection));
-        view.worker_nodes
+        view.workers
+            .entries
             .push(node_entry(73, "target-node", &target.connection));
         view.node_names
             .insert("source-node".to_owned(), "Source".to_owned());
@@ -446,7 +454,8 @@ fn a_failed_repository_reclone_is_reported_without_failing_the_migration(cx: &mu
         let ready = cx.update(|cx| {
             matches!(
                 view.read(cx)
-                    .migration_dialog
+                    .dialogs
+                    .migration
                     .as_ref()
                     .map(|d| &d.preflight),
                 Some(crate::view::migration::MigrationPreflightState::Ready(_))
@@ -465,7 +474,7 @@ fn a_failed_repository_reclone_is_reported_without_failing_the_migration(cx: &mu
         cx.run_until_parked();
         let finished = cx.update(|cx| {
             matches!(
-                view.read(cx).migration_dialog.as_ref().map(|d| &d.phase),
+                view.read(cx).dialogs.migration.as_ref().map(|d| &d.phase),
                 Some(MigrationPhase::Done(_) | MigrationPhase::Failed(_))
             )
         });
@@ -475,7 +484,7 @@ fn a_failed_repository_reclone_is_reported_without_failing_the_migration(cx: &mu
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     cx.update(|cx| {
-        let dialog = view.read(cx).migration_dialog.clone().unwrap();
+        let dialog = view.read(cx).dialogs.migration.clone().unwrap();
         let MigrationPhase::Done(outcome) = &dialog.phase else {
             panic!(
                 "the move should finish even if cloning fails: {:?}",
