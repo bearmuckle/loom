@@ -829,7 +829,7 @@ fn clicking_a_project_row_selects_the_project(cx: &mut TestAppContext) {
                 .find(|session| session.name == "Worker")
                 .cloned()
                 .expect("the nested project has a worker");
-            view.project_list_active = None;
+            view.project_list.active = None;
             cx.notify();
         });
         window.render_frame(cx);
@@ -1265,7 +1265,12 @@ fn the_filter_moves_the_highlight_with_the_selected_project(cx: &mut TestAppCont
         .expect("the window built the view");
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        let list = view.read(cx).project_list.clone().expect("the list exists");
+        let list = view
+            .read(cx)
+            .project_list
+            .state
+            .clone()
+            .expect("the list exists");
         assert_eq!(
             list.read(cx).selected_index(),
             Some(IndexPath::new(1).section(0)),

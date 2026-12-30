@@ -459,14 +459,14 @@ impl LoomView {
             .collect::<Vec<_>>();
         let model_value = model_choice_label(&self.model, active_provider_names);
         let default_model_value = model_choice_label(&self.default_model, default_provider_names);
-        self.model_select_choices = model_choices;
-        self.default_model_select_choices = default_model_choices;
-        let model_needs_sync = self.model_select_items != items
-            || self.model_select_value.as_deref() != Some(model_value.as_str());
-        let default_model_needs_sync = self.default_model_select_items != default_items
-            || self.default_model_select_value.as_deref() != Some(default_model_value.as_str());
+        self.model_selects.active.choices = model_choices;
+        self.model_selects.default.choices = default_model_choices;
+        let model_needs_sync = self.model_selects.active.items != items
+            || self.model_selects.active.value.as_deref() != Some(model_value.as_str());
+        let default_model_needs_sync = self.model_selects.default.items != default_items
+            || self.model_selects.default.value.as_deref() != Some(default_model_value.as_str());
 
-        if let Some(state) = &self.model_select {
+        if let Some(state) = &self.model_selects.active.select {
             if model_needs_sync {
                 state.update(cx, |state, cx| {
                     state.set_items(SearchableVec::new(select_items.clone()), window, cx);
@@ -487,24 +487,24 @@ impl LoomView {
                 )
                 .searchable(true)
             });
-            self.model_select_subscription = Some(cx.subscribe(
+            self.model_selects.active.subscription = Some(cx.subscribe(
                 &state,
                 |view, _, event: &SelectEvent<SearchableVec<ModelSelectItem>>, cx| {
                     if let SelectEvent::Confirm(Some(model)) = event
-                        && let Some(model) = view.model_select_choices.get(model).cloned()
+                        && let Some(model) = view.model_selects.active.choices.get(model).cloned()
                     {
                         view.select_model(model, cx);
                     }
                 },
             ));
-            self.model_select = Some(state);
+            self.model_selects.active.select = Some(state);
         }
         if model_needs_sync {
-            self.model_select_items = items.clone();
-            self.model_select_value = Some(model_value);
+            self.model_selects.active.items = items.clone();
+            self.model_selects.active.value = Some(model_value);
         }
 
-        if let Some(state) = &self.default_model_select {
+        if let Some(state) = &self.model_selects.default.select {
             if default_model_needs_sync {
                 state.update(cx, |state, cx| {
                     state.set_items(SearchableVec::new(default_select_items.clone()), window, cx);
@@ -525,21 +525,21 @@ impl LoomView {
                 )
                 .searchable(true)
             });
-            self.default_model_select_subscription = Some(cx.subscribe(
+            self.model_selects.default.subscription = Some(cx.subscribe(
                 &state,
                 |view, _, event: &SelectEvent<SearchableVec<ModelSelectItem>>, cx| {
                     if let SelectEvent::Confirm(Some(model)) = event
-                        && let Some(model) = view.default_model_select_choices.get(model).cloned()
+                        && let Some(model) = view.model_selects.default.choices.get(model).cloned()
                     {
                         view.select_default_model(model, cx);
                     }
                 },
             ));
-            self.default_model_select = Some(state);
+            self.model_selects.default.select = Some(state);
         }
         if default_model_needs_sync {
-            self.default_model_select_items = default_items;
-            self.default_model_select_value = Some(default_model_value);
+            self.model_selects.default.items = default_items;
+            self.model_selects.default.value = Some(default_model_value);
         }
     }
 

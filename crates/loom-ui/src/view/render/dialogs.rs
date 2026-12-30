@@ -464,7 +464,8 @@ impl LoomView {
         let is_start = dialog.purpose == SessionSourceDialogPurpose::StartSession;
         let selected_is_cached = dialog.choice == SessionSourceChoice::GitHub
             && dialog.selected_repository.as_deref().is_some_and(|name| {
-                self.cloned_repositories
+                self.source_discovery
+                    .cloned_repositories
                     .iter()
                     .any(|repository| repository.full_name == name)
             });
@@ -477,6 +478,7 @@ impl LoomView {
         let repository_query = repository_query.trim().to_owned();
         let query_ready = repository_query.chars().count() >= GITHUB_REPOSITORY_QUERY_MIN_CHARS;
         let cloned_names = self
+            .source_discovery
             .cloned_repositories
             .iter()
             .map(|repository| repository.full_name.as_str())
@@ -502,7 +504,7 @@ impl LoomView {
             .collect::<BTreeMap<_, _>>();
 
         let mut cloned_rows = div().flex().flex_col().gap_1();
-        for repository in &self.cloned_repositories {
+        for repository in &self.source_discovery.cloned_repositories {
             let name = repository.full_name.clone();
             let selected = selected_repo == Some(name.as_str());
             let subtitle = cloned_repository_subtitle(repository);
@@ -681,21 +683,28 @@ impl LoomView {
                             .text_color(theme::muted())
                             .child("ON THIS NODE"),
                     )
-                    .when(!self.cloned_repositories.is_empty(), |row| {
-                        row.child(
-                            div()
-                                .rounded_sm()
-                                .px_2()
-                                .bg(theme::success_surface())
-                                .border_1()
-                                .border_color(theme::success())
-                                .text_xs()
-                                .text_color(theme::success())
-                                .child(format!("{} clones", self.cloned_repositories.len())),
-                        )
-                    }),
+                    .when(
+                        !self.source_discovery.cloned_repositories.is_empty(),
+                        |row| {
+                            row.child(
+                                div()
+                                    .rounded_sm()
+                                    .px_2()
+                                    .bg(theme::success_surface())
+                                    .border_1()
+                                    .border_color(theme::success())
+                                    .text_xs()
+                                    .text_color(theme::success())
+                                    .child(format!(
+                                        "{} clones",
+                                        self.source_discovery.cloned_repositories.len()
+                                    )),
+                            )
+                        },
+                    ),
             );
-            github_body = if self.cloned_repositories_loading && self.cloned_repositories.is_empty()
+            github_body = if self.source_discovery.cloned_repositories_loading
+                && self.source_discovery.cloned_repositories.is_empty()
             {
                 github_body.child(
                     div()
@@ -704,7 +713,7 @@ impl LoomView {
                         .text_color(theme::muted())
                         .child("Loading cached repositories…"),
                 )
-            } else if self.cloned_repositories.is_empty() {
+            } else if self.source_discovery.cloned_repositories.is_empty() {
                 github_body.child(div().mt_2().text_xs().text_color(theme::muted()).child(
                     "No repositories are cloned on this worker yet. Search below to add one.",
                 ))

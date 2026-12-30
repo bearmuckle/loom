@@ -944,31 +944,31 @@ fn local_worker_current_directory_prefills_the_source_dialog(cx: &mut TestAppCon
             // Adding to a session opens on the local folder and prefills it.
             view.begin_source_dialog(SessionSourceDialogPurpose::AddToSession, cx);
             assert_eq!(
-                view.pending_source_path.as_deref(),
+                view.source_discovery.pending_source_path.as_deref(),
                 Some("/tmp/current-project")
             );
 
             // Choosing the local folder after another choice prefills again.
-            view.pending_source_path = None;
+            view.source_discovery.pending_source_path = None;
             view.choose_source(SessionSourceChoice::GitHub, cx);
             view.choose_source(SessionSourceChoice::LocalDirectory, cx);
             assert_eq!(
-                view.pending_source_path.as_deref(),
+                view.source_discovery.pending_source_path.as_deref(),
                 Some("/tmp/current-project")
             );
 
             // The explicit action replaces any pending path, and is a no-op
             // when there is no native current directory.
-            view.pending_source_path = Some("/somewhere/else".to_owned());
+            view.source_discovery.pending_source_path = Some("/somewhere/else".to_owned());
             view.use_current_source_directory(cx);
             assert_eq!(
-                view.pending_source_path.as_deref(),
+                view.source_discovery.pending_source_path.as_deref(),
                 Some("/tmp/current-project")
             );
             view.local_current_directory = None;
-            view.pending_source_path = None;
+            view.source_discovery.pending_source_path = None;
             view.use_current_source_directory(cx);
-            assert!(view.pending_source_path.is_none());
+            assert!(view.source_discovery.pending_source_path.is_none());
 
             // Restore the dialog for a real render and click.
             view.local_current_directory = Some(std::path::PathBuf::from("/tmp/current-project"));
@@ -4158,7 +4158,7 @@ async fn confirming_an_existing_clone_creates_a_session_from_it(cx: &mut TestApp
                 view.choose_source(SessionSourceChoice::GitHub, cx);
                 // Offer a repository that is already cloned on the node and
                 // confirm it, exercising the reuse path (no GitHub search).
-                view.cloned_repositories = vec![ClonedRepository {
+                view.source_discovery.cloned_repositories = vec![ClonedRepository {
                     full_name: "owner/cached".to_owned(),
                     clone_url: source_path.clone(),
                     branch: Some("main".to_owned()),
@@ -4363,7 +4363,7 @@ fn rename_and_source_dialogs_render(cx: &mut TestAppContext) {
     });
     // A node with existing clones pre-selects one and renders the reuse action.
     render_scenario(cx, |view| {
-        view.cloned_repositories = vec![ClonedRepository {
+        view.source_discovery.cloned_repositories = vec![ClonedRepository {
             full_name: "owner/project".to_owned(),
             clone_url: "https://github.com/owner/project.git".to_owned(),
             branch: Some("main".to_owned()),

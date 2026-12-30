@@ -317,7 +317,7 @@ impl Render for LoomView {
             self.provider_setup_status.clear();
             self.clear_provider_add_form();
         }
-        if let Some(path) = self.pending_source_path.take() {
+        if let Some(path) = self.source_discovery.pending_source_path.take() {
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
                     .default_value(path)
@@ -339,7 +339,7 @@ impl Render for LoomView {
             .as_ref()
             .is_some_and(|dialog| dialog.choice == SessionSourceChoice::LocalDirectory)
             && self.source_path_input.is_none()
-            && self.pending_source_path.is_none()
+            && self.source_discovery.pending_source_path.is_none()
         {
             let input =
                 cx.new(|cx| InputState::new(window, cx).placeholder("Absolute folder path"));

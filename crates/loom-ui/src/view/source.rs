@@ -47,13 +47,16 @@ impl LoomView {
         });
         self.source_path_input = None;
         self.repository_filter_input = None;
-        self.pending_source_path = None;
-        self.cloned_repositories = Vec::new();
-        self.cloned_repositories_loading = false;
-        self.repository_search_generation = self.repository_search_generation.wrapping_add(1);
-        self.repository_search_query.clear();
+        self.source_discovery.pending_source_path = None;
+        self.source_discovery.cloned_repositories = Vec::new();
+        self.source_discovery.cloned_repositories_loading = false;
+        self.source_discovery.repository_search_generation = self
+            .source_discovery
+            .repository_search_generation
+            .wrapping_add(1);
+        self.source_discovery.repository_search_query.clear();
         if choice == SessionSourceChoice::LocalDirectory {
-            self.pending_source_path = self
+            self.source_discovery.pending_source_path = self
                 .local_current_directory
                 .as_ref()
                 .map(|directory| directory.display().to_string());
@@ -87,7 +90,9 @@ impl LoomView {
         if choice == SessionSourceChoice::LocalDirectory {
             self.prefill_source_directory_if_empty(cx);
         }
-        if choice == SessionSourceChoice::GitHub && self.cloned_repositories.is_empty() {
+        if choice == SessionSourceChoice::GitHub
+            && self.source_discovery.cloned_repositories.is_empty()
+        {
             self.load_cloned_repositories(cx);
         }
         cx.notify();
@@ -108,7 +113,7 @@ impl LoomView {
             .as_ref()
             .is_some_and(|input| !input.read(cx).value().trim().is_empty());
         if !already_set {
-            self.pending_source_path = Some(directory);
+            self.source_discovery.pending_source_path = Some(directory);
         }
     }
 
@@ -122,7 +127,7 @@ impl LoomView {
         else {
             return;
         };
-        self.pending_source_path = Some(directory);
+        self.source_discovery.pending_source_path = Some(directory);
         cx.notify();
     }
 
@@ -137,7 +142,8 @@ impl LoomView {
             Ok(Ok(Some(paths))) => {
                 if let Some(path) = paths.into_iter().next() {
                     view.update(cx, |view, cx| {
-                        view.pending_source_path = Some(path.display().to_string());
+                        view.source_discovery.pending_source_path =
+                            Some(path.display().to_string());
                         cx.notify();
                     })
                     .ok();
@@ -210,10 +216,13 @@ impl LoomView {
                     source_dialog_initial_state(dialog.purpose, local_directory_available);
             }
         }
-        self.cloned_repositories.clear();
-        self.cloned_repositories_loading = false;
-        self.repository_search_generation = self.repository_search_generation.wrapping_add(1);
-        self.repository_search_query.clear();
+        self.source_discovery.cloned_repositories.clear();
+        self.source_discovery.cloned_repositories_loading = false;
+        self.source_discovery.repository_search_generation = self
+            .source_discovery
+            .repository_search_generation
+            .wrapping_add(1);
+        self.source_discovery.repository_search_query.clear();
         if self
             .source_dialog
             .as_ref()
@@ -230,18 +239,18 @@ impl LoomView {
         let Some(node_id) = self.source_node_id() else {
             return;
         };
-        self.cloned_repositories_loading = true;
+        self.source_discovery.cloned_repositories_loading = true;
         self.dispatch_to_node(
             cx,
             node_id,
             ClientRequest::Repository(RepositoryRequest::ListClonedRepositories),
             |view, response, _| {
-                view.cloned_repositories_loading = false;
+                view.source_discovery.cloned_repositories_loading = false;
                 if let Ok(ServerResponse::Repository(RepositoryResponse::ClonedRepositories {
                     repositories,
                 })) = response.result
                 {
-                    view.cloned_repositories = repositories;
+                    view.source_discovery.cloned_repositories = repositories;
                 }
             },
         );
@@ -255,10 +264,13 @@ impl LoomView {
             .as_ref()
             .map(|input| input.read(cx).value().trim().to_owned())
             .unwrap_or_default();
-        self.repository_search_generation = self.repository_search_generation.wrapping_add(1);
-        let generation = self.repository_search_generation;
+        self.source_discovery.repository_search_generation = self
+            .source_discovery
+            .repository_search_generation
+            .wrapping_add(1);
+        let generation = self.source_discovery.repository_search_generation;
         if query.chars().count() < GITHUB_REPOSITORY_QUERY_MIN_CHARS {
-            self.repository_search_query.clear();
+            self.source_discovery.repository_search_query.clear();
             if let Some(dialog) = &mut self.source_dialog {
                 dialog.repositories.clear();
                 dialog.repositories_loading = false;
@@ -267,7 +279,7 @@ impl LoomView {
             cx.notify();
             return;
         }
-        if query == self.repository_search_query {
+        if query == self.source_discovery.repository_search_query {
             return;
         }
         cx.spawn(async move |view, cx| {
@@ -293,7 +305,7 @@ impl LoomView {
                 .await;
             }
             view.update(cx, |view, cx| {
-                if view.repository_search_generation == generation {
+                if view.source_discovery.repository_search_generation == generation {
                     view.search_github_repositories(query, cx);
                 }
             })
@@ -311,9 +323,12 @@ impl LoomView {
         let Some(session_id) = self.repository_search_session() else {
             return;
         };
-        self.repository_search_generation = self.repository_search_generation.wrapping_add(1);
-        let generation = self.repository_search_generation;
-        self.repository_search_query = query.clone();
+        self.source_discovery.repository_search_generation = self
+            .source_discovery
+            .repository_search_generation
+            .wrapping_add(1);
+        let generation = self.source_discovery.repository_search_generation;
+        self.source_discovery.repository_search_query = query.clone();
         if let Some(dialog) = &mut self.source_dialog {
             dialog.repositories_loading = true;
             dialog.error = None;
@@ -327,7 +342,7 @@ impl LoomView {
                 session_id,
             }),
             move |view, response, _| {
-                if view.repository_search_generation != generation {
+                if view.source_discovery.repository_search_generation != generation {
                     return;
                 }
                 if let Some(dialog) = &mut view.source_dialog {
@@ -378,7 +393,8 @@ impl LoomView {
             SessionSourceChoice::GitHub => {
                 let selected = dialog.selected_repository.as_deref();
                 let cached = selected.and_then(|full_name| {
-                    self.cloned_repositories
+                    self.source_discovery
+                        .cloned_repositories
                         .iter()
                         .find(|repository| repository.full_name == full_name)
                 });

@@ -16,7 +16,7 @@ impl LoomView {
             return;
         }
         let connection = self.connection.clone();
-        let cached_state = self.fleet_state.clone();
+        let cached_state = self.fleet.state.clone();
         cx.spawn(async move |view, cx| {
             let request = match cached_state {
                 Some(state) => ClientRequest::Fleet(FleetRequest::SyncFleetState {
@@ -61,9 +61,9 @@ impl LoomView {
         local_worker_id: WorkerId,
         cx: &mut Context<Self>,
     ) {
-        self.fleet_local_worker_id = Some(local_worker_id);
-        self.fleet_vault_summaries = vault_summaries;
-        self.fleet_devices = state
+        self.fleet.local_worker_id = Some(local_worker_id);
+        self.fleet.vault_summaries = vault_summaries;
+        self.fleet.devices = state
             .devices
             .values()
             .map(|entry| entry.value.clone())
@@ -120,7 +120,7 @@ impl LoomView {
 
         // Persist updated cached fleet workers for failover across restarts.
         self.persist_fleet_profile_from_state(&state);
-        self.fleet_state = Some(state);
+        self.fleet.state = Some(state);
         if added_any {
             self.reconnect_configured_worker_nodes(cx);
         }
@@ -276,7 +276,7 @@ impl LoomView {
                             "curl -fsSL https://github.com/bearmuckle/loom/releases/latest/download/install.sh \
                              | sh -s -- --service --tailscale --join {sponsor} --enroll {enroll_code}"
                         );
-                        view.fleet_join_command = Some(command);
+                        view.fleet.join_command = Some(command);
                         view.record_status("Generated one-time worker join command (valid 15m)");
                     }
                     Ok(_) => {
@@ -294,7 +294,7 @@ impl LoomView {
     }
 
     pub(crate) fn copy_worker_join_command(&mut self, cx: &mut Context<Self>) {
-        if let Some(command) = &self.fleet_join_command {
+        if let Some(command) = &self.fleet.join_command {
             cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
             self.record_status("Copied worker join command to clipboard");
             cx.notify();
@@ -325,16 +325,16 @@ impl LoomView {
                         state,
                         shared_secret_labels,
                     })) => {
-                        let local_id = view.fleet_local_worker_id.unwrap_or(worker_id);
-                        let summaries = view.fleet_vault_summaries.clone();
+                        let local_id = view.fleet.local_worker_id.unwrap_or(worker_id);
+                        let summaries = view.fleet.vault_summaries.clone();
                         view.apply_fleet_state(*state, summaries, local_id, cx);
                         if !shared_secret_labels.is_empty() {
-                            view.fleet_retire_notice = Some(format!(
+                            view.fleet.retire_notice = Some(format!(
                                 "Worker retired. If the host was lost or compromised, rotate: {}",
                                 shared_secret_labels.join(", ")
                             ));
                         } else {
-                            view.fleet_retire_notice = None;
+                            view.fleet.retire_notice = None;
                         }
                         view.record_status("Retired worker from fleet");
                     }

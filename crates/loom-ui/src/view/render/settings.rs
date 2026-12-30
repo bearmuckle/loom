@@ -824,7 +824,7 @@ impl LoomView {
                     .into_any_element()
             }
             SettingsControl::DefaultModel => {
-                let select = self.default_model_select.as_ref().map_or_else(
+                let select = self.model_selects.default.select.as_ref().map_or_else(
                     || div().into_any_element(),
                     |state| {
                         Select::new(state)
@@ -1278,13 +1278,13 @@ impl LoomView {
             let status = &node.status;
             let node_id = status.node_id.clone();
             let display_name = worker_node_display_name(node);
-            let fleet_worker_id = self.fleet_state.as_ref().and_then(|fleet| {
+            let fleet_worker_id = self.fleet.state.as_ref().and_then(|fleet| {
                 let active_count = fleet.active_workers().count();
                 if active_count <= 1 {
                     return None;
                 }
                 if node.is_local {
-                    return self.fleet_local_worker_id;
+                    return self.fleet.local_worker_id;
                 }
                 let node_url = node.url.as_deref()?;
                 fleet
@@ -1477,7 +1477,7 @@ impl LoomView {
                             ),
                     ),
             )
-            .when_some(self.fleet_join_command.as_deref(), |element, command| {
+            .when_some(self.fleet.join_command.as_deref(), |element, command| {
                 element.child(
                     div()
                         .id("fleet-join-command-box")
@@ -1510,7 +1510,7 @@ impl LoomView {
                         ),
                 )
             })
-            .when_some(self.fleet_retire_notice.as_deref(), |element, notice| {
+            .when_some(self.fleet.retire_notice.as_deref(), |element, notice| {
                 element.child(
                     div()
                         .id("fleet-retire-notice")
@@ -1533,7 +1533,8 @@ impl LoomView {
     /// Enrolled fleet devices with one-click fleet-wide revocation.
     fn render_settings_fleet_devices(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let active_devices: Vec<&loom_core::DeviceRecord> = self
-            .fleet_devices
+            .fleet
+            .devices
             .iter()
             .filter(|device| device.revoked_at.is_none())
             .collect();

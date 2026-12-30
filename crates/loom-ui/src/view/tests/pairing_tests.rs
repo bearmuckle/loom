@@ -237,8 +237,8 @@ fn apply_fleet_state_tracks_active_workers_retired_workers_and_devices(cx: &mut 
         view.worker_nodes
             .iter()
             .any(|node| node.url.as_deref() == Some("wss://gpu-box.ts.net/ws"))
-            && view.fleet_devices.len() == 1
-            && view.fleet_devices[0].name == "Phone"
+            && view.fleet.devices.len() == 1
+            && view.fleet.devices[0].name == "Phone"
     }));
 
     // Retiring the peer removes its row from `worker_nodes`.

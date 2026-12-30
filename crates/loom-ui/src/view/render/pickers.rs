@@ -59,10 +59,12 @@ impl LoomView {
             // a finger-sized tap target.
             picker = picker.flex_1().h(px(44.));
         }
-        if let Some(state) = &self.model_select {
+        if let Some(state) = &self.model_selects.active.select {
             let placeholder = self.model_picker_placeholder();
             let tooltip_text = self
-                .model_select_value
+                .model_selects
+                .active
+                .value
                 .clone()
                 .filter(|value| !value.is_empty())
                 .or_else(|| {

@@ -661,16 +661,8 @@ pub(crate) struct LoomView {
     event_push: lifecycle::push::EventPush,
     /// Whether nothing of the window is shown, which stops the recurring polls.
     page_hidden: bool,
-    /// The left pane's project list: one row per project, in one scrolling
-    /// region shared by every worker section.
-    project_list: Option<Entity<ListState<render::sidebar::ProjectListDelegate>>>,
-    /// Keeps the list's own selection and confirm events wired to this view.
-    project_list_subscription: Option<Subscription>,
-    /// The rows, headings, layout, and shared snapshots the list was last
-    /// synchronized to.
-    project_list_view: Option<render::sidebar::ProjectListView>,
-    /// The project row the list was last synchronized to highlight.
-    project_list_active: Option<AgentSessionId>,
+    /// Left-pane project list widget and synchronized snapshot metadata.
+    project_list: state_groups::ProjectListWidgetState,
     /// The main source of each known project, shown as the second line of a
     /// project row: `owner/repository` for a clone, a short path for a folder.
     session_sources: BTreeMap<AgentSessionId, String>,
@@ -743,16 +735,7 @@ pub(crate) struct LoomView {
     /// the model selection; a failed refresh records nothing, so the next one
     /// retries instead of hiding behind a stale catalog.
     model_catalog_refreshed_at: BTreeMap<String, Timestamp>,
-    model_select: Option<Entity<ModelSelectState>>,
-    default_model_select: Option<Entity<ModelSelectState>>,
-    model_select_subscription: Option<Subscription>,
-    default_model_select_subscription: Option<Subscription>,
-    model_select_items: Vec<String>,
-    default_model_select_items: Vec<String>,
-    model_select_value: Option<String>,
-    default_model_select_value: Option<String>,
-    model_select_choices: BTreeMap<String, ModelId>,
-    default_model_select_choices: BTreeMap<String, ModelId>,
+    model_selects: state_groups::ModelSelectWidgets,
     /// The one covering surface on screen, if any. Set by the openers and read
     /// by the renderer, so the settings dialog, the archived-session surface,
     /// the new-project pane, the GitHub login pane, and the rename dialog can
@@ -884,15 +867,7 @@ pub(crate) struct LoomView {
     rename_input_state: Option<Entity<InputState>>,
     source_path_input: Option<Entity<InputState>>,
     repository_filter_input: Option<Entity<InputState>>,
-    /// Repositories already cloned on the active worker node, shown in the
-    /// source dialog without requiring a search.
-    cloned_repositories: Vec<ClonedRepository>,
-    cloned_repositories_loading: bool,
-    /// Monotonic token that invalidates stale repository search responses.
-    repository_search_generation: u64,
-    /// The query text of the most recently issued search.
-    repository_search_query: String,
-    pending_source_path: Option<String>,
+    source_discovery: state_groups::SourceDiscoveryState,
     pub(crate) composer_focus_handle: FocusHandle,
     pub(crate) session_state: AgentSessionState,
     pub(crate) run_state: Option<AgentRunState>,
@@ -929,14 +904,7 @@ pub(crate) struct LoomView {
     worker_node_polls_scheduled: BTreeSet<u64>,
     workspace_config: WorkspaceConfig,
     /// Replicated Fleet Mesh state last fetched from the connected worker.
-    pub(crate) fleet_state: Option<loom_core::FleetState>,
-    pub(crate) fleet_local_worker_id: Option<loom_core::WorkerId>,
-    pub(crate) fleet_vault_summaries: Vec<loom_core::VaultSecretSummary>,
-    pub(crate) fleet_devices: Vec<loom_core::DeviceRecord>,
-    /// Most recently generated one-time worker join command (`install.sh ...`).
-    pub(crate) fleet_join_command: Option<String>,
-    /// Post-retirement secret rotation reminder banner.
-    pub(crate) fleet_retire_notice: Option<String>,
+    pub(crate) fleet: state_groups::FleetViewState,
     /// Remaining cached fleet worker URLs to try if browser bootstrap fails.
     #[cfg(target_family = "wasm")]
     pub(crate) browser_failover_urls: Vec<String>,
@@ -2267,10 +2235,7 @@ impl LoomView {
             window_active: true,
             notifications: true,
             workspace_feed_live: false,
-            project_list: None,
-            project_list_subscription: None,
-            project_list_view: None,
-            project_list_active: None,
+            project_list: state_groups::ProjectListWidgetState::default(),
             session_sources: BTreeMap::new(),
             session_source_lookups: BTreeMap::new(),
             session_source_request_in_flight: false,
@@ -2309,16 +2274,7 @@ impl LoomView {
             model_catalog_node_id: (!node_id.is_empty()).then_some(node_id),
             model_refreshes_in_flight: BTreeSet::new(),
             model_catalog_refreshed_at: BTreeMap::new(),
-            model_select: None,
-            default_model_select: None,
-            model_select_subscription: None,
-            default_model_select_subscription: None,
-            model_select_items: Vec::new(),
-            default_model_select_items: Vec::new(),
-            model_select_value: None,
-            default_model_select_value: None,
-            model_select_choices: BTreeMap::new(),
-            default_model_select_choices: BTreeMap::new(),
+            model_selects: state_groups::ModelSelectWidgets::default(),
             covering_surface: None,
             providers: Vec::new(),
             providers_node_id: None,
@@ -2380,11 +2336,7 @@ impl LoomView {
             sub_project_input_state: None,
             source_path_input: None,
             repository_filter_input: None,
-            cloned_repositories: Vec::new(),
-            cloned_repositories_loading: false,
-            repository_search_generation: 0,
-            repository_search_query: String::new(),
-            pending_source_path: None,
+            source_discovery: state_groups::SourceDiscoveryState::default(),
             composer_focus_handle: focus_handle,
             session_state: active_session.state,
             run_state: None,
@@ -2410,12 +2362,7 @@ impl LoomView {
             worker_nodes: Vec::new(),
             worker_node_polls_scheduled: BTreeSet::new(),
             workspace_config: WorkspaceConfig::default(),
-            fleet_state: None,
-            fleet_local_worker_id: None,
-            fleet_vault_summaries: Vec::new(),
-            fleet_devices: Vec::new(),
-            fleet_join_command: None,
-            fleet_retire_notice: None,
+            fleet: state_groups::FleetViewState::default(),
             #[cfg(target_family = "wasm")]
             browser_failover_urls: Vec::new(),
             settings_state: None,
@@ -2577,6 +2524,7 @@ mod runs;
 mod session_cache;
 mod sessions;
 mod source;
+mod state_groups;
 mod sub_project;
 mod surfaces;
 mod timeline;

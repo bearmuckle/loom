@@ -107,7 +107,7 @@ impl LoomView {
                 self.source_dialog = None;
                 self.source_path_input = None;
                 self.repository_filter_input = None;
-                self.pending_source_path = None;
+                self.source_discovery.pending_source_path = None;
             }
             CoveringSurface::GitHubLogin => self.github_login = None,
             CoveringSurface::Rename => {

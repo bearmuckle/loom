@@ -882,7 +882,7 @@ impl LoomView {
         // Rows resolve the session and project snapshot their menus need from
         // these shared maps, so a frame reuses them and a menu copies one
         // snapshot only when it opens.
-        let data = match self.project_list_view.as_ref() {
+        let data = match self.project_list.view.as_ref() {
             Some(listed) if listed.data.covers(&self.sessions, &projects) => {
                 Rc::clone(&listed.data)
             }
@@ -895,13 +895,13 @@ impl LoomView {
             data,
         };
 
-        let list = match self.project_list.clone() {
+        let list = match self.project_list.state.clone() {
             Some(list) => list,
             None => {
                 let delegate = ProjectListDelegate::new(cx.entity().downgrade(), layout);
                 let list: Entity<ListState<ProjectListDelegate>> =
                     cx.new(|cx| ListState::new(delegate, window, cx));
-                self.project_list_subscription = Some(cx.subscribe(
+                self.project_list.subscription = Some(cx.subscribe(
                     &list,
                     |view: &mut Self,
                      _list: Entity<ListState<ProjectListDelegate>>,
@@ -910,29 +910,30 @@ impl LoomView {
                         view.on_project_list_event(event, cx);
                     },
                 ));
-                self.project_list = Some(list.clone());
-                self.project_list_active = None;
+                self.project_list.state = Some(list.clone());
+                self.project_list.active = None;
                 list
             }
         };
 
-        let changed = self.project_list_view.as_ref() != Some(&view_content);
+        let changed = self.project_list.view.as_ref() != Some(&view_content);
         if changed {
             list.update(cx, |state, cx| {
                 state.delegate_mut().set_content(view_content.clone());
                 cx.notify();
             });
-            self.project_list_view = Some(view_content);
+            self.project_list.view = Some(view_content);
         }
 
         // The highlight follows the project that owns the active session, so a
         // sub agent keeps its project's row selected. Re-applying it when the
         // rows change matters too: a filter or a row disappearing can move the
         // selected project to other coordinates, or drop it entirely.
-        if changed || self.project_list_active != model.selected {
-            self.project_list_active = model.selected;
+        if changed || self.project_list.active != model.selected {
+            self.project_list.active = model.selected;
             let index = self
-                .project_list_view
+                .project_list
+                .view
                 .as_ref()
                 .zip(model.selected)
                 .and_then(|(view, selected)| view.index_of(selected));
@@ -950,7 +951,8 @@ impl LoomView {
             return;
         };
         let session_id = self
-            .project_list_view
+            .project_list
+            .view
             .as_ref()
             .and_then(|view| view.sections.get(ix.section))
             .and_then(|section| section.rows.get(ix.row))
@@ -991,7 +993,7 @@ impl LoomView {
     /// Renders the pane's project list: one scrolling region for every worker
     /// section.
     pub(crate) fn render_session_list(&self) -> gpui_kit::AnyElement {
-        match self.project_list.clone() {
+        match self.project_list.state.clone() {
             Some(list) => List::new(&list).w_full().h_full().into_any_element(),
             None => div().w_full().h_full().into_any_element(),
         }

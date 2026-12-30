@@ -170,27 +170,30 @@ fn model_select_labels_use_worker_names_for_options_and_selected_values(cx: &mut
         );
         view.sync_model_select_states(window, cx);
         assert_eq!(
-            view.model_select_items,
+            view.model_selects.active.items,
             vec![
                 "GitHub Copilot · github-copilot/gpt-5",
                 "OpenAI · openai/gpt-5"
             ]
         );
-        assert_eq!(view.default_model_select_items, view.model_select_items);
         assert_eq!(
-            view.model_select_value.as_deref(),
+            view.model_selects.default.items,
+            view.model_selects.active.items
+        );
+        assert_eq!(
+            view.model_selects.active.value.as_deref(),
             Some("GitHub Copilot · github-copilot/gpt-5")
         );
         assert_eq!(
-            view.default_model_select_value.as_deref(),
+            view.model_selects.default.value.as_deref(),
             Some("OpenAI · openai/gpt-5")
         );
         assert_eq!(
-            view.model_select_choices["GitHub Copilot · github-copilot/gpt-5"],
+            view.model_selects.active.choices["GitHub Copilot · github-copilot/gpt-5"],
             copilot
         );
         assert_eq!(
-            view.default_model_select_choices["OpenAI · openai/gpt-5"],
+            view.model_selects.default.choices["OpenAI · openai/gpt-5"],
             openai
         );
 
@@ -202,15 +205,15 @@ fn model_select_labels_use_worker_names_for_options_and_selected_values(cx: &mut
         );
         view.sync_model_select_states(window, cx);
         assert_eq!(
-            view.model_select_value.as_deref(),
+            view.model_selects.active.value.as_deref(),
             Some("Worker Copilot · github-copilot/gpt-5")
         );
         assert_eq!(
-            view.model_select_choices["Worker Copilot · github-copilot/gpt-5"],
+            view.model_selects.active.choices["Worker Copilot · github-copilot/gpt-5"],
             copilot
         );
         assert_eq!(
-            view.default_model_select_value.as_deref(),
+            view.model_selects.default.value.as_deref(),
             Some("OpenAI · openai/gpt-5")
         );
 
@@ -218,13 +221,13 @@ fn model_select_labels_use_worker_names_for_options_and_selected_values(cx: &mut
         view.models.clear();
         view.sync_model_select_states(window, cx);
         assert_eq!(
-            view.model_select_value.as_deref(),
+            view.model_selects.active.value.as_deref(),
             Some("Worker Copilot · github-copilot/gpt-5")
         );
         view.node_model_provider_names.remove("worker");
         view.sync_model_select_states(window, cx);
         assert_eq!(
-            view.model_select_value.as_deref(),
+            view.model_selects.active.value.as_deref(),
             Some("Provider · github-copilot/gpt-5")
         );
         let raw = ModelId::new("gpt-5");
@@ -236,26 +239,35 @@ fn model_select_labels_use_worker_names_for_options_and_selected_values(cx: &mut
         view.default_model = openai.clone();
         view.sync_model_select_states(window, cx);
         assert_eq!(
-            view.model_select_items,
+            view.model_selects.active.items,
             vec!["GitHub Copilot · gpt-5", "OpenAI · gpt-5"]
         );
-        assert_eq!(view.default_model_select_items, view.model_select_items);
         assert_eq!(
-            view.model_select_value.as_deref(),
+            view.model_selects.default.items,
+            view.model_selects.active.items
+        );
+        assert_eq!(
+            view.model_selects.active.value.as_deref(),
             Some("GitHub Copilot · gpt-5")
         );
         assert_eq!(
-            view.default_model_select_value.as_deref(),
+            view.model_selects.default.value.as_deref(),
             Some("OpenAI · gpt-5")
         );
-        assert_eq!(view.model_select_choices["GitHub Copilot · gpt-5"], copilot);
-        assert_eq!(view.default_model_select_choices["OpenAI · gpt-5"], openai);
+        assert_eq!(
+            view.model_selects.active.choices["GitHub Copilot · gpt-5"],
+            copilot
+        );
+        assert_eq!(view.model_selects.default.choices["OpenAI · gpt-5"], openai);
         view.model = raw.clone();
         view.default_model = raw.clone();
         view.sync_model_select_states(window, cx);
         assert_eq!(view.model, raw);
         assert_eq!(view.default_model, raw);
-        assert_eq!(view.model_select_value.as_deref(), Some("Provider · gpt-5"));
+        assert_eq!(
+            view.model_selects.active.value.as_deref(),
+            Some("Provider · gpt-5")
+        );
         view.models = vec![openai.clone()];
         view.default_models = view.models.clone();
         view.node_model_catalogs
@@ -279,7 +291,7 @@ fn provider_model_and_mode_controls_update_state(cx: &mut TestAppContext) {
     let handle = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
         let mut view = LoomView::new_for_test(cx.focus_handle());
         view.sync_model_select_states(window, cx);
-        assert!(view.model_select.is_some());
+        assert!(view.model_selects.active.select.is_some());
 
         view.select_model(ModelId::new("deterministic/demo"), cx);
         assert_eq!(view.model, ModelId::new("deterministic/demo"));
