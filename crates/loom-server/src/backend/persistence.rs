@@ -762,6 +762,7 @@ impl InProcessBackend {
         }
         *shutting_down = 1;
         self.shutting_down.store(true, Ordering::SeqCst);
+        self.notify_run_settled();
         // Teardown must not be abandoned when a run fails while it settles.
         // Keep the first failure and keep going, so every run is settled and
         // the persist, release, and state transitions below always run. Loop

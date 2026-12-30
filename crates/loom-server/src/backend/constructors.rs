@@ -410,6 +410,7 @@ impl InProcessBackend {
             archive_gate: Mutex::new(()),
             project_transfers: Default::default(),
             acp_mcp: Default::default(),
+            run_settled_signal: (Mutex::new(0), Condvar::new()),
             #[cfg(test)]
             fail_next_state_save: AtomicBool::new(false),
             #[cfg(test)]

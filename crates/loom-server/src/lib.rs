@@ -499,6 +499,9 @@ pub struct InProcessBackend {
     /// Loopback HTTP MCP bridge exposing session-scoped project tools to ACP
     /// harnesses (such as `agy acp`).
     acp_mcp: acp_mcp::AcpMcpBridge,
+    /// Notified whenever a run settles or shutdown begins so memory-headroom
+    /// waiters wake immediately instead of sleeping a full poll interval.
+    run_settled_signal: (Mutex<u64>, Condvar),
     #[cfg(test)]
     fail_next_state_save: AtomicBool,
     #[cfg(test)]

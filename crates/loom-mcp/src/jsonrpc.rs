@@ -106,7 +106,12 @@ pub async fn handle_message_with(
             &RpcError::invalid_request(reason),
         ));
     }
-    let method = message.get("method").and_then(Value::as_str).unwrap();
+    let Some(method) = message.get("method").and_then(Value::as_str) else {
+        return Some(rpc_error(
+            error_id(message),
+            &RpcError::invalid_request("message must declare a string method"),
+        ));
+    };
     let Some(id) = message.get("id").cloned() else {
         // Notifications: acknowledged and ignored.
         return None;

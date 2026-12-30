@@ -13,7 +13,7 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Condvar, Mutex, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -71,6 +71,7 @@ struct SessionMcpRoute {
 struct BridgeState {
     routes: Arc<RwLock<HashMap<AgentSessionId, SessionMcpRoute>>>,
     stop: Arc<AtomicBool>,
+    wait_signal: Arc<(Mutex<u64>, Condvar)>,
 }
 
 struct RunningBridge {
@@ -84,6 +85,7 @@ struct RunningBridge {
 pub(crate) struct AcpMcpBridge {
     routes: Arc<RwLock<HashMap<AgentSessionId, SessionMcpRoute>>>,
     stop: Arc<AtomicBool>,
+    wait_signal: Arc<(Mutex<u64>, Condvar)>,
     server: Mutex<Option<RunningBridge>>,
 }
 
@@ -98,8 +100,15 @@ impl AcpMcpBridge {
         Self {
             routes: Arc::new(RwLock::new(HashMap::new())),
             stop: Arc::new(AtomicBool::new(false)),
+            wait_signal: Arc::new((Mutex::new(0), Condvar::new())),
             server: Mutex::new(None),
         }
+    }
+
+    /// Wakes any blocking `wait_for_project_children` MCP handlers immediately
+    /// when child task state changes or a wait is cancelled.
+    pub(crate) fn notify_waiters(&self) {
+        notify_wait_signal(&self.wait_signal);
     }
 
     /// Registers (or updates) the project-tool extension for `session_id` and
@@ -162,7 +171,7 @@ impl AcpMcpBridge {
         })
     }
 
-    /// Cancels any in-flight `wait_for_project_children` MCP polling loop for
+    /// Cancels any in-flight `wait_for_project_children` MCP wait for
     /// `session_id` (for example when a run is interrupted or paused).
     pub(crate) fn cancel_session_waits(&self, session_id: AgentSessionId) {
         if let Ok(routes) = self.routes.read()
@@ -170,6 +179,7 @@ impl AcpMcpBridge {
         {
             route.wait_generation.fetch_add(1, Ordering::SeqCst);
         }
+        self.notify_waiters();
     }
 
     /// Removes `session_id`'s route (for example when the session is archived or
@@ -180,6 +190,7 @@ impl AcpMcpBridge {
         {
             route.wait_generation.fetch_add(1, Ordering::SeqCst);
         }
+        self.notify_waiters();
     }
 
     /// Gracefully stops the loopback HTTP listener if it was started.
@@ -188,6 +199,7 @@ impl AcpMcpBridge {
         if let Ok(mut routes) = self.routes.write() {
             routes.clear();
         }
+        self.notify_waiters();
         let running = match self.server.lock() {
             Ok(mut guard) => guard.take(),
             Err(_) => return,
@@ -239,6 +251,7 @@ impl AcpMcpBridge {
         let state = BridgeState {
             routes: Arc::clone(&self.routes),
             stop: Arc::clone(&self.stop),
+            wait_signal: Arc::clone(&self.wait_signal),
         };
         let thread = std::thread::Builder::new()
             .name("loom-acp-mcp".to_owned())
@@ -458,21 +471,25 @@ async fn handle_mcp_post(
                 .unwrap_or_else(|| json!({}));
             let stop = Arc::clone(&state.stop);
             let routes = Arc::clone(&state.routes);
+            let wait_signal = Arc::clone(&state.wait_signal);
             let initial_wait_gen = wait_generation.load(Ordering::SeqCst);
             let cancelled = Arc::new(AtomicBool::new(false));
-            let _cancel_guard = CancelOnDrop(Arc::clone(&cancelled));
+            let _cancel_guard = CancelOnDrop {
+                cancelled: Arc::clone(&cancelled),
+                wait_signal: Arc::clone(&wait_signal),
+            };
+            let tool_context = McpToolContext {
+                extension,
+                session_id,
+                stop,
+                cancelled,
+                wait_generation,
+                initial_wait_gen,
+                routes,
+                wait_signal,
+            };
             match tokio::task::spawn_blocking(move || {
-                execute_mcp_tool(
-                    &extension,
-                    session_id,
-                    name,
-                    arguments,
-                    &stop,
-                    &cancelled,
-                    &wait_generation,
-                    initial_wait_gen,
-                    &routes,
-                )
+                execute_mcp_tool(&tool_context, name, arguments)
             })
             .await
             {
@@ -496,14 +513,39 @@ async fn handle_mcp_post(
     json_response(StatusCode::OK, response).into_response()
 }
 
-/// Sets a cancellation flag when the HTTP request future is dropped (for
-/// example when an interrupted ACP process closes its connection mid-wait).
-struct CancelOnDrop(Arc<AtomicBool>);
+fn notify_wait_signal(wait_signal: &(Mutex<u64>, Condvar)) {
+    let mut seq = wait_signal
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *seq = seq.wrapping_add(1);
+    wait_signal.1.notify_all();
+}
+
+/// Sets a cancellation flag and wakes blocked waiters when the HTTP request
+/// future is dropped (for example when an interrupted ACP process closes its
+/// connection mid-wait).
+struct CancelOnDrop {
+    cancelled: Arc<AtomicBool>,
+    wait_signal: Arc<(Mutex<u64>, Condvar)>,
+}
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.cancelled.store(true, Ordering::SeqCst);
+        notify_wait_signal(&self.wait_signal);
     }
+}
+
+struct McpToolContext {
+    extension: Arc<dyn ToolExtension>,
+    session_id: AgentSessionId,
+    stop: Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
+    wait_generation: Arc<AtomicU64>,
+    initial_wait_gen: u64,
+    routes: Arc<RwLock<HashMap<AgentSessionId, SessionMcpRoute>>>,
+    wait_signal: Arc<(Mutex<u64>, Condvar)>,
 }
 
 fn json_response(status: StatusCode, body: Value) -> impl IntoResponse {
@@ -511,17 +553,10 @@ fn json_response(status: StatusCode, body: Value) -> impl IntoResponse {
     (status, [(header::CONTENT_TYPE, "application/json")], bytes)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn execute_mcp_tool(
-    extension: &Arc<dyn ToolExtension>,
-    session_id: AgentSessionId,
+    ctx: &McpToolContext,
     name: String,
     arguments: Value,
-    stop: &AtomicBool,
-    cancelled: &AtomicBool,
-    wait_generation: &AtomicU64,
-    initial_wait_gen: u64,
-    routes: &Arc<RwLock<HashMap<AgentSessionId, SessionMcpRoute>>>,
 ) -> loom_model::ToolResult {
     let call = ToolCall {
         id: ToolCallId::new(),
@@ -529,11 +564,16 @@ fn execute_mcp_tool(
         arguments,
     };
     if name != "wait_for_project_children" {
-        return extension.execute(&call);
+        return ctx.extension.execute(&call);
     }
     let deadline = Instant::now() + MAX_WAIT_DURATION;
     loop {
-        let result = extension.execute(&call);
+        let observed_seq = *ctx
+            .wait_signal
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let result = ctx.extension.execute(&call);
         if result.success
             || !result
                 .output
@@ -541,37 +581,52 @@ fn execute_mcp_tool(
         {
             return result;
         }
-        if stop.load(Ordering::Relaxed) {
+        if ctx.stop.load(Ordering::Relaxed) {
             return loom_model::ToolResult::failure(
                 &call,
                 "worker is shutting down while waiting for project children",
             );
         }
-        if cancelled.load(Ordering::Relaxed) {
+        if ctx.cancelled.load(Ordering::Relaxed) {
             return loom_model::ToolResult::failure(
                 &call,
                 "wait cancelled because the ACP client disconnected",
             );
         }
-        if wait_generation.load(Ordering::SeqCst) != initial_wait_gen {
+        if ctx.wait_generation.load(Ordering::SeqCst) != ctx.initial_wait_gen {
             return loom_model::ToolResult::failure(
                 &call,
                 "wait cancelled because the session run was stopped or paused",
             );
         }
-        if !routes.read().is_ok_and(|map| map.contains_key(&session_id)) {
+        if !ctx
+            .routes
+            .read()
+            .is_ok_and(|map| map.contains_key(&ctx.session_id))
+        {
             return loom_model::ToolResult::failure(
                 &call,
                 "session MCP route was revoked while waiting for project children",
             );
         }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return loom_model::ToolResult::failure(
                 &call,
                 "timed out waiting for project children; call list_project_children or wait_for_project_children again",
             );
         }
-        std::thread::sleep(WAIT_POLL_INTERVAL);
+        let guard = ctx
+            .wait_signal
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *guard == observed_seq {
+            let _ = ctx
+                .wait_signal
+                .1
+                .wait_timeout(guard, remaining.min(WAIT_POLL_INTERVAL));
+        }
     }
 }
 

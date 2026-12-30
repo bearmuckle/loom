@@ -100,7 +100,9 @@ pub(crate) fn redact_error_secrets(input: &str) -> String {
             out.push_str("[redacted]");
             continue;
         }
-        let ch = rest.chars().next().unwrap();
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }

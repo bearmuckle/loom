@@ -19,6 +19,16 @@ impl InProcessBackend {
         Ok(())
     }
 
+    pub(crate) fn notify_run_settled(&self) {
+        let mut seq = self
+            .run_settled_signal
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *seq = seq.wrapping_add(1);
+        self.run_settled_signal.1.notify_all();
+    }
+
     pub(crate) fn after_run_checkpoint(self: &Arc<Self>, handle: &RunHandle) -> Result<()> {
         let state = handle.state().run.state;
         let session_id = handle.session_id;
@@ -26,7 +36,9 @@ impl InProcessBackend {
         if !project_agent_slot_released(session_state) {
             return Ok(());
         }
+        self.notify_run_settled();
         self.update_project_task_for_session_state(session_id, session_state)?;
+        self.acp_mcp.notify_waiters();
         if self.shutting_down.load(Ordering::SeqCst) {
             return Ok(());
         }
@@ -543,6 +555,11 @@ impl InProcessBackend {
         let deadline = Instant::now() + timeout;
         let mut evicted_once = false;
         loop {
+            let observed_seq = *self
+                .run_settled_signal
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             if self.shutting_down.load(Ordering::SeqCst) {
                 return Err(LoomError::conflict("backend is shutting down"));
             }
@@ -587,7 +604,17 @@ impl InProcessBackend {
                     true,
                 ));
             }
-            std::thread::sleep(remaining.min(Duration::from_millis(250)));
+            let guard = self
+                .run_settled_signal
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if *guard == observed_seq {
+                let _ = self
+                    .run_settled_signal
+                    .1
+                    .wait_timeout(guard, remaining.min(Duration::from_millis(250)));
+            }
         }
     }
 }
