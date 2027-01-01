@@ -799,3 +799,69 @@ fn status_messages_and_session_switches_do_not_cancel_reconnecting(cx: &mut Test
         view
     });
 }
+
+#[gpui_kit::test]
+fn non_connectivity_reconnect_failure_stops_retrying(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let _handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        view.record_backend_error("session poll", closed_connection());
+        assert!(view.connectivity.reconnecting.is_some());
+
+        view.record_reconnect_attempt_failure(LoomError::new(
+            ErrorCode::AuthenticationRequired,
+            "invalid access token",
+            false,
+        ));
+
+        assert!(
+            view.connectivity.reconnecting.is_none(),
+            "a non-connectivity failure must stop the automatic retry loop"
+        );
+        assert!(!view.connectivity.attempt_in_flight);
+        assert_eq!(
+            view.status_banner
+                .as_ref()
+                .and_then(|note| note.heading.as_deref()),
+            Some("Reconnect · authentication_required")
+        );
+        assert_eq!(
+            view.status_banner.as_ref().map(|note| note.text.as_str()),
+            Some("invalid access token")
+        );
+        view
+    });
+}
+
+#[gpui_kit::test]
+fn retry_generation_invalidates_stale_scheduled_timers(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
+        let mut view = LoomView::new_for_test(cx.focus_handle());
+        view.record_backend_error("session poll", closed_connection());
+        let initial_gen = view.connectivity.retry_generation;
+        view.schedule_connectivity_retry(cx);
+        assert!(view.connectivity.attempt_in_flight);
+        assert_eq!(
+            view.connectivity.retry_generation,
+            initial_gen.wrapping_add(1)
+        );
+
+        // Cancelling or answering bumps retry_generation so the sleeping timer
+        // cannot re-arm or clear a newer attempt.
+        view.note_worker_answered(cx);
+        assert!(!view.connectivity.attempt_in_flight);
+        assert_eq!(
+            view.connectivity.retry_generation,
+            initial_gen.wrapping_add(2)
+        );
+        view
+    });
+    cx.run_until_parked();
+    handle
+        .update(cx, |view, _, _| {
+            assert!(view.connectivity.reconnecting.is_none());
+            assert!(!view.connectivity.attempt_in_flight);
+        })
+        .expect("window");
+}

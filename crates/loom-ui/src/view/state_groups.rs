@@ -89,6 +89,7 @@ pub(crate) struct ConnectivityState {
     pub(crate) offline_queue: offline::OfflineQueue,
     pub(crate) attempt_in_flight: bool,
     pub(crate) silent_reconnect_in_flight: bool,
+    pub(crate) retry_generation: u64,
 }
 
 /// GitHub OAuth device-flow state and per-worker sign-in status.

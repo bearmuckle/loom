@@ -188,6 +188,8 @@ impl LoomView {
         };
         let wait_millis = jittered_reconnect_delay_millis(delay, attempt);
         self.connectivity.attempt_in_flight = true;
+        self.connectivity.retry_generation = self.connectivity.retry_generation.wrapping_add(1);
+        let generation = self.connectivity.retry_generation;
         self.show_reconnecting_notice();
         cx.spawn(async move |view, cx| {
             #[cfg(target_family = "wasm")]
@@ -207,6 +209,9 @@ impl LoomView {
                 .timer(Duration::from_millis(wait_millis))
                 .await;
             view.update(cx, |view, cx| {
+                if view.connectivity.retry_generation != generation {
+                    return;
+                }
                 view.connectivity.attempt_in_flight = false;
                 if view.connectivity.reconnecting.is_some() {
                     view.run_connectivity_attempt(cx);
@@ -615,6 +620,10 @@ impl LoomView {
             self.record_connectivity_failure("reconnect", ConnectivityFailure::Unreachable, &error);
         } else {
             log::warn!("[loom-ui] could not reconnect: {}", error.message);
+            // A non-connectivity failure (for example, an invalid token or
+            // unsupported protocol) will not heal on a timer; stop reconnecting
+            // so the user sees the error instead of looping forever.
+            self.clear_connectivity_state();
             self.record_backend_error("Reconnect", error);
         }
     }
@@ -635,6 +644,7 @@ impl LoomView {
         };
         state.reset_schedule();
         self.connectivity.attempt_in_flight = false;
+        self.connectivity.retry_generation = self.connectivity.retry_generation.wrapping_add(1);
         #[cfg(target_family = "wasm")]
         {
             self.browser_resume_in_flight = false;
@@ -651,6 +661,7 @@ impl LoomView {
     pub(crate) fn note_worker_answered(&mut self, cx: &mut Context<Self>) {
         self.connectivity.attempt_in_flight = false;
         self.connectivity.silent_reconnect_in_flight = false;
+        self.connectivity.retry_generation = self.connectivity.retry_generation.wrapping_add(1);
         if self.connectivity.reconnecting.take().is_some() {
             self.browser_connection_lost = None;
             log::info!("[loom-ui] worker connection restored");
@@ -703,6 +714,7 @@ impl LoomView {
         self.connectivity.reconnecting = None;
         self.connectivity.attempt_in_flight = false;
         self.connectivity.silent_reconnect_in_flight = false;
+        self.connectivity.retry_generation = self.connectivity.retry_generation.wrapping_add(1);
     }
 
     /// The attempt indicator the disconnected screen shows while the client is

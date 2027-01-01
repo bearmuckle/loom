@@ -234,6 +234,8 @@ impl LoomView {
         } else if !self.connected || self.browser_connection_lost.is_some() {
             self.browser_resume_in_flight = false;
             self.connectivity.silent_reconnect_in_flight = false;
+            self.connectivity.attempt_in_flight = false;
+            self.connectivity.retry_generation = self.connectivity.retry_generation.wrapping_add(1);
             self.resume_browser_connection(cx);
         } else {
             self.verify_browser_connection(cx);
@@ -297,7 +299,8 @@ impl LoomView {
                         // Close the zombie socket so pending requests do not
                         // keep sitting on a half-open connection.
                         let _ = connection.close();
-                        if view.can_reconnect_in_place() {
+                        if view.can_reconnect_in_place() && view.connectivity.reconnecting.is_none()
+                        {
                             view.begin_seamless_browser_reconnect(error.to_string(), cx);
                         } else {
                             view.on_browser_connection_lost(error.to_string(), cx);
