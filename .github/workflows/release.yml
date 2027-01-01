@@ -127,7 +127,7 @@ jobs:
       # (release 0.15). Pinned to the same revision as `.github/workflows/pages.yml`
       # so Dependabot updates one pin.
       - name: Install cargo-deb
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-deb
       # Fail here rather than after the release build if the install above ever
